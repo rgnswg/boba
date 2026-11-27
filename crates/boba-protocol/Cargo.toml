@@ -1,0 +1,10 @@
+[package]
+name = "boba-protocol"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+boba-sim = { path = "../boba-sim" }
+glam.workspace = true
+serde.workspace = true
+postcard.workspace = true

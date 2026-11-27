@@ -1,0 +1,588 @@
+use crate::ffi::{
+    Camera3D, Color, DrawMesh, GetWorldToScreen, Material, Matrix, Mesh, RL_TRIANGLES, UiFonts,
+    UnloadMesh, Vector3, rlBegin, rlColor4ub, rlDisableBackfaceCulling, rlDisableDepthMask,
+    rlEnableBackfaceCulling, rlEnableDepthMask, rlEnd, rlVertex3f,
+};
+use crate::mesh_builder::{LoftRing, MeshBuilder};
+use crate::shader::{PASS_FLAME, PASS_NORMAL, WorldShader};
+use boba_sim::{
+    DamageType, IndicatorShape, ProjectileVisual, SimEvent, StatusPopupKind, ZoneVisual,
+};
+use glam::{Mat4, Vec2, Vec3};
+
+/// Pre-built OSRS low-poly 3D meshes for all combat projectiles (zero per-frame allocs).
+pub struct ProjectileMeshes {
+    arrow: Mesh,
+    frost_arrow: Mesh,
+    crystal_arrow: Mesh,
+    mongo_wave: Mesh,
+    sylva_net: Mesh,
+    orb: Mesh,
+    bullet: Mesh,
+}
+
+impl ProjectileMeshes {
+    pub fn build_all() -> Self {
+        Self {
+            arrow: build_arrow_mesh(Color::rgb(168, 126, 72), Color::rgb(210, 214, 218), 1.0),
+            frost_arrow: build_arrow_mesh(Color::rgb(98, 186, 232), Color::rgb(208, 242, 255), 1.08),
+            crystal_arrow: build_crystal_arrow_mesh(),
+            mongo_wave: build_mongo_wave_mesh(),
+            sylva_net: build_net_mesh(),
+            orb: build_orb_mesh(),
+            bullet: build_bullet_mesh(),
+        }
+    }
+
+    pub fn draw(
+        &self,
+        visual: ProjectileVisual,
+        pos: Vec2,
+        ground_y: f32,
+        facing: f32,
+        time: f32,
+        shader: &WorldShader,
+        mat: Material,
+    ) {
+        let (mesh, tint, emissive, spin) = match visual {
+            ProjectileVisual::Arrow => (self.arrow, [1.0, 1.0, 1.0, 1.0], false, 0.0),
+            ProjectileVisual::FrostArrow => (self.frost_arrow, [1.0, 1.0, 1.0, 1.0], true, 0.0),
+            ProjectileVisual::CrystalArrow => (self.crystal_arrow, [0.95, 1.0, 1.1, 1.0], true, 0.0),
+            ProjectileVisual::MongoWave => (self.mongo_wave, [1.0, 0.92, 0.62, 1.0], true, time * 14.0),
+            ProjectileVisual::SylvaNet => (self.sylva_net, [0.85, 0.95, 1.0, 1.0], false, 0.0),
+            ProjectileVisual::FireBolt => (self.orb, [1.0, 0.56, 0.20, 1.0], true, time * 6.0),
+            ProjectileVisual::StormOrb => (self.orb, [0.52, 0.84, 1.0, 1.0], true, time * 8.0),
+            ProjectileVisual::SunBolt => (self.orb, [1.0, 0.92, 0.48, 1.0], true, time * 6.0),
+            ProjectileVisual::Bullet => (self.bullet, [1.0, 0.88, 0.42, 1.0], true, 0.0),
+        };
+
+        shader.set_pass_mode(if emissive { PASS_FLAME } else { PASS_NORMAL });
+        shader.set_tint(tint);
+
+        let m = Mat4::from_translation(Vec3::new(pos.x, ground_y + 1.15, pos.y))
+            * Mat4::from_rotation_y(-facing + spin);
+        unsafe {
+            DrawMesh(mesh, mat, Matrix::from_glam(m));
+        }
+        shader.set_pass_mode(PASS_NORMAL);
+        shader.set_tint([1.0, 1.0, 1.0, 1.0]);
+    }
+}
+
+impl Drop for ProjectileMeshes {
+    fn drop(&mut self) {
+        unsafe {
+            UnloadMesh(self.arrow);
+            UnloadMesh(self.frost_arrow);
+            UnloadMesh(self.crystal_arrow);
+            UnloadMesh(self.mongo_wave);
+            UnloadMesh(self.sylva_net);
+            UnloadMesh(self.orb);
+            UnloadMesh(self.bullet);
+        }
+    }
+}
+
+fn build_arrow_mesh(shaft: Color, tip: Color, scale: f32) -> Mesh {
+    let mut b = MeshBuilder::with_capacity(32);
+    // Oriented along +X
+    b.push_oriented_box_solid(
+        Mat4::IDENTITY,
+        Vec3::new(0.42 * scale, 0.03 * scale, 0.03 * scale),
+        Vec3::new(0.42 * scale, 0.03 * scale, 0.03 * scale),
+        shaft,
+    );
+    let head = [
+        Vec2::new(0.32 * scale, -0.10 * scale),
+        Vec2::new(0.66 * scale, 0.0),
+        Vec2::new(0.32 * scale, 0.10 * scale),
+    ];
+    let hm = Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    b.push_beveled_plate(hm, &head, Vec2::new(0.42 * scale, 0.0), 0.04 * scale, 0.008, tip, tip);
+    b.compute_osrs_normals(50.0);
+    b.upload()
+}
+
+fn build_crystal_arrow_mesh() -> Mesh {
+    let mut b = MeshBuilder::with_capacity(64);
+    let core = Color::rgb(138, 224, 255);
+    let tip = Color::rgb(224, 248, 255);
+    let fin = Color::rgb(78, 168, 228);
+
+    // Massive crystalline arrow shaft + faceted diamond arrowhead + frost wings
+    let m = Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_2);
+    b.push_loft_solid_transformed(
+        m,
+        &[
+            LoftRing { center: Vec3::new(0.0, -1.25, 0.0), rx: 0.06, rz: 0.06, color: fin },
+            LoftRing { center: Vec3::new(0.0, -0.85, 0.0), rx: 0.16, rz: 0.16, color: core },
+            LoftRing { center: Vec3::new(0.0, 0.55, 0.0), rx: 0.22, rz: 0.22, color: core },
+            LoftRing { center: Vec3::new(0.0, 0.72, 0.0), rx: 0.44, rz: 0.36, color: tip },
+            LoftRing { center: Vec3::new(0.0, 1.65, 0.0), rx: 0.02, rz: 0.02, color: tip },
+        ],
+        6,
+        0.0,
+        true,
+        false,
+    );
+    // Side frost fins
+    for sign in [-1.0_f32, 1.0] {
+        let fm = Mat4::from_translation(Vec3::new(-0.65, 0.0, sign * 0.36))
+            * Mat4::from_rotation_y(sign * -0.35);
+        b.push_oriented_box_solid(fm, Vec3::new(0.45, 0.06, 0.24), Vec3::new(0.32, 0.04, 0.18), fin);
+    }
+    b.compute_osrs_normals(45.0);
+    b.upload()
+}
+
+fn build_mongo_wave_mesh() -> Mesh {
+    let mut b = MeshBuilder::with_capacity(32);
+    let gold = Color::rgb(255, 214, 92);
+    let outer = Color::rgb(245, 148, 42);
+    let pts = [
+        Vec2::new(0.48, 0.0),
+        Vec2::new(0.12, 0.52),
+        Vec2::new(-0.24, 0.38),
+        Vec2::new(0.05, 0.0),
+        Vec2::new(-0.24, -0.38),
+        Vec2::new(0.12, -0.52),
+    ];
+    let hm = Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    b.push_beveled_plate(hm, &pts, Vec2::new(0.18, 0.0), 0.12, 0.03, gold, outer);
+    b.upload()
+}
+
+fn build_net_mesh() -> Mesh {
+    let mut b = MeshBuilder::with_capacity(40);
+    let rope = Color::rgb(176, 224, 245);
+    for z in [-0.36_f32, 0.0, 0.36] {
+        b.push_oriented_box_solid(
+            Mat4::from_translation(Vec3::new(0.0, 0.0, z)),
+            Vec3::new(0.45, 0.04, 0.04),
+            Vec3::new(0.45, 0.04, 0.04),
+            rope,
+        );
+    }
+    for x in [-0.32_f32, 0.0, 0.32] {
+        b.push_oriented_box_solid(
+            Mat4::from_translation(Vec3::new(x, 0.0, 0.0)),
+            Vec3::new(0.04, 0.04, 0.48),
+            Vec3::new(0.04, 0.04, 0.48),
+            rope,
+        );
+    }
+    b.upload()
+}
+
+fn build_orb_mesh() -> Mesh {
+    let mut b = MeshBuilder::with_capacity(28);
+    b.push_faceted_cluster(
+        Vec3::ZERO,
+        0.26,
+        0.26,
+        17,
+        Color::WHITE,
+        Color::rgb(235, 235, 235),
+        Color::rgb(195, 195, 195),
+    );
+    b.upload()
+}
+
+fn build_bullet_mesh() -> Mesh {
+    let mut b = MeshBuilder::with_capacity(16);
+    b.push_oriented_box_solid(
+        Mat4::IDENTITY,
+        Vec3::new(0.24, 0.06, 0.06),
+        Vec3::new(0.18, 0.04, 0.04),
+        Color::WHITE,
+    );
+    b.upload()
+}
+
+// =============================================================================
+// TRANSIENT COMBAT VFX (Expanding Impact Rings + Floating Combat Text)
+// =============================================================================
+
+struct BurstFx {
+    pos: Vec2,
+    max_radius: f32,
+    elapsed: f32,
+    duration: f32,
+    visual: ZoneVisual,
+}
+
+struct FloatingText {
+    world_pos: Vec2,
+    height: f32,
+    text: String,
+    color: Color,
+    size: f32,
+    elapsed: f32,
+    duration: f32,
+    drift_x: f32,
+}
+
+pub struct CombatVfx {
+    bursts: Vec<BurstFx>,
+    texts: Vec<FloatingText>,
+    rng: u32,
+}
+
+impl CombatVfx {
+    pub fn new() -> Self {
+        Self {
+            bursts: Vec::with_capacity(24),
+            texts: Vec::with_capacity(64),
+            rng: 1337,
+        }
+    }
+
+    fn jitter_x(&mut self) -> f32 {
+        self.rng = self.rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        ((self.rng >> 24) as f32 / 255.0 - 0.5) * 36.0
+    }
+
+    pub fn ingest_events(&mut self, events: &[SimEvent]) {
+        for &ev in events {
+            match ev {
+                SimEvent::DamageDealt {
+                    pos,
+                    amount,
+                    dmg_type,
+                    is_crit,
+                    ..
+                } => {
+                    let color = if is_crit {
+                        Color::rgb(255, 224, 72)
+                    } else {
+                        match dmg_type {
+                            DamageType::Physical => Color::rgb(245, 148, 66),
+                            DamageType::Magic => Color::rgb(108, 198, 255),
+                            DamageType::True => Color::WHITE,
+                        }
+                    };
+                    let text = if is_crit {
+                        format!("{}!", amount.round() as i32)
+                    } else {
+                        format!("{}", amount.round() as i32)
+                    };
+                    let drift = self.jitter_x();
+                    self.texts.push(FloatingText {
+                        world_pos: pos,
+                        height: 2.35,
+                        text,
+                        color,
+                        size: if is_crit { 22.0 } else { 17.0 },
+                        elapsed: 0.0,
+                        duration: 0.85,
+                        drift_x: drift,
+                    });
+                }
+                SimEvent::ShieldAbsorbed { pos, amount, .. } => {
+                    let drift = self.jitter_x();
+                    self.texts.push(FloatingText {
+                        world_pos: pos,
+                        height: 2.25,
+                        text: format!("({})", amount.round() as i32),
+                        color: Color::rgb(225, 232, 240),
+                        size: 15.0,
+                        elapsed: 0.0,
+                        duration: 0.72,
+                        drift_x: drift,
+                    });
+                }
+                SimEvent::Healed { pos, amount, .. } => {
+                    let drift = self.jitter_x();
+                    self.texts.push(FloatingText {
+                        world_pos: pos,
+                        height: 2.4,
+                        text: format!("+{}", amount.round() as i32),
+                        color: Color::rgb(98, 236, 118),
+                        size: 16.0,
+                        elapsed: 0.0,
+                        duration: 0.8,
+                        drift_x: drift,
+                    });
+                }
+                SimEvent::StatusApplied { pos, kind, .. } => {
+                    let (label, col) = match kind {
+                        StatusPopupKind::Stun => ("¡ATURDIDO!", Color::rgb(255, 220, 82)),
+                        StatusPopupKind::Root => ("¡INMOVILIZADO!", Color::rgb(132, 228, 255)),
+                        StatusPopupKind::Airborne => ("¡POR LOS AIRES!", Color::rgb(255, 178, 86)),
+                        StatusPopupKind::Silence => ("¡SILENCIADO!", Color::rgb(206, 146, 255)),
+                        StatusPopupKind::Marked => ("MARCADO", Color::rgb(255, 212, 92)),
+                        StatusPopupKind::WallSlam => ("¡IMPACTO MURO!", Color::rgb(255, 112, 72)),
+                    };
+                    self.texts.push(FloatingText {
+                        world_pos: pos,
+                        height: 2.85,
+                        text: label.to_string(),
+                        color: col,
+                        size: 17.0,
+                        elapsed: 0.0,
+                        duration: 1.0,
+                        drift_x: 0.0,
+                    });
+                }
+                SimEvent::ImpactBurst {
+                    pos,
+                    radius,
+                    visual,
+                } => {
+                    self.bursts.push(BurstFx {
+                        pos,
+                        max_radius: radius,
+                        elapsed: 0.0,
+                        duration: 0.42,
+                        visual,
+                    });
+                }
+                SimEvent::UnitDied { pos, .. } => {
+                    self.texts.push(FloatingText {
+                        world_pos: pos,
+                        height: 2.6,
+                        text: "ELIMINADO".to_string(),
+                        color: Color::rgb(245, 76, 68),
+                        size: 20.0,
+                        elapsed: 0.0,
+                        duration: 1.35,
+                        drift_x: 0.0,
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn update(&mut self, dt: f32) {
+        for b in &mut self.bursts {
+            b.elapsed += dt;
+        }
+        self.bursts.retain(|b| b.elapsed < b.duration);
+
+        for t in &mut self.texts {
+            t.elapsed += dt;
+        }
+        self.texts.retain(|t| t.elapsed < t.duration);
+    }
+
+    pub fn draw_ground_bursts(&self) {
+        for b in &self.bursts {
+            let t = (b.elapsed / b.duration).clamp(0.0, 1.0);
+            let r = b.max_radius * (0.25 + 0.75 * t.sqrt());
+            let alpha = ((1.0 - t) * 185.0) as u8;
+            let col = match b.visual {
+                ZoneVisual::ValkorSlam => Color::rgba(242, 182, 72, alpha),
+                ZoneVisual::MongoTempest => Color::rgba(255, 206, 86, alpha),
+                ZoneVisual::FrostBurst => Color::rgba(116, 214, 255, alpha),
+            };
+            draw_ground_ring(b.pos, 0.08, (r - 0.35).max(0.05), r, col);
+            draw_ground_disc(b.pos, 0.07, r, Color::rgba(col.r, col.g, col.b, alpha / 4));
+        }
+    }
+
+    pub fn draw_floating_texts(&self, cam: Camera3D, fonts: &UiFonts) {
+        for t in &self.texts {
+            let p = (t.elapsed / t.duration).clamp(0.0, 1.0);
+            let sp = unsafe {
+                GetWorldToScreen(Vector3::new(t.world_pos.x, t.height, t.world_pos.y), cam)
+            };
+            let alpha = ((1.0 - p * p) * 255.0).clamp(0.0, 255.0) as u8;
+            let col = Color::rgba(t.color.r, t.color.g, t.color.b, alpha);
+            let w = fonts.measure_bold(&t.text, t.size);
+            let x = sp.x - w * 0.5 + t.drift_x * p;
+            let y = sp.y - p * 44.0;
+            fonts.draw_bold(&t.text, x, y, t.size, col);
+        }
+    }
+}
+
+// =============================================================================
+// TACTICAL GROUND INDICATORS (LoL Quick-Cast & Zone Telegraphs via rlgl)
+// =============================================================================
+
+pub fn draw_ground_zone(pos: Vec2, radius: f32, progress: f32, visual: ZoneVisual) {
+    let base_col = match visual {
+        ZoneVisual::ValkorSlam => Color::rgba(242, 168, 56, 175),
+        ZoneVisual::MongoTempest => Color::rgba(255, 208, 86, 165),
+        ZoneVisual::FrostBurst => Color::rgba(104, 206, 255, 175),
+    };
+    draw_ground_ring(pos, 0.06, radius - 0.14, radius, base_col);
+    draw_ground_disc(
+        pos,
+        0.055,
+        radius * progress.clamp(0.05, 1.0),
+        Color::rgba(base_col.r, base_col.g, base_col.b, 80),
+    );
+}
+
+pub fn draw_mark_indicator(pos: Vec2, ground_y: f32, time: f32) {
+    let pulse = 1.0 + (time * 8.0).sin() * 0.12;
+    draw_ground_ring(
+        pos,
+        ground_y + 0.09,
+        0.85 * pulse,
+        1.02 * pulse,
+        Color::rgba(255, 212, 72, 225),
+    );
+}
+
+pub fn draw_spell_indicator(origin: Vec2, cursor: Vec2, shape: IndicatorShape) {
+    let fill = Color::rgba(82, 186, 255, 58);
+    let edge = Color::rgba(148, 224, 255, 190);
+    let dir = (cursor - origin).normalize_or_zero();
+    let dir = if dir.length_squared() > 0.0 {
+        dir
+    } else {
+        Vec2::X
+    };
+
+    match shape {
+        IndicatorShape::None => {}
+        IndicatorShape::SelfCircle { radius_cm } => {
+            let r = radius_cm as f32 * 0.01;
+            draw_ground_disc(origin, 0.065, r, fill);
+            draw_ground_ring(origin, 0.07, r - 0.12, r, edge);
+        }
+        IndicatorShape::Targeted { range } => {
+            let r = range as f32;
+            draw_ground_ring(origin, 0.07, r - 0.12, r, edge);
+        }
+        IndicatorShape::CircleAoe { range, radius_cm } => {
+            let max_r = range as f32;
+            let aoe_r = radius_cm as f32 * 0.01;
+            draw_ground_ring(origin, 0.065, max_r - 0.10, max_r, Color::rgba(148, 224, 255, 110));
+            let mut delta = cursor - origin;
+            if delta.length() > max_r {
+                delta = delta.normalize() * max_r;
+            }
+            let target = origin + delta;
+            draw_ground_disc(target, 0.07, aoe_r, fill);
+            draw_ground_ring(target, 0.075, aoe_r - 0.12, aoe_r, edge);
+        }
+        IndicatorShape::Line { range, width_cm } => {
+            let len = range as f32;
+            let hw = (width_cm as f32 * 0.01) * 0.5;
+            let perp = Vec2::new(-dir.y, dir.x);
+            let y = 0.07;
+            let a = origin - perp * hw;
+            let b = origin + perp * hw;
+            let c = origin + dir * len + perp * hw;
+            let d = origin + dir * len - perp * hw;
+            let tip = origin + dir * (len + 0.65);
+
+            unsafe {
+                rlDisableBackfaceCulling();
+                rlDisableDepthMask();
+                rlBegin(RL_TRIANGLES);
+                rlColor4ub(fill.r, fill.g, fill.b, fill.a);
+                rlVertex3f(a.x, y, a.y);
+                rlVertex3f(b.x, y, b.y);
+                rlVertex3f(c.x, y, c.y);
+                rlVertex3f(a.x, y, a.y);
+                rlVertex3f(c.x, y, c.y);
+                rlVertex3f(d.x, y, d.y);
+                // Arrowhead tip
+                rlColor4ub(edge.r, edge.g, edge.b, 150);
+                rlVertex3f(d.x, y + 0.005, d.y);
+                rlVertex3f(c.x, y + 0.005, c.y);
+                rlVertex3f(tip.x, y + 0.005, tip.y);
+                rlEnd();
+                rlEnableDepthMask();
+                rlEnableBackfaceCulling();
+            }
+        }
+        IndicatorShape::Cone {
+            range,
+            half_angle_deg,
+        } => {
+            let r = range as f32;
+            let half_a = (half_angle_deg as f32).to_radians();
+            let base_ang = dir.y.atan2(dir.x);
+            let segs = 14usize;
+            let y = 0.07;
+
+            unsafe {
+                rlDisableBackfaceCulling();
+                rlDisableDepthMask();
+                rlBegin(RL_TRIANGLES);
+                rlColor4ub(fill.r, fill.g, fill.b, fill.a);
+                for i in 0..segs {
+                    let a0 = base_ang - half_a + (i as f32 / segs as f32) * (half_a * 2.0);
+                    let a1 = base_ang - half_a + ((i + 1) as f32 / segs as f32) * (half_a * 2.0);
+                    let p0 = origin + Vec2::from_angle(a0) * r;
+                    let p1 = origin + Vec2::from_angle(a1) * r;
+                    rlVertex3f(origin.x, y, origin.y);
+                    rlVertex3f(p0.x, y, p0.y);
+                    rlVertex3f(p1.x, y, p1.y);
+                }
+                // Crisp outer arc rim
+                rlColor4ub(edge.r, edge.g, edge.b, edge.a);
+                let ri = r - 0.14;
+                for i in 0..segs {
+                    let a0 = base_ang - half_a + (i as f32 / segs as f32) * (half_a * 2.0);
+                    let a1 = base_ang - half_a + ((i + 1) as f32 / segs as f32) * (half_a * 2.0);
+                    let i0 = origin + Vec2::from_angle(a0) * ri;
+                    let i1 = origin + Vec2::from_angle(a1) * ri;
+                    let o0 = origin + Vec2::from_angle(a0) * r;
+                    let o1 = origin + Vec2::from_angle(a1) * r;
+                    rlVertex3f(i0.x, y + 0.005, i0.y);
+                    rlVertex3f(o0.x, y + 0.005, o0.y);
+                    rlVertex3f(o1.x, y + 0.005, o1.y);
+                    rlVertex3f(i0.x, y + 0.005, i0.y);
+                    rlVertex3f(o1.x, y + 0.005, o1.y);
+                    rlVertex3f(i1.x, y + 0.005, i1.y);
+                }
+                rlEnd();
+                rlEnableDepthMask();
+                rlEnableBackfaceCulling();
+            }
+        }
+    }
+}
+
+pub fn draw_ground_ring(pos: Vec2, y: f32, inner: f32, outer: f32, col: Color) {
+    let segs = 28;
+    let step = std::f32::consts::TAU / segs as f32;
+    unsafe {
+        rlDisableBackfaceCulling();
+        rlDisableDepthMask();
+        rlBegin(RL_TRIANGLES);
+        rlColor4ub(col.r, col.g, col.b, col.a);
+        for i in 0..segs {
+            let a0 = i as f32 * step;
+            let a1 = (i + 1) as f32 * step;
+            let (s0, c0) = a0.sin_cos();
+            let (s1, c1) = a1.sin_cos();
+            rlVertex3f(pos.x + c0 * inner, y, pos.y + s0 * inner);
+            rlVertex3f(pos.x + c0 * outer, y, pos.y + s0 * outer);
+            rlVertex3f(pos.x + c1 * outer, y, pos.y + s1 * outer);
+            rlVertex3f(pos.x + c0 * inner, y, pos.y + s0 * inner);
+            rlVertex3f(pos.x + c1 * outer, y, pos.y + s1 * outer);
+            rlVertex3f(pos.x + c1 * inner, y, pos.y + s1 * inner);
+        }
+        rlEnd();
+        rlEnableDepthMask();
+        rlEnableBackfaceCulling();
+    }
+}
+
+pub fn draw_ground_disc(pos: Vec2, y: f32, radius: f32, col: Color) {
+    let segs = 24;
+    let step = std::f32::consts::TAU / segs as f32;
+    unsafe {
+        rlDisableBackfaceCulling();
+        rlDisableDepthMask();
+        rlBegin(RL_TRIANGLES);
+        rlColor4ub(col.r, col.g, col.b, col.a);
+        for i in 0..segs {
+            let a0 = i as f32 * step;
+            let a1 = (i + 1) as f32 * step;
+            rlVertex3f(pos.x, y, pos.y);
+            rlVertex3f(pos.x + a0.cos() * radius, y, pos.y + a0.sin() * radius);
+            rlVertex3f(pos.x + a1.cos() * radius, y, pos.y + a1.sin() * radius);
+        }
+        rlEnd();
+        rlEnableDepthMask();
+        rlEnableBackfaceCulling();
+    }
+}

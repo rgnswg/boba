@@ -1,0 +1,10 @@
+[package]
+name = "boba-server"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+boba-sim = { path = "../boba-sim" }
+boba-protocol = { path = "../boba-protocol" }
+boba-net = { path = "../boba-net" }
+glam.workspace = true

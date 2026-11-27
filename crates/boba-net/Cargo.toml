@@ -1,0 +1,8 @@
+[package]
+name = "boba-net"
+edition.workspace = true
+version.workspace = true
+links = "enet"
+
+[build-dependencies]
+pkg-config.workspace = true

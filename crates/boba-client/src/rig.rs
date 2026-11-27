@@ -1,0 +1,1754 @@
+use crate::ffi::{
+    Color, DrawMesh, Material, Matrix, Mesh, RL_TRIANGLES, UnloadMesh, begin_outline_exterior_draw,
+    begin_outline_mask_write, end_outline_stencil, rlBegin, rlColor4ub, rlDisableBackfaceCulling,
+    rlDisableDepthMask, rlEnableBackfaceCulling, rlEnableDepthMask, rlEnd, rlVertex3f,
+};
+use crate::mesh_builder::{LoftRing, MeshBuilder, shade_rgb};
+use crate::shader::{PASS_NORMAL, PASS_OUTLINE, PASS_SHADOW, SUN_DIR, WorldShader};
+use boba_sim::{AnimState, ChampionId, StatusFlags, Team};
+use glam::{Mat4, Vec2, Vec3};
+
+/// Authentic Old School RuneScape 7-part articulated character rig:
+/// - Slender OSRS human proportions (long diamond-shaped legs, sculpted knees, folded boots,
+///   convex platebody/robes with crisp per-face colors, visible neck, pentagonal head with eyes,
+///   bent 2-segment arms with cuffs & fingerless fists, thin team cape)
+/// - Welded OSRS Gouraud normals (`compute_osrs_normals`) for velvety low-poly shading
+/// - Iconic OSRS idle stance (slight V-stride & signature weapon hold) + smooth running cycle
+/// - Real planar projected silhouette shadow cast onto the bridge
+pub struct ChampionRigMeshes {
+    torso: Mesh,
+    head: Mesh,
+    cape: Mesh,
+    left_leg: Mesh,
+    right_leg: Mesh,
+    left_arm: Mesh,
+    right_arm: Mesh,
+    hip_y: f32,
+    shoulder_y: f32,
+    shoulder_z: f32,
+    leg_z: f32,
+    neck_y: f32,
+    cape_y: f32,
+    cape_x: f32,
+    idle_right_arm_pitch: f32,
+    idle_left_arm_pitch: f32,
+}
+
+impl Drop for ChampionRigMeshes {
+    fn drop(&mut self) {
+        unsafe {
+            UnloadMesh(self.torso);
+            UnloadMesh(self.head);
+            UnloadMesh(self.cape);
+            UnloadMesh(self.left_leg);
+            UnloadMesh(self.right_leg);
+            UnloadMesh(self.left_arm);
+            UnloadMesh(self.right_arm);
+        }
+    }
+}
+
+pub struct ChampionMeshLibrary {
+    blue: [ChampionRigMeshes; 10],
+    red: [ChampionRigMeshes; 10],
+    dummy: Mesh,
+}
+
+impl ChampionMeshLibrary {
+    pub fn build_all() -> Self {
+        let blue = std::array::from_fn(|i| build_osrs_rig(ChampionId::ALL[i], Team::Blue));
+        let red = std::array::from_fn(|i| build_osrs_rig(ChampionId::ALL[i], Team::Red));
+        let dummy = build_osrs_dummy();
+        Self { blue, red, dummy }
+    }
+
+    pub fn draw_dummy_shadow(
+        &self,
+        pos: Vec2,
+        ground_y: f32,
+        height: f32,
+        facing: f32,
+        shader: &WorldShader,
+        mat: Material,
+    ) {
+        let m = Mat4::from_translation(Vec3::new(pos.x, ground_y + height, pos.y))
+            * Mat4::from_rotation_y(-facing);
+        let shadow_proj = Matrix::planar_shadow_glam(ground_y + 0.04, SUN_DIR.normalize());
+        shader.set_pass_mode(PASS_SHADOW);
+        shader.set_tint([1.0, 1.0, 1.0, 1.0]);
+        unsafe {
+            DrawMesh(self.dummy, mat, Matrix::from_glam(shadow_proj * m));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_dummy_body(
+        &self,
+        pos: Vec2,
+        ground_y: f32,
+        height: f32,
+        facing: f32,
+        hit_flash: bool,
+        status: StatusFlags,
+        outline: Option<([f32; 4], f32)>,
+        shader: &WorldShader,
+        mat: Material,
+    ) {
+        let wobble = if hit_flash { 0.14 } else { 0.0 };
+        let m = Mat4::from_translation(Vec3::new(pos.x, ground_y + height, pos.y))
+            * Mat4::from_rotation_y(-facing)
+            * Mat4::from_rotation_z(wobble);
+
+        if outline.is_some() {
+            begin_outline_mask_write();
+        }
+
+        shader.set_pass_mode(PASS_NORMAL);
+        shader.set_hit_flash(if hit_flash { 0.72 } else { 0.0 });
+        if status.contains(StatusFlags::SLOWED) {
+            shader.set_tint([0.82, 0.96, 1.18, 1.0]);
+        } else {
+            shader.set_tint([1.10, 1.10, 1.10, 1.0]);
+        }
+        unsafe {
+            DrawMesh(self.dummy, mat, Matrix::from_glam(m));
+        }
+        shader.set_hit_flash(0.0);
+
+        if let Some((ocol, ow)) = outline {
+            begin_outline_exterior_draw();
+            shader.set_pass_mode(PASS_OUTLINE);
+            shader.set_outline_width(ow);
+            shader.set_tint(ocol);
+            unsafe {
+                DrawMesh(self.dummy, mat, Matrix::from_glam(m));
+            }
+            end_outline_stencil();
+            shader.set_pass_mode(PASS_NORMAL);
+        }
+
+        shader.set_tint([1.0, 1.0, 1.0, 1.0]);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compute_parts(
+        &self,
+        champ: ChampionId,
+        team: Team,
+        pos: Vec2,
+        ground_y: f32,
+        height: f32,
+        facing: f32,
+        anim_time: f32,
+        anim_state: AnimState,
+    ) -> [(Mesh, Mat4); 7] {
+        let rig = match team {
+            Team::Red => &self.red[champ as usize],
+            Team::Blue | Team::Neutral => &self.blue[champ as usize],
+        };
+
+        let (l_leg, r_leg, r_arm, l_arm, bob, torso_lean, torso_twist, cape_lift) = match anim_state
+        {
+            AnimState::Run => {
+                let w = anim_time * 10.5;
+                let s = w.sin();
+                (
+                    s * 0.58,
+                    -s * 0.58,
+                    rig.idle_right_arm_pitch - s * 0.42,
+                    rig.idle_left_arm_pitch + s * 0.46,
+                    (w * 2.0).cos().abs() * 0.065,
+                    0.13,
+                    s * 0.08,
+                    0.34 + (w * 2.0).sin() * 0.07,
+                )
+            }
+            AnimState::AttackWindup => (
+                0.22,
+                -0.24,
+                rig.idle_right_arm_pitch + 1.15, // Raise weapon / draw bow back
+                rig.idle_left_arm_pitch + 0.48,
+                0.02,
+                -0.08,
+                -0.36, // Coil torso back
+                0.18,
+            ),
+            AnimState::AttackSwing => (
+                0.28,
+                -0.26,
+                rig.idle_right_arm_pitch - 0.85, // Explosive forward strike!
+                rig.idle_left_arm_pitch - 0.15,
+                0.01,
+                0.18,
+                0.42, // Follow-through twist
+                0.38,
+            ),
+            AnimState::SpellCast => (
+                0.16,
+                -0.16,
+                rig.idle_right_arm_pitch + 0.95,
+                rig.idle_left_arm_pitch + 0.95,
+                0.04,
+                0.08,
+                0.0,
+                0.32,
+            ),
+            AnimState::Dash => (
+                -0.45,
+                0.45,
+                rig.idle_right_arm_pitch - 0.45,
+                rig.idle_left_arm_pitch - 0.45,
+                0.04,
+                0.34, // Aggressive forward lunge
+                0.10,
+                0.78, // Cape streams horizontally behind!
+            ),
+            AnimState::Stunned => {
+                let daze = (anim_time * 9.0).sin();
+                (
+                    0.06,
+                    -0.06,
+                    rig.idle_right_arm_pitch + 0.35 + daze * 0.15,
+                    rig.idle_left_arm_pitch + 0.35 - daze * 0.15,
+                    0.0,
+                    -0.12 + daze * 0.08,
+                    daze * 0.22,
+                    0.12,
+                )
+            }
+            AnimState::Idle | AnimState::Dead => {
+                let breath = (anim_time * 2.1).sin();
+                (
+                    0.11,
+                    -0.09,
+                    rig.idle_right_arm_pitch + breath * 0.025,
+                    rig.idle_left_arm_pitch - breath * 0.02,
+                    breath * 0.015,
+                    0.02,
+                    0.06,
+                    0.08 + breath * 0.02,
+                )
+            }
+        };
+
+        let root = Mat4::from_translation(Vec3::new(pos.x, ground_y + height + bob, pos.y))
+            * Mat4::from_rotation_y(-facing);
+
+        let torso_mat = root
+            * Mat4::from_translation(Vec3::new(0.0, rig.hip_y, 0.0))
+            * Mat4::from_rotation_z(-torso_lean)
+            * Mat4::from_rotation_y(torso_twist);
+
+        let head_mat = torso_mat
+            * Mat4::from_translation(Vec3::new(0.01, rig.neck_y - rig.hip_y, 0.0))
+            * Mat4::from_rotation_z(torso_lean * 0.55)
+            * Mat4::from_rotation_y(-torso_twist * 0.6);
+
+        let cape_mat = torso_mat
+            * Mat4::from_translation(Vec3::new(rig.cape_x, rig.cape_y - rig.hip_y, 0.0))
+            * Mat4::from_rotation_z(-cape_lift);
+
+        let left_leg_mat = root
+            * Mat4::from_translation(Vec3::new(0.0, rig.hip_y, -rig.leg_z))
+            * Mat4::from_rotation_z(l_leg);
+
+        let right_leg_mat = root
+            * Mat4::from_translation(Vec3::new(0.0, rig.hip_y, rig.leg_z))
+            * Mat4::from_rotation_z(r_leg);
+
+        let right_arm_mat = torso_mat
+            * Mat4::from_translation(Vec3::new(0.0, rig.shoulder_y - rig.hip_y, rig.shoulder_z))
+            * Mat4::from_rotation_z(r_arm);
+
+        let left_arm_mat = torso_mat
+            * Mat4::from_translation(Vec3::new(0.0, rig.shoulder_y - rig.hip_y, -rig.shoulder_z))
+            * Mat4::from_rotation_z(l_arm);
+
+        [
+            (rig.torso, torso_mat),
+            (rig.head, head_mat),
+            (rig.cape, cape_mat),
+            (rig.left_leg, left_leg_mat),
+            (rig.right_leg, right_leg_mat),
+            (rig.left_arm, left_arm_mat),
+            (rig.right_arm, right_arm_mat),
+        ]
+    }
+
+    /// Draws the projected planar shadow inside an active `begin_flat_shadow_pass()` stencil block.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_champion_shadow(
+        &self,
+        champ: ChampionId,
+        team: Team,
+        pos: Vec2,
+        ground_y: f32,
+        height: f32,
+        facing: f32,
+        anim_time: f32,
+        anim_state: AnimState,
+        shader: &WorldShader,
+        mat: Material,
+    ) {
+        let parts = self.compute_parts(
+            champ, team, pos, ground_y, height, facing, anim_time, anim_state,
+        );
+        let shadow_proj = Matrix::planar_shadow_glam(ground_y + 0.04, SUN_DIR.normalize());
+        shader.set_pass_mode(PASS_SHADOW);
+        shader.set_tint([1.0, 1.0, 1.0, 1.0]);
+        unsafe {
+            for &(mesh, m) in &parts {
+                DrawMesh(mesh, mat, Matrix::from_glam(shadow_proj * m));
+            }
+        }
+    }
+
+    /// Draws the OSRS Gouraud champion body with combat hit-flash, CC tint, and optional
+    /// stencil-masked exterior-only LoL silhouette outline (zero internal part seams!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_champion_body(
+        &self,
+        champ: ChampionId,
+        team: Team,
+        pos: Vec2,
+        ground_y: f32,
+        height: f32,
+        facing: f32,
+        anim_time: f32,
+        anim_state: AnimState,
+        in_bush: bool,
+        hit_flash: bool,
+        status: StatusFlags,
+        has_shield: bool,
+        outline: Option<([f32; 4], f32)>,
+        shader: &WorldShader,
+        mat: Material,
+    ) {
+        let parts = self.compute_parts(
+            champ, team, pos, ground_y, height, facing, anim_time, anim_state,
+        );
+
+        if outline.is_some() {
+            begin_outline_mask_write();
+        }
+
+        shader.set_pass_mode(PASS_NORMAL);
+        shader.set_hit_flash(if hit_flash { 0.72 } else { 0.0 });
+
+        let tint = if status.contains(StatusFlags::STUNNED | StatusFlags::AIRBORNE) {
+            [1.18, 1.12, 0.92, 1.0]
+        } else if status.contains(StatusFlags::SLOWED) {
+            [0.84, 1.04, 1.28, 1.0] // Crisp frost-blue slow tint
+        } else if has_shield {
+            [1.22, 1.18, 1.02, 1.0] // Warm golden shield sheen
+        } else if in_bush {
+            [0.82, 0.96, 0.84, 1.0]
+        } else {
+            [1.14, 1.14, 1.14, 1.0]
+        };
+        shader.set_tint(tint);
+
+        unsafe {
+            for &(mesh, m) in &parts {
+                DrawMesh(mesh, mat, Matrix::from_glam(m));
+            }
+        }
+        shader.set_hit_flash(0.0);
+
+        if let Some((ocol, ow)) = outline {
+            begin_outline_exterior_draw();
+            shader.set_pass_mode(PASS_OUTLINE);
+            shader.set_outline_width(ow);
+            shader.set_tint(ocol);
+            unsafe {
+                for &(mesh, m) in &parts {
+                    DrawMesh(mesh, mat, Matrix::from_glam(m));
+                }
+            }
+            end_outline_stencil();
+            shader.set_pass_mode(PASS_NORMAL);
+        }
+
+        shader.set_tint([1.0, 1.0, 1.0, 1.0]);
+    }
+}
+
+impl Drop for ChampionMeshLibrary {
+    fn drop(&mut self) {
+        unsafe { UnloadMesh(self.dummy) };
+    }
+}
+
+/// Classic OSRS Lumbridge / POH wooden & straw Combat Dummy!
+fn build_osrs_dummy() -> Mesh {
+    let mut b = MeshBuilder::with_capacity(96);
+    let wood = Color::rgb(112, 78, 44);
+    let wood_dark = Color::rgb(78, 52, 30);
+    let straw = Color::rgb(194, 166, 98);
+    let band = Color::rgb(156, 52, 42);
+
+    // Cross wooden base + vertical post
+    b.push_oriented_box_solid(
+        Mat4::from_translation(Vec3::new(0.0, 0.06, 0.0)),
+        Vec3::new(0.52, 0.06, 0.14),
+        Vec3::new(0.48, 0.06, 0.12),
+        wood_dark,
+    );
+    b.push_oriented_box_solid(
+        Mat4::from_translation(Vec3::new(0.0, 0.06, 0.0)),
+        Vec3::new(0.14, 0.06, 0.52),
+        Vec3::new(0.12, 0.06, 0.48),
+        wood_dark,
+    );
+    b.push_loft_solid(
+        &[
+            LoftRing { center: Vec3::new(0.0, 0.08, 0.0), rx: 0.09, rz: 0.09, color: wood },
+            LoftRing { center: Vec3::new(0.0, 1.65, 0.0), rx: 0.08, rz: 0.08, color: wood },
+        ],
+        6,
+        0.0,
+        false,
+        true,
+    );
+    // Horizontal cross-beam arms
+    b.push_oriented_box_solid(
+        Mat4::from_translation(Vec3::new(0.0, 1.42, 0.0)),
+        Vec3::new(0.07, 0.07, 0.68),
+        Vec3::new(0.07, 0.07, 0.68),
+        wood,
+    );
+    // Stuffed burlap torso + red target band
+    b.push_loft_solid(
+        &[
+            LoftRing { center: Vec3::new(0.0, 0.78, 0.0), rx: 0.22, rz: 0.26, color: straw },
+            LoftRing { center: Vec3::new(0.0, 1.08, 0.0), rx: 0.25, rz: 0.30, color: band },
+            LoftRing { center: Vec3::new(0.0, 1.24, 0.0), rx: 0.26, rz: 0.31, color: straw },
+            LoftRing { center: Vec3::new(0.0, 1.54, 0.0), rx: 0.21, rz: 0.25, color: straw },
+        ],
+        7,
+        0.0,
+        true,
+        true,
+    );
+    // Stuffed burlap head
+    b.push_loft_solid(
+        &[
+            LoftRing { center: Vec3::new(0.0, 1.62, 0.0), rx: 0.13, rz: 0.13, color: straw },
+            LoftRing { center: Vec3::new(0.0, 1.82, 0.0), rx: 0.17, rz: 0.16, color: straw },
+            LoftRing { center: Vec3::new(0.0, 2.02, 0.0), rx: 0.12, rz: 0.12, color: straw },
+        ],
+        7,
+        0.0,
+        true,
+        true,
+    );
+    // Round wooden buckler hanging on one arm
+    let sm = Mat4::from_translation(Vec3::new(0.08, 1.38, -0.58))
+        * Mat4::from_rotation_y(0.25);
+    b.push_oriented_box_solid(sm, Vec3::new(0.04, 0.26, 0.26), Vec3::new(0.04, 0.26, 0.26), wood_dark);
+
+    b.compute_osrs_normals(62.0);
+    b.upload()
+}
+
+struct HeroStyle {
+    hs: f32,
+    bw: f32,
+    body: Color,
+    body_dark: Color,
+    trim: Color,
+    sleeve: Color,
+    cuff: Color,
+    leg: Color,
+    knee: Option<Color>,
+    boot: Color,
+    boot_cuff: Color,
+    skin: Color,
+    pauldron: Option<Color>,
+    skirt: SkirtStyle,
+    chest_detail: ChestDetail,
+    idle_r_arm: f32,
+    idle_l_arm: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SkirtStyle {
+    None,       // Platelegs / trousers
+    PlateV,     // Classic Rune Platebody pointed V bottom
+    LongRobe,   // Wizard / Ahrim / Cleric flared long robe
+    BarrowsSkirt, // Guthan's chainskirt with diamond scales
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChestDetail {
+    DragonScales, // Green/Blue d'hide diamond patches
+    BoneSpikes,   // Dharok abdominal triangles
+    GuthanStuds,  // 4 chest studs
+    GoldTrimV,    // Rune (g) / Monk sash
+    CrossStraps,  // Rogue / Dwarf bandolier
+}
+
+fn style_for(champ: ChampionId) -> HeroStyle {
+    match champ {
+        ChampionId::Mongo => HeroStyle {
+            hs: 1.00,
+            bw: 0.98,
+            body: Color::rgb(164, 52, 42),       // Martial crimson gi
+            body_dark: Color::rgb(112, 34, 28),
+            trim: Color::rgb(212, 172, 62),      // Gold sash
+            sleeve: Color::rgb(164, 52, 42),
+            cuff: Color::rgb(216, 198, 158),     // Hand wraps
+            leg: Color::rgb(68, 56, 46),
+            knee: Some(Color::rgb(118, 96, 62)),
+            boot: Color::rgb(78, 54, 34),
+            boot_cuff: Color::rgb(132, 96, 56),
+            skin: Color::rgb(208, 166, 128),
+            pauldron: None,
+            skirt: SkirtStyle::PlateV,
+            chest_detail: ChestDetail::GoldTrimV,
+            idle_r_arm: 0.16,
+            idle_l_arm: -0.04,
+        },
+        ChampionId::Valkor => HeroStyle {
+            hs: 1.08,
+            bw: 1.08,
+            // Authentic OSRS Rune Armour teal-steel palette (from Rune armour ref!)
+            body: Color::rgb(104, 142, 160),
+            body_dark: Color::rgb(68, 98, 114),
+            trim: Color::rgb(198, 162, 58),      // Rune (g) gold trim
+            sleeve: Color::rgb(104, 142, 160),
+            cuff: Color::rgb(62, 86, 102),
+            leg: Color::rgb(82, 114, 132),
+            knee: Some(Color::rgb(118, 154, 172)),
+            boot: Color::rgb(96, 132, 148),
+            boot_cuff: Color::rgb(122, 88, 48),  // Iconic brown boot cuff from ref_rune!
+            skin: Color::rgb(204, 166, 132),
+            pauldron: Some(Color::rgb(74, 106, 124)),
+            skirt: SkirtStyle::PlateV,
+            chest_detail: ChestDetail::GoldTrimV,
+            idle_r_arm: 0.12,
+            idle_l_arm: 0.22, // Holds kiteshield slightly forward
+        },
+        ChampionId::Krag => HeroStyle {
+            hs: 1.12,
+            bw: 1.14,
+            // Authentic Dharok Barrows olive-iron palette (from ref_dharok!)
+            body: Color::rgb(78, 82, 66),
+            body_dark: Color::rgb(52, 56, 44),
+            trim: Color::rgb(206, 194, 128),     // Bone spikes
+            sleeve: Color::rgb(186, 148, 114),   // Bare muscular upper arm + gauntlets!
+            cuff: Color::rgb(68, 72, 58),
+            leg: Color::rgb(64, 68, 52),
+            knee: Some(Color::rgb(208, 198, 132)), // Bone knee guards like Dharok!
+            boot: Color::rgb(94, 64, 42),
+            boot_cuff: Color::rgb(76, 52, 34),
+            skin: Color::rgb(198, 158, 122),
+            pauldron: Some(Color::rgb(72, 76, 62)),
+            skirt: SkirtStyle::PlateV,
+            chest_detail: ChestDetail::BoneSpikes,
+            idle_r_arm: 0.42, // Rests giant cleaver/axe on shoulder like Dharok!
+            idle_l_arm: -0.06,
+        },
+        ChampionId::Sylva => HeroStyle {
+            hs: 0.98,
+            bw: 0.90,
+            // Authentic OSRS Dragonhide Ranger silhouette (Blue d'hide inspired by ref_range!)
+            body: Color::rgb(46, 122, 166),
+            body_dark: Color::rgb(32, 88, 124),
+            trim: Color::rgb(78, 166, 212),      // Lighter dragonhide scales
+            sleeve: Color::rgb(214, 216, 218),   // Crisp light ranger sleeves like ref_range!
+            cuff: Color::rgb(46, 122, 166),      // D'hide vambraces
+            leg: Color::rgb(42, 112, 152),
+            knee: None,
+            boot: Color::rgb(96, 82, 42),        // Ranger boots
+            boot_cuff: Color::rgb(72, 62, 32),
+            skin: Color::rgb(198, 162, 126),
+            pauldron: Some(Color::rgb(94, 102, 118)), // Sharp slate shoulder tabs like ref_range!
+            skirt: SkirtStyle::None,
+            chest_detail: ChestDetail::DragonScales,
+            idle_r_arm: 0.04,
+            idle_l_arm: 0.28, // Holds longbow forward
+        },
+        ChampionId::Flint => HeroStyle {
+            hs: 0.86, // Sturdy Keldagrim Dwarf
+            bw: 1.08,
+            body: Color::rgb(138, 86, 48),
+            body_dark: Color::rgb(94, 58, 32),
+            trim: Color::rgb(206, 164, 62),
+            sleeve: Color::rgb(112, 74, 46),
+            cuff: Color::rgb(68, 66, 70),
+            leg: Color::rgb(74, 64, 56),
+            knee: Some(Color::rgb(98, 96, 98)),
+            boot: Color::rgb(64, 46, 34),
+            boot_cuff: Color::rgb(108, 78, 48),
+            skin: Color::rgb(212, 170, 136),
+            pauldron: None,
+            skirt: SkirtStyle::PlateV,
+            chest_detail: ChestDetail::CrossStraps,
+            idle_r_arm: 0.34,
+            idle_l_arm: 0.34,
+        },
+        ChampionId::Pyra => HeroStyle {
+            hs: 0.96,
+            bw: 0.90,
+            // Classic OSRS Zamorak / Fire Wizard Robes
+            body: Color::rgb(154, 42, 32),
+            body_dark: Color::rgb(106, 26, 22),
+            trim: Color::rgb(224, 178, 56),
+            sleeve: Color::rgb(148, 38, 30),
+            cuff: Color::rgb(224, 178, 56),
+            leg: Color::rgb(92, 28, 24),
+            knee: None,
+            boot: Color::rgb(78, 52, 34),
+            boot_cuff: Color::rgb(112, 74, 42),
+            skin: Color::rgb(214, 178, 144),
+            pauldron: None,
+            skirt: SkirtStyle::LongRobe,
+            chest_detail: ChestDetail::GoldTrimV,
+            idle_r_arm: 0.24, // Holds tall Fire Battlestaff upright
+            idle_l_arm: -0.05,
+        },
+        ChampionId::Zephyr => HeroStyle {
+            hs: 1.02,
+            bw: 0.94,
+            // Authentic Ahrim / Mystic Robes silhouette (from ref_ahrim!)
+            body: Color::rgb(64, 72, 134),
+            body_dark: Color::rgb(44, 50, 96),
+            trim: Color::rgb(122, 178, 218),     // Ahrim-style diamond embroidery
+            sleeve: Color::rgb(58, 66, 124),
+            cuff: Color::rgb(98, 152, 198),
+            leg: Color::rgb(48, 54, 102),
+            knee: None,
+            boot: Color::rgb(82, 58, 38),
+            boot_cuff: Color::rgb(62, 44, 28),
+            skin: Color::rgb(206, 172, 142),
+            pauldron: None,
+            skirt: SkirtStyle::LongRobe,
+            chest_detail: ChestDetail::DragonScales,
+            idle_r_arm: 0.24, // Holds tall gnarled staff upright like Ahrim!
+            idle_l_arm: -0.05,
+        },
+        ChampionId::Nyx => HeroStyle {
+            hs: 0.97,
+            bw: 0.88,
+            // Classic OSRS Rogue / Assassin Dark Leather
+            body: Color::rgb(58, 42, 56),
+            body_dark: Color::rgb(38, 28, 38),
+            trim: Color::rgb(176, 46, 68),
+            sleeve: Color::rgb(52, 38, 50),
+            cuff: Color::rgb(164, 44, 62),
+            leg: Color::rgb(46, 36, 46),
+            knee: None,
+            boot: Color::rgb(42, 32, 38),
+            boot_cuff: Color::rgb(138, 40, 56),
+            skin: Color::rgb(208, 174, 148),
+            pauldron: None,
+            skirt: SkirtStyle::None,
+            chest_detail: ChestDetail::CrossStraps,
+            idle_r_arm: 0.24,
+            idle_l_arm: 0.20,
+        },
+        ChampionId::Solara => HeroStyle {
+            hs: 1.00,
+            bw: 0.90,
+            // Saradomin / Monk Robes (warm cream + gold trim)
+            body: Color::rgb(212, 202, 178),
+            body_dark: Color::rgb(172, 162, 138),
+            trim: Color::rgb(214, 174, 58),
+            sleeve: Color::rgb(206, 196, 172),
+            cuff: Color::rgb(214, 174, 58),
+            leg: Color::rgb(178, 168, 144),
+            knee: None,
+            boot: Color::rgb(112, 82, 48),
+            boot_cuff: Color::rgb(186, 152, 58),
+            skin: Color::rgb(218, 182, 148),
+            pauldron: None,
+            skirt: SkirtStyle::LongRobe,
+            chest_detail: ChestDetail::GoldTrimV,
+            idle_r_arm: 0.22,
+            idle_l_arm: -0.04,
+        },
+        ChampionId::Vexar => HeroStyle {
+            hs: 1.12,
+            bw: 1.12,
+            // Authentic Guthan's Barrows Armour (from ref_guthan!)
+            body: Color::rgb(68, 82, 68),
+            body_dark: Color::rgb(46, 56, 46),
+            trim: Color::rgb(204, 196, 144),     // Bone studs & greave trim
+            sleeve: Color::rgb(198, 162, 128),   // Bare arms + dark vambraces like Guthan!
+            cuff: Color::rgb(62, 74, 62),
+            leg: Color::rgb(62, 76, 62),
+            knee: Some(Color::rgb(192, 184, 132)),
+            boot: Color::rgb(96, 68, 44),
+            boot_cuff: Color::rgb(74, 52, 34),
+            skin: Color::rgb(198, 162, 128),
+            pauldron: None,
+            skirt: SkirtStyle::BarrowsSkirt,
+            chest_detail: ChestDetail::GuthanStuds,
+            idle_r_arm: 0.24, // Tall Guthan's Warspear held vertically!
+            idle_l_arm: -0.05,
+        },
+    }
+}
+
+fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
+    let st = style_for(champ);
+    let hs = st.hs;
+    let bw = st.bw;
+
+    // Classic OSRS Team Cape colors (Saradomin cobalt / Zamorak crimson)
+    let (cape_col, cape_trim) = match team {
+        Team::Blue => (Color::rgb(42, 102, 196), Color::rgb(218, 188, 84)),
+        Team::Red => (Color::rgb(174, 38, 34), Color::rgb(52, 44, 44)),
+        Team::Neutral => (Color::rgb(168, 144, 68), Color::rgb(212, 198, 144)),
+    };
+
+    // Authentic slender OSRS human proportions (total height ~2.12m * hs)
+    let hip_y = 1.00 * hs;
+    let shoulder_y = 1.56 * hs;
+    let neck_y = 1.64 * hs;
+    let shoulder_z = 0.275 * bw;
+    let leg_z = 0.125 * bw;
+    let cape_y = 1.60 * hs;
+    let cape_x = -0.145 * bw;
+
+    // =========================================================================
+    // 1. TORSO + PELVIS + SKIRT/ROBE + PAULDRONS (origin at hip_y)
+    // =========================================================================
+    let mut tb = MeshBuilder::with_capacity(220);
+
+    // Solid pelvis connecting both hips seamlessly
+    tb.push_loft_solid(
+        &[
+            LoftRing { center: Vec3::new(0.0, -0.09 * hs, 0.0), rx: 0.13 * bw, rz: 0.19 * bw, color: st.leg },
+            LoftRing { center: Vec3::new(0.01, 0.03 * hs, 0.0), rx: 0.145 * bw, rz: 0.215 * bw, color: st.leg },
+        ],
+        6,
+        0.0,
+        true,
+        true,
+    );
+
+    // Skirt / Robe / Platebody waist flare
+    match st.skirt {
+        SkirtStyle::LongRobe => {
+            // Flared OSRS Wizard / Ahrim robe bottom down to ankles
+            tb.push_loft_solid(
+                &[
+                    LoftRing { center: Vec3::new(0.0, -0.78 * hs, 0.0), rx: 0.29 * bw, rz: 0.34 * bw, color: st.trim },
+                    LoftRing { center: Vec3::new(0.0, -0.72 * hs, 0.0), rx: 0.28 * bw, rz: 0.33 * bw, color: st.body_dark },
+                    LoftRing { center: Vec3::new(0.0, -0.36 * hs, 0.0), rx: 0.22 * bw, rz: 0.27 * bw, color: st.body },
+                    LoftRing { center: Vec3::new(0.0, 0.02 * hs, 0.0), rx: 0.155 * bw, rz: 0.21 * bw, color: st.body },
+                ],
+                8,
+                0.0,
+                true,
+                true,
+            );
+            if st.chest_detail == ChestDetail::DragonScales {
+                // Ahrim-style geometric diamond patches on robe skirt
+                for row in 0..2 {
+                    let y = (-0.54 + row as f32 * 0.24) * hs;
+                    let r = (0.26 - row as f32 * 0.04) * bw;
+                    for k in [-0.55_f32, 0.0, 0.55] {
+                        let m = Mat4::from_translation(Vec3::new(r * k.cos(), y, r * k.sin()))
+                            * Mat4::from_rotation_y(-k + std::f32::consts::FRAC_PI_2);
+                        push_diamond_patch(&mut tb, m, 0.065 * bw, 0.085 * hs, st.trim);
+                    }
+                }
+            }
+        }
+        SkirtStyle::BarrowsSkirt => {
+            // Guthan's chainskirt (ends above knees, jagged dark/olive chainmail diamond pattern!)
+            tb.push_loft_solid(
+                &[
+                    LoftRing { center: Vec3::new(0.0, -0.44 * hs, 0.0), rx: 0.24 * bw, rz: 0.29 * bw, color: st.body_dark },
+                    LoftRing { center: Vec3::new(0.0, -0.22 * hs, 0.0), rx: 0.21 * bw, rz: 0.26 * bw, color: st.body },
+                    LoftRing { center: Vec3::new(0.0, 0.02 * hs, 0.0), rx: 0.16 * bw, rz: 0.22 * bw, color: st.body },
+                ],
+                8,
+                0.0,
+                true,
+                true,
+            );
+            // Chainmail scale diamonds around skirt hem (iconic Guthan look!)
+            for k in 0..8 {
+                let ang = k as f32 * std::f32::consts::TAU / 8.0;
+                let px = ang.cos() * 0.235 * bw;
+                let pz = ang.sin() * 0.285 * bw;
+                let m = Mat4::from_translation(Vec3::new(px, -0.32 * hs, pz))
+                    * Mat4::from_rotation_y(-ang + std::f32::consts::FRAC_PI_2);
+                push_diamond_patch(&mut tb, m, 0.06 * bw, 0.075 * hs, Color::rgb(96, 108, 92));
+            }
+        }
+        SkirtStyle::PlateV => {
+            // Classic OSRS Platebody lower flange flaring slightly at waist
+            tb.push_loft_solid(
+                &[
+                    LoftRing { center: Vec3::new(0.02 * bw, -0.02 * hs, 0.0), rx: 0.175 * bw, rz: 0.23 * bw, color: st.body },
+                    LoftRing { center: Vec3::new(0.01 * bw, 0.08 * hs, 0.0), rx: 0.155 * bw, rz: 0.205 * bw, color: st.body },
+                ],
+                6,
+                0.0,
+                true,
+                false,
+            );
+        }
+        SkirtStyle::None => {}
+    }
+
+    // Belt / Waist seam
+    tb.push_loft_solid(
+        &[
+            LoftRing { center: Vec3::new(0.01, 0.04 * hs, 0.0), rx: 0.158 * bw, rz: 0.215 * bw, color: st.body_dark },
+            LoftRing { center: Vec3::new(0.01, 0.10 * hs, 0.0), rx: 0.156 * bw, rz: 0.212 * bw, color: st.body_dark },
+        ],
+        6,
+        0.0,
+        false,
+        false,
+    );
+
+    // Sculpted OSRS Chest (pinched waist -> convex sternum -> sloped shoulders -> collar)
+    tb.push_loft_solid(
+        &[
+            LoftRing { center: Vec3::new(0.01 * bw, 0.10 * hs, 0.0), rx: 0.15 * bw, rz: 0.205 * bw, color: st.body },
+            LoftRing { center: Vec3::new(0.03 * bw, 0.34 * hs, 0.0), rx: 0.185 * bw, rz: 0.255 * bw, color: st.body },
+            LoftRing { center: Vec3::new(0.025 * bw, 0.54 * hs, 0.0), rx: 0.175 * bw, rz: 0.275 * bw, color: st.body },
+            LoftRing { center: Vec3::new(0.005 * bw, 0.64 * hs, 0.0), rx: 0.115 * bw, rz: 0.185 * bw, color: st.body },
+        ],
+        8,
+        0.0,
+        false,
+        true,
+    );
+
+    // Distinct OSRS flat geometric chest emblems (zero texture needed, 100% RuneScape charm!)
+    match st.chest_detail {
+        ChestDetail::DragonScales => {
+            // Exact Green/Blue d'hide diamond scales pattern from ref_range!
+            let coords = [
+                (0.0, 0.44),
+                (-0.09, 0.48),
+                (0.09, 0.48),
+                (-0.08, 0.30),
+                (0.08, 0.30),
+                (0.0, 0.22),
+            ];
+            for (dz, dy) in coords {
+                let m = Mat4::from_translation(Vec3::new(0.195 * bw, dy * hs, dz * bw))
+                    * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
+                push_diamond_patch(&mut tb, m, 0.048 * bw, 0.068 * hs, st.trim);
+            }
+        }
+        ChestDetail::BoneSpikes => {
+            // Dharok's iconic twin abdominal bone triangles (ref_dharok!)
+            for dy in [0.18_f32, 0.30] {
+                let m = Mat4::from_translation(Vec3::new(0.19 * bw, dy * hs, 0.0))
+                    * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
+                push_tri_badge(&mut tb, m, 0.055 * bw, 0.065 * hs, st.trim);
+            }
+        }
+        ChestDetail::GuthanStuds => {
+            // Guthan's 4 horizontal chest bone studs (ref_guthan!)
+            for dz in [-0.12_f32, -0.04, 0.04, 0.12] {
+                let m = Mat4::from_translation(Vec3::new(0.195 * bw, 0.43 * hs, dz * bw))
+                    * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
+                push_diamond_patch(&mut tb, m, 0.022 * bw, 0.032 * hs, st.trim);
+            }
+        }
+        ChestDetail::GoldTrimV => {
+            // Rune (g) / Cleric / Monk golden V-trim & belt buckle
+            for sign in [-1.0_f32, 1.0] {
+                let m = Mat4::from_translation(Vec3::new(0.185 * bw, 0.44 * hs, sign * 0.075 * bw))
+                    * Mat4::from_rotation_x(sign * 0.42);
+                tb.push_oriented_box_solid(m, Vec3::new(0.022, 0.16 * hs, 0.024 * bw), Vec3::new(0.022, 0.16 * hs, 0.024 * bw), st.trim);
+            }
+            let bm = Mat4::from_translation(Vec3::new(0.168 * bw, 0.07 * hs, 0.0));
+            tb.push_oriented_box_solid(bm, Vec3::new(0.022, 0.04 * hs, 0.055 * bw), Vec3::new(0.022, 0.04 * hs, 0.055 * bw), st.trim);
+        }
+        ChestDetail::CrossStraps => {
+            let m = Mat4::from_translation(Vec3::new(0.185 * bw, 0.36 * hs, 0.0))
+                * Mat4::from_rotation_x(0.55);
+            tb.push_oriented_box_solid(m, Vec3::new(0.024, 0.28 * hs, 0.035 * bw), Vec3::new(0.024, 0.28 * hs, 0.035 * bw), st.trim);
+        }
+    }
+
+    // Rounded OSRS dome pauldrons draped cleanly over the upper shoulders (like ref_rune & ref_dharok!)
+    if let Some(p_col) = st.pauldron {
+        for sign in [-1.0_f32, 1.0] {
+            let pm = Mat4::from_translation(Vec3::new(0.0, 0.53 * hs, sign * 0.28 * bw))
+                * Mat4::from_rotation_x(sign * -0.45);
+            tb.push_loft_solid_transformed(
+                pm,
+                &[
+                    LoftRing { center: Vec3::new(0.0, -0.14 * hs, 0.0), rx: 0.155 * bw, rz: 0.145 * bw, color: p_col },
+                    LoftRing { center: Vec3::new(0.0, 0.02 * hs, 0.0), rx: 0.145 * bw, rz: 0.135 * bw, color: p_col },
+                    LoftRing { center: Vec3::new(0.0, 0.11 * hs, 0.0), rx: 0.075 * bw, rz: 0.075 * bw, color: p_col },
+                ],
+                6,
+                0.0,
+                true,
+                true,
+            );
+        }
+    }
+
+    tb.compute_osrs_normals(65.0);
+
+    // =========================================================================
+    // 2. NECK + SCULPTED OSRS HEAD + EYES + AUTHENTIC HELMS/HATS (origin at neck)
+    // =========================================================================
+    let mut hb = MeshBuilder::with_capacity(140);
+
+    // Visible neck (critical OSRS silhouette trait!)
+    hb.push_loft_solid(
+        &[
+            LoftRing { center: Vec3::new(0.0, -0.02 * hs, 0.0), rx: 0.078 * bw, rz: 0.078 * bw, color: st.skin },
+            LoftRing { center: Vec3::new(0.01, 0.10 * hs, 0.0), rx: 0.068 * bw, rz: 0.068 * bw, color: st.skin },
+        ],
+        6,
+        0.0,
+        false,
+        false,
+    );
+
+    // Sculpted OSRS head: pointed chin -> cheeks -> temples -> rounded cranium
+    let show_face = !matches!(champ, ChampionId::Valkor | ChampionId::Vexar);
+    hb.push_loft_solid(
+        &[
+            LoftRing { center: Vec3::new(0.04 * bw, 0.09 * hs, 0.0), rx: 0.085 * bw, rz: 0.075 * bw, color: st.skin },
+            LoftRing { center: Vec3::new(0.025 * bw, 0.18 * hs, 0.0), rx: 0.125 * bw, rz: 0.118 * bw, color: st.skin },
+            LoftRing { center: Vec3::new(0.015 * bw, 0.30 * hs, 0.0), rx: 0.132 * bw, rz: 0.125 * bw, color: st.skin },
+            LoftRing { center: Vec3::new(0.0, 0.40 * hs, 0.0), rx: 0.095 * bw, rz: 0.095 * bw, color: st.skin },
+        ],
+        7,
+        0.0,
+        true,
+        true,
+    );
+
+    // Classic OSRS twin dark slit eyes flush against the face (never bulging like goggles!)
+    if show_face && champ != ChampionId::Zephyr {
+        for sign in [-1.0_f32, 1.0] {
+            let em = Mat4::from_translation(Vec3::new(0.130 * bw, 0.245 * hs, sign * 0.044 * bw))
+                * Mat4::from_rotation_y(sign * -0.28);
+            hb.push_oriented_box_solid(
+                em,
+                Vec3::new(0.008, 0.011 * hs, 0.021 * bw),
+                Vec3::new(0.008, 0.007 * hs, 0.018 * bw),
+                Color::rgb(18, 16, 16),
+            );
+        }
+    }
+
+    match champ {
+        ChampionId::Valkor => {
+            // AUTHENTIC OSRS RUNE FULL HELM (ref_rune.png):
+            // Rounded teal dome + curved chin guard + 3 vertical black visor slits + curved plume!
+            hb.push_loft_solid(
+                &[
+                    LoftRing { center: Vec3::new(0.02 * bw, 0.07 * hs, 0.0), rx: 0.135 * bw, rz: 0.130 * bw, color: st.body },
+                    LoftRing { center: Vec3::new(0.03 * bw, 0.18 * hs, 0.0), rx: 0.165 * bw, rz: 0.155 * bw, color: st.body },
+                    LoftRing { center: Vec3::new(0.02 * bw, 0.32 * hs, 0.0), rx: 0.162 * bw, rz: 0.152 * bw, color: st.body },
+                    LoftRing { center: Vec3::new(0.0, 0.43 * hs, 0.0), rx: 0.105 * bw, rz: 0.102 * bw, color: st.body },
+                ],
+                8,
+                0.0,
+                true,
+                true,
+            );
+            // 3 crisp black vertical visor slits across the front (iconic Rune Full Helm!)
+            for dz in [-0.052_f32, 0.0, 0.052] {
+                let vm = Mat4::from_translation(Vec3::new(0.178 * bw, 0.22 * hs, dz * bw));
+                hb.push_oriented_box_solid(
+                    vm,
+                    Vec3::new(0.016, 0.068 * hs, 0.014 * bw),
+                    Vec3::new(0.016, 0.068 * hs, 0.014 * bw),
+                    Color::rgb(14, 16, 18),
+                );
+            }
+            // Iconic wavy OSRS helmet plume rising from crown (in Team Color!)
+            let plume_mat = Mat4::from_translation(Vec3::new(-0.04 * bw, 0.42 * hs, 0.0))
+                * Mat4::from_rotation_z(0.28);
+            hb.push_loft_solid_transformed(
+                plume_mat,
+                &[
+                    LoftRing { center: Vec3::new(0.0, 0.0, 0.0), rx: 0.06 * bw, rz: 0.035 * bw, color: cape_col },
+                    LoftRing { center: Vec3::new(-0.05 * bw, 0.12 * hs, 0.0), rx: 0.085 * bw, rz: 0.045 * bw, color: cape_col },
+                    LoftRing { center: Vec3::new(-0.09 * bw, 0.25 * hs, 0.0), rx: 0.065 * bw, rz: 0.035 * bw, color: cape_col },
+                    LoftRing { center: Vec3::new(-0.06 * bw, 0.34 * hs, 0.0), rx: 0.02, rz: 0.02, color: cape_col },
+                ],
+                6,
+                0.0,
+                false,
+                true,
+            );
+        }
+        ChampionId::Krag => {
+            // AUTHENTIC DHAROK'S HELM (ref_dharok.png): open face + cheek guards + bone crest spike!
+            hb.push_loft_solid(
+                &[
+                    LoftRing { center: Vec3::new(-0.015 * bw, 0.27 * hs, 0.0), rx: 0.155 * bw, rz: 0.150 * bw, color: st.body },
+                    LoftRing { center: Vec3::new(-0.01 * bw, 0.40 * hs, 0.0), rx: 0.135 * bw, rz: 0.135 * bw, color: st.body },
+                    LoftRing { center: Vec3::new(-0.01 * bw, 0.46 * hs, 0.0), rx: 0.06 * bw, rz: 0.06 * bw, color: st.body },
+                ],
+                7,
+                0.0,
+                true,
+                true,
+            );
+            // Side & back helmet plates framing the face
+            for sign in [-1.0_f32, 1.0] {
+                let cm = Mat4::from_translation(Vec3::new(0.01 * bw, 0.18 * hs, sign * 0.128 * bw));
+                hb.push_oriented_box_solid(cm, Vec3::new(0.11 * bw, 0.11 * hs, 0.025 * bw), Vec3::new(0.12 * bw, 0.11 * hs, 0.025 * bw), st.body);
+            }
+            let bm = Mat4::from_translation(Vec3::new(-0.125 * bw, 0.19 * hs, 0.0));
+            hb.push_oriented_box_solid(bm, Vec3::new(0.03 * bw, 0.12 * hs, 0.13 * bw), Vec3::new(0.03 * bw, 0.12 * hs, 0.13 * bw), st.body);
+            // Bone crest spike on top
+            let sm = Mat4::from_translation(Vec3::new(0.02 * bw, 0.46 * hs, 0.0));
+            hb.push_loft_solid_transformed(
+                sm,
+                &[
+                    LoftRing { center: Vec3::ZERO, rx: 0.045, rz: 0.032, color: st.trim },
+                    LoftRing { center: Vec3::new(0.0, 0.14 * hs, 0.0), rx: 0.008, rz: 0.008, color: st.trim },
+                ],
+                4,
+                0.0,
+                false,
+                false,
+            );
+        }
+        ChampionId::Vexar => {
+            // AUTHENTIC GUTHAN'S HORNED HELM (ref_guthan.png): dark bucket helm + horizontal eye slit + twin bone horns!
+            hb.push_loft_solid(
+                &[
+                    LoftRing { center: Vec3::new(0.01 * bw, 0.06 * hs, 0.0), rx: 0.155 * bw, rz: 0.150 * bw, color: st.body },
+                    LoftRing { center: Vec3::new(0.015 * bw, 0.24 * hs, 0.0), rx: 0.165 * bw, rz: 0.158 * bw, color: st.body },
+                    LoftRing { center: Vec3::new(0.01 * bw, 0.41 * hs, 0.0), rx: 0.150 * bw, rz: 0.148 * bw, color: st.body },
+                    LoftRing { center: Vec3::new(0.0, 0.45 * hs, 0.0), rx: 0.105 * bw, rz: 0.105 * bw, color: st.body },
+                ],
+                7,
+                0.0,
+                true,
+                true,
+            );
+            // Horizontal dark visor slit
+            let vm = Mat4::from_translation(Vec3::new(0.168 * bw, 0.27 * hs, 0.0));
+            hb.push_oriented_box_solid(vm, Vec3::new(0.016, 0.026 * hs, 0.105 * bw), Vec3::new(0.016, 0.026 * hs, 0.105 * bw), Color::rgb(12, 14, 12));
+            // Twin long curved bone horns protruding sideways & slightly forward (iconic Guthan silhouette!)
+            for sign in [-1.0_f32, 1.0] {
+                let hm = Mat4::from_translation(Vec3::new(0.05 * bw, 0.35 * hs, sign * 0.135 * bw))
+                    * Mat4::from_rotation_x(sign * -1.25)
+                    * Mat4::from_rotation_z(-0.28);
+                hb.push_loft_solid_transformed(
+                    hm,
+                    &[
+                        LoftRing { center: Vec3::ZERO, rx: 0.056, rz: 0.056, color: st.trim },
+                        LoftRing { center: Vec3::new(0.05, 0.22, 0.0), rx: 0.036, rz: 0.036, color: st.trim },
+                        LoftRing { center: Vec3::new(0.12, 0.44, 0.0), rx: 0.008, rz: 0.008, color: st.trim },
+                    ],
+                    6,
+                    0.0,
+                    false,
+                    false,
+                );
+            }
+        }
+        ChampionId::Pyra => {
+            // AUTHENTIC OSRS WIZARD HAT (wide flat brim + gold band + bent pointed tip!)
+            let hat_col = Color::rgb(154, 42, 32);
+            hb.push_loft_solid(
+                &[
+                    LoftRing { center: Vec3::new(-0.01, 0.32 * hs, 0.0), rx: 0.33 * bw, rz: 0.33 * bw, color: hat_col },
+                    LoftRing { center: Vec3::new(-0.01, 0.35 * hs, 0.0), rx: 0.175 * bw, rz: 0.175 * bw, color: st.trim },
+                    LoftRing { center: Vec3::new(-0.01, 0.40 * hs, 0.0), rx: 0.165 * bw, rz: 0.165 * bw, color: hat_col },
+                    LoftRing { center: Vec3::new(-0.06, 0.62 * hs, 0.0), rx: 0.105 * bw, rz: 0.105 * bw, color: hat_col },
+                    LoftRing { center: Vec3::new(-0.20, 0.78 * hs, 0.0), rx: 0.02, rz: 0.02, color: hat_col },
+                ],
+                8,
+                0.0,
+                true,
+                false,
+            );
+        }
+        ChampionId::Zephyr => {
+            // AUTHENTIC AHRIM'S DEEP OPEN COWL (ref_ahrim.png):
+            // Peaked overhang shadowing eyes while showing lower face/chin cleanly!
+            // Back & crown cowl
+            let hm = Mat4::from_translation(Vec3::new(-0.04 * bw, 0.10 * hs, 0.0));
+            hb.push_loft_solid_transformed(
+                hm,
+                &[
+                    LoftRing { center: Vec3::new(0.0, 0.0, 0.0), rx: 0.145 * bw, rz: 0.195 * bw, color: st.body },
+                    LoftRing { center: Vec3::new(0.02, 0.20 * hs, 0.0), rx: 0.165 * bw, rz: 0.185 * bw, color: st.body },
+                    LoftRing { center: Vec3::new(-0.02, 0.37 * hs, 0.0), rx: 0.145 * bw, rz: 0.135 * bw, color: st.body },
+                    LoftRing { center: Vec3::new(-0.13, 0.45 * hs, 0.0), rx: 0.035, rz: 0.035, color: st.body },
+                ],
+                6,
+                0.0,
+                true,
+                true,
+            );
+            // Sloped hood side flaps & overhanging peak visor (casts natural shade over brow)
+            for sign in [-1.0_f32, 1.0] {
+                let fm = Mat4::from_translation(Vec3::new(0.06 * bw, 0.23 * hs, sign * 0.155 * bw))
+                    * Mat4::from_rotation_x(sign * 0.18);
+                hb.push_oriented_box_solid(fm, Vec3::new(0.11 * bw, 0.16 * hs, 0.028 * bw), Vec3::new(0.13 * bw, 0.16 * hs, 0.028 * bw), st.body);
+            }
+            let peak = Mat4::from_translation(Vec3::new(0.10 * bw, 0.37 * hs, 0.0))
+                * Mat4::from_rotation_z(-0.26);
+            hb.push_oriented_box_solid(peak, Vec3::new(0.14 * bw, 0.04 * hs, 0.17 * bw), Vec3::new(0.09 * bw, 0.04 * hs, 0.11 * bw), st.body);
+        }
+        ChampionId::Sylva => {
+            // Authentic OSRS Ranger Hair with twin side bangs framing face (ref_range.png!)
+            let hair = Color::rgb(218, 224, 232);
+            hb.push_loft_solid(
+                &[
+                    LoftRing { center: Vec3::new(-0.02, 0.26 * hs, 0.0), rx: 0.148 * bw, rz: 0.145 * bw, color: hair },
+                    LoftRing { center: Vec3::new(-0.01, 0.38 * hs, 0.0), rx: 0.145 * bw, rz: 0.140 * bw, color: hair },
+                    LoftRing { center: Vec3::new(-0.01, 0.44 * hs, 0.0), rx: 0.09 * bw, rz: 0.09 * bw, color: hair },
+                ],
+                7,
+                0.0,
+                false,
+                true,
+            );
+            // Iconic front bangs sweeping down each temple
+            for sign in [-1.0_f32, 1.0] {
+                let bm = Mat4::from_translation(Vec3::new(0.095 * bw, 0.27 * hs, sign * 0.095 * bw))
+                    * Mat4::from_rotation_x(sign * 0.22);
+                hb.push_oriented_box_solid(bm, Vec3::new(0.032, 0.08 * hs, 0.035), Vec3::new(0.045, 0.08 * hs, 0.045), hair);
+            }
+        }
+        ChampionId::Flint => {
+            // Dwarf iron helm + thick orange OSRS pointed beard
+            hb.push_loft_solid(
+                &[
+                    LoftRing { center: Vec3::new(0.0, 0.30 * hs, 0.0), rx: 0.165 * bw, rz: 0.165 * bw, color: Color::rgb(96, 94, 92) },
+                    LoftRing { center: Vec3::new(0.0, 0.42 * hs, 0.0), rx: 0.12 * bw, rz: 0.12 * bw, color: Color::rgb(112, 110, 108) },
+                ],
+                6,
+                0.0,
+                true,
+                true,
+            );
+            let beard_col = Color::rgb(168, 86, 36);
+            hb.push_loft_solid(
+                &[
+                    LoftRing { center: Vec3::new(0.11 * bw, -0.06 * hs, 0.0), rx: 0.035, rz: 0.045, color: beard_col },
+                    LoftRing { center: Vec3::new(0.105 * bw, 0.15 * hs, 0.0), rx: 0.085, rz: 0.105, color: beard_col },
+                ],
+                5,
+                0.0,
+                true,
+                true,
+            );
+        }
+        ChampionId::Nyx => {
+            // Sleek Rogue hood + fitted lower-face ninja/rogue cowl leaving eyes cleanly visible
+            hb.push_loft_solid(
+                &[
+                    LoftRing { center: Vec3::new(-0.02, 0.28 * hs, 0.0), rx: 0.15 * bw, rz: 0.145 * bw, color: st.body },
+                    LoftRing { center: Vec3::new(-0.02, 0.41 * hs, 0.0), rx: 0.14 * bw, rz: 0.138 * bw, color: st.body },
+                    LoftRing { center: Vec3::new(-0.14, 0.42 * hs, 0.0), rx: 0.04, rz: 0.05, color: st.body },
+                ],
+                6,
+                0.0,
+                false,
+                true,
+            );
+            hb.push_loft_solid(
+                &[
+                    LoftRing { center: Vec3::new(0.035 * bw, 0.09 * hs, 0.0), rx: 0.096 * bw, rz: 0.092 * bw, color: st.body_dark },
+                    LoftRing { center: Vec3::new(0.025 * bw, 0.19 * hs, 0.0), rx: 0.130 * bw, rz: 0.124 * bw, color: st.body_dark },
+                ],
+                7,
+                0.0,
+                true,
+                true,
+            );
+        }
+        ChampionId::Solara => {
+            // Blonde OSRS hair + golden Saradomin circlet
+            let hair = Color::rgb(228, 194, 78);
+            hb.push_loft_solid(
+                &[
+                    LoftRing { center: Vec3::new(-0.03, 0.14 * hs, 0.0), rx: 0.135 * bw, rz: 0.145 * bw, color: hair },
+                    LoftRing { center: Vec3::new(-0.02, 0.34 * hs, 0.0), rx: 0.148 * bw, rz: 0.145 * bw, color: hair },
+                    LoftRing { center: Vec3::new(-0.01, 0.43 * hs, 0.0), rx: 0.10 * bw, rz: 0.10 * bw, color: hair },
+                ],
+                7,
+                0.0,
+                true,
+                true,
+            );
+            // Golden circlet band
+            hb.push_loft_solid(
+                &[
+                    LoftRing { center: Vec3::new(0.015, 0.31 * hs, 0.0), rx: 0.152 * bw, rz: 0.148 * bw, color: st.trim },
+                    LoftRing { center: Vec3::new(0.015, 0.35 * hs, 0.0), rx: 0.152 * bw, rz: 0.148 * bw, color: st.trim },
+                ],
+                7,
+                0.0,
+                false,
+                false,
+            );
+        }
+        ChampionId::Mongo => {
+            // Classic OSRS adventurer short hair + team headband!
+            let hair = Color::rgb(64, 46, 32);
+            hb.push_loft_solid(
+                &[
+                    LoftRing { center: Vec3::new(-0.015, 0.29 * hs, 0.0), rx: 0.142 * bw, rz: 0.138 * bw, color: hair },
+                    LoftRing { center: Vec3::new(-0.01, 0.42 * hs, 0.0), rx: 0.125 * bw, rz: 0.125 * bw, color: hair },
+                ],
+                7,
+                0.0,
+                false,
+                true,
+            );
+            hb.push_loft_solid(
+                &[
+                    LoftRing { center: Vec3::new(0.01, 0.29 * hs, 0.0), rx: 0.148 * bw, rz: 0.144 * bw, color: cape_col },
+                    LoftRing { center: Vec3::new(0.01, 0.33 * hs, 0.0), rx: 0.148 * bw, rz: 0.144 * bw, color: cape_col },
+                ],
+                7,
+                0.0,
+                false,
+                false,
+            );
+        }
+    }
+
+    hb.compute_osrs_normals(62.0);
+
+    // =========================================================================
+    // 3. THIN OSRS TEAM CAPE (hanging cleanly down the back, origin at upper back)
+    // =========================================================================
+    let mut cb = MeshBuilder::with_capacity(28);
+    let cape_outline = [
+        Vec2::new(-0.18 * bw, 0.0),
+        Vec2::new(0.18 * bw, 0.0),
+        Vec2::new(0.28 * bw, -0.96 * hs),
+        Vec2::new(0.0, -1.04 * hs),
+        Vec2::new(-0.28 * bw, -0.96 * hs),
+    ];
+    let cape_rot = Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    cb.push_beveled_plate(
+        cape_rot,
+        &cape_outline,
+        Vec2::new(0.0, -0.45 * hs),
+        0.022,
+        0.010,
+        cape_col,
+        cape_trim,
+    );
+    cb.compute_osrs_normals(50.0);
+
+    // =========================================================================
+    // 4. AUTHENTIC LONG OSRS LEGS (diamond calves + sculpted knees + folded boots!)
+    // =========================================================================
+    let build_osrs_leg = || {
+        let mut lb = MeshBuilder::with_capacity(90);
+        // Forward-pointing OSRS boot foot (sole -> instep -> narrow ankle -> folded cuff!)
+        let foot_mat = Mat4::from_translation(Vec3::new(0.065 * bw, -hip_y + 0.055 * hs, 0.0));
+        lb.push_oriented_box_solid(
+            foot_mat,
+            Vec3::new(0.135 * bw, 0.055 * hs, 0.068 * bw),
+            Vec3::new(0.105 * bw, 0.055 * hs, 0.058 * bw),
+            st.boot,
+        );
+        // Folded cuff collar at top of boot (iconic detail in ref_rune.png!)
+        lb.push_loft_solid(
+            &[
+                LoftRing { center: Vec3::new(0.0, -hip_y + 0.09 * hs, 0.0), rx: 0.072 * bw, rz: 0.068 * bw, color: st.boot },
+                LoftRing { center: Vec3::new(0.0, -hip_y + 0.19 * hs, 0.0), rx: 0.068 * bw, rz: 0.064 * bw, color: st.boot_cuff },
+                LoftRing { center: Vec3::new(0.0, -hip_y + 0.25 * hs, 0.0), rx: 0.088 * bw, rz: 0.084 * bw, color: st.boot_cuff },
+            ],
+            6,
+            0.0,
+            false,
+            true,
+        );
+        // Iconic OSRS diamond-shaped greave/shin + thigh (narrow ankle -> wide calf/knee -> hip!)
+        lb.push_loft_solid(
+            &[
+                LoftRing { center: Vec3::new(0.0, -hip_y + 0.24 * hs, 0.0), rx: 0.064 * bw, rz: 0.060 * bw, color: st.leg },
+                LoftRing { center: Vec3::new(0.01, -hip_y + 0.48 * hs, 0.0), rx: 0.105 * bw, rz: 0.098 * bw, color: st.leg },
+                LoftRing { center: Vec3::new(0.01, -hip_y + 0.60 * hs, 0.0), rx: 0.095 * bw, rz: 0.092 * bw, color: st.leg },
+                LoftRing { center: Vec3::new(0.0, -hip_y + 0.94 * hs, 0.0), rx: 0.115 * bw, rz: 0.112 * bw, color: st.leg },
+                LoftRing { center: Vec3::new(0.0, 0.0, 0.0), rx: 0.110 * bw, rz: 0.108 * bw, color: st.leg },
+            ],
+            6,
+            0.0,
+            false,
+            true,
+        );
+        // Sculpted protruding knee guard (exact detail from ref_rune & ref_dharok!)
+        if let Some(kcol) = st.knee {
+            let km = Mat4::from_translation(Vec3::new(0.085 * bw, -hip_y + 0.54 * hs, 0.0));
+            lb.push_oriented_box_solid(
+                km,
+                Vec3::new(0.055 * bw, 0.075 * hs, 0.078 * bw),
+                Vec3::new(0.040 * bw, 0.060 * hs, 0.068 * bw),
+                kcol,
+            );
+        }
+        lb.compute_osrs_normals(64.0);
+        lb.upload()
+    };
+
+    // =========================================================================
+    // 5. LEFT ARM (2-segment bent elbow + cuff + fingerless fist + offhand)
+    // =========================================================================
+    let mut lab = MeshBuilder::with_capacity(120);
+    let left_hand = build_osrs_arm(&mut lab, hs, bw, &st, -1.0);
+    match champ {
+        ChampionId::Valkor => {
+            // AUTHENTIC V-BENT OSRS RUNE KITESHIELD WITH GOLD BORDER & CROSS (ref_rune.png!)
+            add_osrs_kiteshield(
+                &mut lab,
+                left_hand + Vec3::new(0.10, 0.04, -0.09),
+                st.body,
+                Color::rgb(138, 102, 34), // Iconic bronze/gold shield rim from ref_rune!
+            );
+        }
+        ChampionId::Sylva => {
+            // Curved OSRS Magic / Frost Longbow with bowstring
+            add_osrs_longbow(&mut lab, left_hand + Vec3::new(0.06, 0.02, -0.02));
+        }
+        ChampionId::Nyx => {
+            add_osrs_dagger(&mut lab, left_hand, Color::rgb(186, 44, 52), st.trim);
+        }
+        ChampionId::Flint => {
+            add_osrs_pistol(&mut lab, left_hand, st.trim);
+        }
+        _ => {}
+    }
+    lab.compute_osrs_normals(55.0);
+
+    // =========================================================================
+    // 6. RIGHT ARM (2-segment bent elbow + cuff + fingerless fist + signature weapon)
+    // =========================================================================
+    let mut rab = MeshBuilder::with_capacity(140);
+    let right_hand = build_osrs_arm(&mut rab, hs, bw, &st, 1.0);
+    match champ {
+        ChampionId::Valkor => {
+            // Classic OSRS Rune Scimitar!
+            add_osrs_scimitar(&mut rab, right_hand, Color::rgb(106, 154, 174), st.trim);
+        }
+        ChampionId::Krag => {
+            // Authentic DHAROK'S GREATAXE resting back over the shoulder (ref_dharok.png!)
+            add_dharok_greataxe(&mut rab, right_hand, st.trim);
+        }
+        ChampionId::Vexar => {
+            // Authentic GUTHAN'S WARSPEAR held vertically touching ground (ref_guthan.png!)
+            add_guthan_warspear(&mut rab, right_hand);
+        }
+        ChampionId::Pyra => {
+            // Classic OSRS Fire Battlestaff held vertically with glowing orb & claws
+            add_osrs_staff(
+                &mut rab,
+                right_hand,
+                Color::rgb(98, 64, 36),
+                Color::rgb(232, 112, 32),
+                true,
+            );
+        }
+        ChampionId::Zephyr => {
+            // Authentic AHRIM'S GNARLED STORM STAFF held vertically (ref_ahrim.png!)
+            add_osrs_staff(
+                &mut rab,
+                right_hand,
+                Color::rgb(64, 62, 74),
+                Color::rgb(122, 206, 242),
+                false,
+            );
+        }
+        ChampionId::Solara => {
+            add_osrs_staff(
+                &mut rab,
+                right_hand,
+                Color::rgb(198, 162, 62),
+                Color::rgb(252, 238, 152),
+                true,
+            );
+        }
+        ChampionId::Mongo => {
+            // Long wooden martial bo-staff held upright at a crisp warrior diagonal
+            let m = Mat4::from_translation(right_hand + Vec3::new(0.10, 0.16, 0.06))
+                * Mat4::from_rotation_z(-0.34);
+            rab.push_loft_solid_transformed(
+                m,
+                &[
+                    LoftRing { center: Vec3::new(0.0, -0.84, 0.0), rx: 0.036, rz: 0.036, color: st.trim },
+                    LoftRing { center: Vec3::new(0.0, -0.68, 0.0), rx: 0.030, rz: 0.030, color: Color::rgb(124, 84, 44) },
+                    LoftRing { center: Vec3::new(0.0, 0.88, 0.0), rx: 0.030, rz: 0.030, color: Color::rgb(124, 84, 44) },
+                    LoftRing { center: Vec3::new(0.0, 1.06, 0.0), rx: 0.042, rz: 0.042, color: st.trim },
+                ],
+                6,
+                0.0,
+                true,
+                true,
+            );
+        }
+        ChampionId::Nyx => {
+            add_osrs_dagger(&mut rab, right_hand, Color::rgb(186, 44, 52), st.trim);
+        }
+        ChampionId::Flint => {
+            add_osrs_pistol(&mut rab, right_hand, st.trim);
+        }
+        ChampionId::Sylva => {
+            // Arrow ready in right hand
+            let m = Mat4::from_translation(right_hand + Vec3::new(0.14, 0.0, 0.0))
+                * Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_2);
+            rab.push_oriented_box_solid(m, Vec3::new(0.015, 0.28, 0.015), Vec3::new(0.015, 0.28, 0.015), Color::rgb(154, 114, 68));
+        }
+    }
+    rab.compute_osrs_normals(55.0);
+
+    ChampionRigMeshes {
+        torso: tb.upload(),
+        head: hb.upload(),
+        cape: cb.upload(),
+        left_leg: build_osrs_leg(),
+        right_leg: build_osrs_leg(),
+        left_arm: lab.upload(),
+        right_arm: rab.upload(),
+        hip_y,
+        shoulder_y,
+        shoulder_z,
+        leg_z,
+        neck_y,
+        cape_y,
+        cape_x,
+        idle_right_arm_pitch: st.idle_r_arm,
+        idle_left_arm_pitch: st.idle_l_arm,
+    }
+}
+
+/// Builds an authentic 2-segment OSRS arm (upper arm -> slightly bent elbow -> cuff -> fingerless fist).
+/// Returns the local position of the fist center where weapons attach.
+fn build_osrs_arm(b: &mut MeshBuilder, hs: f32, bw: f32, st: &HeroStyle, side: f32) -> Vec3 {
+    let elbow = Vec3::new(-0.02 * bw, -0.28 * hs, side * 0.06 * bw);
+    let wrist = Vec3::new(0.09 * bw, -0.54 * hs, side * 0.04 * bw);
+    let fist = Vec3::new(0.11 * bw, -0.60 * hs, side * 0.035 * bw);
+
+    // Upper arm (shoulder -> elbow)
+    b.push_loft_solid(
+        &[
+            LoftRing { center: elbow, rx: 0.072 * bw, rz: 0.072 * bw, color: st.sleeve },
+            LoftRing { center: Vec3::new(0.0, -0.02 * hs, 0.0), rx: 0.088 * bw, rz: 0.084 * bw, color: st.sleeve },
+        ],
+        6,
+        0.0,
+        true,
+        true,
+    );
+
+    // Forearm with slight forward elbow bend + distinct cuff/vambrace (ref_rune & ref_range!)
+    let mid_fore = elbow.lerp(wrist, 0.48);
+    b.push_loft_solid(
+        &[
+            LoftRing { center: wrist, rx: 0.058 * bw, rz: 0.056 * bw, color: st.cuff },
+            LoftRing { center: mid_fore, rx: 0.074 * bw, rz: 0.072 * bw, color: st.cuff },
+            LoftRing { center: elbow, rx: 0.072 * bw, rz: 0.072 * bw, color: st.sleeve },
+        ],
+        6,
+        0.0,
+        true,
+        false,
+    );
+
+    // Iconic OSRS fingerless clenched fist (rounded low-poly ball)
+    b.push_loft_solid(
+        &[
+            LoftRing { center: fist + Vec3::new(0.0, -0.065 * hs, 0.0), rx: 0.035 * bw, rz: 0.035 * bw, color: st.skin },
+            LoftRing { center: fist, rx: 0.068 * bw, rz: 0.062 * bw, color: st.skin },
+            LoftRing { center: fist + Vec3::new(0.0, 0.055 * hs, 0.0), rx: 0.052 * bw, rz: 0.048 * bw, color: st.skin },
+        ],
+        6,
+        0.0,
+        true,
+        true,
+    );
+
+    fist
+}
+
+/// Iconic V-bent OSRS Kiteshield (ref_rune.png): two angled steel panels + gold/bronze rim & central cross!
+fn add_osrs_kiteshield(b: &mut MeshBuilder, center: Vec3, panel_col: Color, trim_col: Color) {
+    let base_mat = Mat4::from_translation(center) * Mat4::from_rotation_y(0.32);
+
+    // Left & right wing halves bent at +/- 20 degrees to create the authentic V-crease
+    for sign in [-1.0_f32, 1.0] {
+        let half_mat = base_mat * Mat4::from_rotation_y(sign * -0.32);
+        let wing = [
+            Vec2::new(0.0, 0.42),
+            Vec2::new(sign * 0.34, 0.36),
+            Vec2::new(sign * 0.32, -0.08),
+            Vec2::new(0.0, -0.46),
+        ];
+        // Ensure CCW winding for both signs
+        let pts = if sign > 0.0 {
+            [wing[0], wing[3], wing[2], wing[1]]
+        } else {
+            wing
+        };
+        b.push_beveled_plate(
+            half_mat,
+            &pts,
+            Vec2::new(sign * 0.14, 0.02),
+            0.025,
+            0.022,
+            panel_col,
+            trim_col,
+        );
+        // Thick bronze/gold horizontal & outer rim bars
+        let hbar = half_mat * Mat4::from_translation(Vec3::new(sign * 0.16, 0.04, 0.028));
+        b.push_oriented_box_solid(hbar, Vec3::new(0.16, 0.038, 0.018), Vec3::new(0.16, 0.038, 0.018), trim_col);
+        let top_bar = half_mat * Mat4::from_translation(Vec3::new(sign * 0.16, 0.38, 0.028)) * Mat4::from_rotation_z(sign * -0.17);
+        b.push_oriented_box_solid(top_bar, Vec3::new(0.17, 0.036, 0.02), Vec3::new(0.17, 0.036, 0.02), trim_col);
+    }
+    // Central vertical gold spine along the V-bend
+    let spine = base_mat * Mat4::from_translation(Vec3::new(0.0, -0.01, 0.036));
+    b.push_oriented_box_solid(spine, Vec3::new(0.042, 0.43, 0.024), Vec3::new(0.042, 0.43, 0.024), trim_col);
+}
+
+/// Iconic curved OSRS Rune Scimitar held upright & angled cleanly forward-outward!
+fn add_osrs_scimitar(b: &mut MeshBuilder, hand: Vec3, blade_col: Color, hilt_col: Color) {
+    let m = Mat4::from_translation(hand + Vec3::new(0.06, 0.04, 0.08))
+        * Mat4::from_rotation_x(0.24)
+        * Mat4::from_rotation_z(-0.56);
+    // Grip & gold crossguard
+    b.push_oriented_box_solid(m * Mat4::from_translation(Vec3::new(0.0, -0.08, 0.0)), Vec3::new(0.026, 0.11, 0.026), Vec3::new(0.026, 0.11, 0.026), Color::rgb(96, 66, 38));
+    b.push_oriented_box_solid(m * Mat4::from_translation(Vec3::new(0.0, 0.06, 0.0)), Vec3::new(0.11, 0.028, 0.032), Vec3::new(0.11, 0.028, 0.032), hilt_col);
+    // Curved scimitar blade curving forward & up
+    let scim = [
+        Vec2::new(-0.04, 0.07),
+        Vec2::new(0.04, 0.07),
+        Vec2::new(0.07, 0.48),
+        Vec2::new(0.16, 0.82),
+        Vec2::new(-0.01, 1.02),
+        Vec2::new(-0.05, 0.56),
+    ];
+    b.push_beveled_plate(m, &scim, Vec2::new(0.03, 0.50), 0.024, 0.005, blade_col, shade_rgb([blade_col.r, blade_col.g, blade_col.b], 0.72));
+}
+
+/// Iconic Dharok's Greataxe held resting back over the right shoulder (ref_dharok.png!).
+fn add_dharok_greataxe(b: &mut MeshBuilder, hand: Vec3, spike_col: Color) {
+    let m = Mat4::from_translation(hand + Vec3::new(-0.22, 0.54, 0.10))
+        * Mat4::from_rotation_z(0.58)
+        * Mat4::from_rotation_x(-0.14);
+    let haft_col = Color::rgb(46, 44, 38);
+    b.push_oriented_box_solid(m, Vec3::new(0.038, 0.86, 0.038), Vec3::new(0.038, 0.86, 0.038), haft_col);
+    for dy in [-0.10_f32, 0.12, 0.34] {
+        let sm = m * Mat4::from_translation(Vec3::new(0.065, dy, 0.0));
+        b.push_oriented_box_solid(sm, Vec3::new(0.05, 0.045, 0.022), Vec3::new(0.01, 0.015, 0.01), spike_col);
+    }
+    let axe_head = [
+        Vec2::new(-0.04, 0.42),
+        Vec2::new(0.48, 0.28),
+        Vec2::new(0.58, 0.68),
+        Vec2::new(0.32, 1.12),
+        Vec2::new(-0.08, 0.90),
+    ];
+    b.push_beveled_plate(m, &axe_head, Vec2::new(0.18, 0.68), 0.052, 0.010, Color::rgb(112, 114, 108), Color::rgb(72, 74, 70));
+}
+
+/// Iconic Guthan's Warspear held vertically beside the right side down to the ground (ref_guthan.png!).
+fn add_guthan_warspear(b: &mut MeshBuilder, hand: Vec3) {
+    let m = Mat4::from_translation(hand + Vec3::new(0.08, 0.20, 0.08))
+        * Mat4::from_rotation_z(-0.20);
+    b.push_oriented_box_solid(m, Vec3::new(0.032, 1.08, 0.032), Vec3::new(0.032, 1.08, 0.032), Color::rgb(46, 46, 38));
+    let tip = [
+        Vec2::new(-0.055, 1.05),
+        Vec2::new(0.055, 1.05),
+        Vec2::new(0.11, 1.34),
+        Vec2::new(0.02, 1.76),
+        Vec2::new(-0.085, 1.40),
+    ];
+    b.push_beveled_plate(m, &tip, Vec2::new(0.0, 1.34), 0.030, 0.007, Color::rgb(118, 122, 112), Color::rgb(74, 78, 70));
+}
+
+/// Tall upright OSRS Mage Staff (Battlestaff with orb or Ahrim gnarled branches).
+fn add_osrs_staff(b: &mut MeshBuilder, hand: Vec3, shaft_col: Color, orb_col: Color, has_orb: bool) {
+    let m = Mat4::from_translation(hand + Vec3::new(0.08, 0.16, 0.02))
+        * Mat4::from_rotation_z(-0.22);
+    b.push_oriented_box_solid(m, Vec3::new(0.032, 1.02, 0.032), Vec3::new(0.030, 1.02, 0.030), shaft_col);
+    let top = m.transform_point3(Vec3::new(0.0, 1.12, 0.0));
+    if has_orb {
+        b.push_loft_solid(
+            &[
+                LoftRing { center: top + Vec3::new(0.0, -0.14, 0.0), rx: 0.05, rz: 0.05, color: orb_col },
+                LoftRing { center: top, rx: 0.14, rz: 0.14, color: orb_col },
+                LoftRing { center: top + Vec3::new(0.0, 0.14, 0.0), rx: 0.05, rz: 0.05, color: orb_col },
+            ],
+            6,
+            0.0,
+            true,
+            true,
+        );
+    } else {
+        // Ahrim-style twisted fork prongs + storm core
+        for sign in [-1.0_f32, 1.0] {
+            let pm = m * Mat4::from_translation(Vec3::new(sign * 0.08, 1.14, 0.0)) * Mat4::from_rotation_z(sign * -0.45);
+            b.push_oriented_box_solid(pm, Vec3::new(0.028, 0.18, 0.028), Vec3::new(0.012, 0.18, 0.012), shaft_col);
+        }
+        b.push_loft_solid(
+            &[
+                LoftRing { center: top + Vec3::new(0.0, -0.09, 0.0), rx: 0.03, rz: 0.03, color: orb_col },
+                LoftRing { center: top + Vec3::new(0.0, 0.02, 0.0), rx: 0.10, rz: 0.10, color: orb_col },
+                LoftRing { center: top + Vec3::new(0.0, 0.12, 0.0), rx: 0.03, rz: 0.03, color: orb_col },
+            ],
+            5,
+            0.0,
+            true,
+            true,
+        );
+    }
+}
+
+fn add_osrs_longbow(b: &mut MeshBuilder, hand: Vec3) {
+    let pts = [
+        Vec3::new(-0.08, -0.78, 0.0),
+        Vec3::new(0.11, -0.46, 0.0),
+        Vec3::new(0.19, -0.15, 0.0),
+        Vec3::new(0.19, 0.15, 0.0),
+        Vec3::new(0.11, 0.46, 0.0),
+        Vec3::new(-0.08, 0.78, 0.0),
+    ];
+    let bow_col = Color::rgb(96, 156, 188);
+    for w in pts.windows(2) {
+        let mid = (w[0] + w[1]) * 0.5 + hand;
+        let d = w[1] - w[0];
+        let ang = d.y.atan2(d.x) - std::f32::consts::FRAC_PI_2;
+        let m = Mat4::from_translation(mid) * Mat4::from_rotation_z(ang);
+        b.push_oriented_box_solid(m, Vec3::new(0.022, d.length() * 0.52, 0.022), Vec3::new(0.018, d.length() * 0.52, 0.018), bow_col);
+    }
+    let sm = Mat4::from_translation(hand + Vec3::new(-0.08, 0.0, 0.0));
+    b.push_oriented_box_solid(sm, Vec3::new(0.005, 0.76, 0.005), Vec3::new(0.005, 0.76, 0.005), Color::rgb(228, 224, 210));
+}
+
+fn add_osrs_dagger(b: &mut MeshBuilder, hand: Vec3, blade_col: Color, hilt_col: Color) {
+    let m = Mat4::from_translation(hand + Vec3::new(0.08, 0.0, 0.0))
+        * Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_2);
+    b.push_oriented_box_solid(m * Mat4::from_translation(Vec3::new(0.0, 0.04, 0.0)), Vec3::new(0.07, 0.02, 0.024), Vec3::new(0.07, 0.02, 0.024), hilt_col);
+    let blade = [
+        Vec2::new(-0.045, 0.05),
+        Vec2::new(0.045, 0.05),
+        Vec2::new(0.055, 0.34),
+        Vec2::new(0.0, 0.62),
+        Vec2::new(-0.055, 0.34),
+    ];
+    b.push_beveled_plate(m, &blade, Vec2::new(0.0, 0.28), 0.020, 0.005, blade_col, shade_rgb([blade_col.r, blade_col.g, blade_col.b], 0.7));
+}
+
+fn add_osrs_pistol(b: &mut MeshBuilder, hand: Vec3, trim: Color) {
+    let m = Mat4::from_translation(hand + Vec3::new(0.18, 0.04, 0.0));
+    b.push_oriented_box_solid(m, Vec3::new(0.22, 0.052, 0.042), Vec3::new(0.20, 0.046, 0.038), Color::rgb(78, 82, 88));
+    b.push_oriented_box_solid(m * Mat4::from_translation(Vec3::new(-0.14, -0.05, 0.0)) * Mat4::from_rotation_z(0.45), Vec3::new(0.045, 0.09, 0.036), Vec3::new(0.045, 0.09, 0.036), Color::rgb(112, 74, 42));
+    b.push_oriented_box_solid(m * Mat4::from_translation(Vec3::new(0.20, 0.0, 0.0)), Vec3::new(0.025, 0.058, 0.048), Vec3::new(0.025, 0.058, 0.048), trim);
+}
+
+fn push_diamond_patch(b: &mut MeshBuilder, mat: Mat4, hw: f32, hh: f32, col: Color) {
+    let pts = [
+        Vec2::new(0.0, hh),
+        Vec2::new(-hw, 0.0),
+        Vec2::new(0.0, -hh),
+        Vec2::new(hw, 0.0),
+    ];
+    b.push_beveled_plate(mat, &pts, Vec2::ZERO, 0.016, 0.004, col, col);
+}
+
+fn push_tri_badge(b: &mut MeshBuilder, mat: Mat4, hw: f32, hh: f32, col: Color) {
+    let pts = [Vec2::new(0.0, hh), Vec2::new(-hw, -hh * 0.6), Vec2::new(hw, -hh * 0.6)];
+    b.push_beveled_plate(mat, &pts, Vec2::ZERO, 0.022, 0.004, col, col);
+}
+
+/// Clean tactical ground selection ring (crisp OSRS/MOBA readability).
+pub fn draw_unit_ground_ring(
+    pos: Vec2,
+    ground_y: f32,
+    radius: f32,
+    ring_color: Color,
+    is_player: bool,
+) {
+    let segs = 24;
+    let step = std::f32::consts::TAU / segs as f32;
+    let y_ring = ground_y + 0.045;
+
+    unsafe {
+        rlDisableBackfaceCulling();
+        rlDisableDepthMask();
+        rlBegin(RL_TRIANGLES);
+
+        let inner = radius * if is_player { 1.04 } else { 1.00 };
+        let outer = radius * if is_player { 1.16 } else { 1.10 };
+        rlColor4ub(ring_color.r, ring_color.g, ring_color.b, ring_color.a);
+        for i in 0..segs {
+            let a0 = i as f32 * step;
+            let a1 = (i + 1) as f32 * step;
+            let (s0, c0) = a0.sin_cos();
+            let (s1, c1) = a1.sin_cos();
+
+            let i0x = pos.x + c0 * inner;
+            let i0z = pos.y + s0 * inner;
+            let i1x = pos.x + c1 * inner;
+            let i1z = pos.y + s1 * inner;
+            let o0x = pos.x + c0 * outer;
+            let o0z = pos.y + s0 * outer;
+            let o1x = pos.x + c1 * outer;
+            let o1z = pos.y + s1 * outer;
+
+            rlVertex3f(i0x, y_ring, i0z);
+            rlVertex3f(o0x, y_ring, o0z);
+            rlVertex3f(o1x, y_ring, o1z);
+
+            rlVertex3f(i0x, y_ring, i0z);
+            rlVertex3f(o1x, y_ring, o1z);
+            rlVertex3f(i1x, y_ring, i1z);
+        }
+
+        rlEnd();
+        rlEnableDepthMask();
+        rlEnableBackfaceCulling();
+    }
+}
+
+/// Classic OSRS/LoL shrinking click chevron marker (gold-green for Move, red for Attack/Attack-Move).
+pub fn draw_move_click_indicator(pos: Vec2, ground_y: f32, progress: f32, is_attack: bool) {
+    let alpha = ((1.0 - progress) * 240.0).clamp(0.0, 255.0) as u8;
+    let r_out = 1.05 * (1.0 - progress * 0.62);
+    let r_in = (r_out - 0.16).max(0.04);
+    let y = ground_y + 0.06;
+
+    let (r, g, b) = if is_attack { (245, 76, 66) } else { (242, 224, 68) };
+
+    unsafe {
+        rlDisableBackfaceCulling();
+        rlDisableDepthMask();
+        rlBegin(RL_TRIANGLES);
+        rlColor4ub(r, g, b, alpha);
+
+        for k in 0..4 {
+            let ang = k as f32 * std::f32::consts::FRAC_PI_2 + std::f32::consts::FRAC_PI_4;
+            let dir = Vec2::new(ang.cos(), ang.sin());
+            let perp = Vec2::new(-dir.y, dir.x);
+
+            let tip = pos + dir * (r_in * 0.45);
+            let base = pos + dir * r_out;
+            let left = base + perp * 0.20;
+            let right = base - perp * 0.20;
+
+            rlVertex3f(tip.x, y, tip.y);
+            rlVertex3f(left.x, y, left.y);
+            rlVertex3f(right.x, y, right.y);
+        }
+
+        rlEnd();
+        rlEnableDepthMask();
+        rlEnableBackfaceCulling();
+    }
+}

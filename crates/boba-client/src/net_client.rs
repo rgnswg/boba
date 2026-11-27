@@ -1,0 +1,443 @@
+use boba_net::{NetEvent, NetHost, PeerHandle};
+use boba_protocol::{
+    CHANNEL_RELIABLE, CHANNEL_UNRELIABLE, ClientMessage, LobbyState, MatchPlayerInfo, NUM_CHANNELS,
+    NetProjectile, NetUnit, PlayerCommand, ServerMessage, WorldSnapshot, decode, encode,
+};
+use boba_sim::{AnimState, ChampionId, GameMap, Pathfinder, SimEvent, TICK_RATE, Team};
+use glam::Vec2;
+use std::collections::VecDeque;
+use std::time::Instant;
+
+const SNAPSHOT_BUFFER_CAP: usize = 16;
+const BASE_INTERP_DELAY_TICKS: f64 = 2.4;
+
+/// Authoritative multiplayer client with:
+/// - Ring-buffered server-tick interpolation (units, heights, shortest-angle facing & projectiles)
+/// - Adaptive render clock that absorbs network jitter smoothly without stalling
+/// - Local movement prediction + exponential visual error smoothing (zero rubberband snaps)
+/// - Reliable CombatEvents & Lobby state machine + live RTT ping measurement
+pub struct NetClient {
+    host: NetHost,
+    server: PeerHandle,
+    pub player_slot_id: Option<u32>,
+    pub player_net_id: Option<u32>,
+    pub player_team: Team,
+    pub lobby: Option<LobbyState>,
+    pub in_match: bool,
+    pub roster: Vec<MatchPlayerInfo>,
+    pub disconnected: bool,
+
+    // Reliable combat events drained by VFX every frame
+    pub pending_events: Vec<SimEvent>,
+
+    // Snapshot ring buffer & adaptive render clock
+    snapshots: VecDeque<WorldSnapshot>,
+    render_tick: f64,
+    clock_initialized: bool,
+    pub next_seq: u32,
+
+    // Ping / RTT measurement
+    start_instant: Instant,
+    ping_timer: f32,
+    pub ping_ms: u32,
+
+    // Local movement prediction & smooth reconciliation for our own champion
+    pathfinder: Pathfinder,
+    pred_pos: Vec2,
+    pred_path: Vec<Vec2>,
+    pred_path_idx: usize,
+    pred_ready: bool,
+    visual_error: Vec2,
+}
+
+impl NetClient {
+    pub fn connect(addr: &str, port: u16, player_name: &str, map: &GameMap) -> Result<Self, String> {
+        let mut host = NetHost::new_client(NUM_CHANNELS)?;
+        let server = host.connect(addr, port, NUM_CHANNELS)?;
+
+        let mut connected = false;
+        for _ in 0..30 {
+            if let Some(NetEvent::Connect { .. }) = host.poll(100) {
+                connected = true;
+                break;
+            }
+        }
+        if !connected {
+            return Err(format!("Tiempo agotado conectando a {addr}:{port}"));
+        }
+
+        let mut client = Self {
+            host,
+            server,
+            player_slot_id: None,
+            player_net_id: None,
+            player_team: Team::Blue,
+            lobby: None,
+            in_match: false,
+            roster: Vec::new(),
+            disconnected: false,
+            pending_events: Vec::with_capacity(32),
+            snapshots: VecDeque::with_capacity(SNAPSHOT_BUFFER_CAP),
+            render_tick: 0.0,
+            clock_initialized: false,
+            next_seq: 1,
+            start_instant: Instant::now(),
+            ping_timer: 0.0,
+            ping_ms: 0,
+            pathfinder: Pathfinder::new(map.width, map.height),
+            pred_pos: Vec2::ZERO,
+            pred_path: Vec::with_capacity(32),
+            pred_path_idx: 0,
+            pred_ready: false,
+            visual_error: Vec2::ZERO,
+        };
+
+        client.send_reliable(&ClientMessage::Hello {
+            name: player_name.to_string(),
+        });
+        Ok(client)
+    }
+
+    fn send_reliable(&mut self, msg: &ClientMessage) {
+        if let Ok(bytes) = encode(msg) {
+            self.host.send_reliable(self.server, CHANNEL_RELIABLE, &bytes);
+            self.host.flush();
+        }
+    }
+
+    // ---- Lobby Actions ----
+
+    pub fn lobby_select_champion(&mut self, champ: ChampionId) {
+        self.send_reliable(&ClientMessage::LobbySelectChampion(champ));
+    }
+
+    pub fn lobby_switch_team(&mut self) {
+        self.send_reliable(&ClientMessage::LobbySwitchTeam);
+    }
+
+    pub fn lobby_toggle_ready(&mut self) {
+        self.send_reliable(&ClientMessage::LobbyToggleReady);
+    }
+
+    pub fn lobby_set_fill_bots(&mut self, enabled: bool) {
+        self.send_reliable(&ClientMessage::LobbySetFillBots(enabled));
+    }
+
+    // ---- In-Game Commands + Instant Local Movement Prediction ----
+
+    pub fn send_command(&mut self, cmd: PlayerCommand, map: &GameMap) {
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        self.send_reliable(&ClientMessage::Command { seq, cmd });
+
+        // Kick off instant local movement prediction on ground clicks for 0ms perceived latency
+        if self.pred_ready {
+            match cmd {
+                PlayerCommand::MoveTo(dest) => {
+                    self.pathfinder
+                        .find_path(map, self.pred_pos, dest, &mut self.pred_path);
+                    self.pred_path_idx = 0;
+                }
+                PlayerCommand::Stop | PlayerCommand::CastSpell { .. } => {
+                    self.pred_path.clear();
+                    self.pred_path_idx = 0;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn poll(&mut self, dt: f32, map: &GameMap) {
+        // Periodic RTT ping every 0.5s
+        self.ping_timer += dt;
+        if self.ping_timer >= 0.5 {
+            self.ping_timer = 0.0;
+            let now_ms = self.start_instant.elapsed().as_millis() as u32;
+            if let Ok(bytes) = encode(&ClientMessage::Ping {
+                client_time_ms: now_ms,
+            }) {
+                self.host
+                    .send_unreliable_sequenced(self.server, CHANNEL_UNRELIABLE, &bytes);
+                self.host.flush();
+            }
+        }
+
+        // Drain ENet packets
+        while let Some(ev) = self.host.poll(0) {
+            match ev {
+                NetEvent::Receive { data, .. } => {
+                    if let Ok(msg) = decode::<ServerMessage>(&data) {
+                        match msg {
+                            ServerMessage::Welcome {
+                                player_slot_id,
+                                team,
+                                ..
+                            } => {
+                                self.player_slot_id = Some(player_slot_id);
+                                self.player_team = team;
+                            }
+                            ServerMessage::LobbyUpdate(state) => {
+                                self.lobby = Some(state);
+                            }
+                            ServerMessage::MatchStarted {
+                                player_net_id,
+                                team,
+                                server_tick,
+                                roster,
+                            } => {
+                                self.player_net_id = Some(player_net_id);
+                                self.player_team = team;
+                                self.roster = roster;
+                                self.in_match = true;
+                                self.snapshots.clear();
+                                self.render_tick = server_tick as f64;
+                                self.clock_initialized = false;
+                                self.pred_ready = false;
+                                self.visual_error = Vec2::ZERO;
+                            }
+                            ServerMessage::CombatEvents { events, .. } => {
+                                self.pending_events.extend_from_slice(&events);
+                            }
+                            ServerMessage::Pong { client_time_ms, .. } => {
+                                let now_ms = self.start_instant.elapsed().as_millis() as u32;
+                                let sample = now_ms.saturating_sub(client_time_ms);
+                                self.ping_ms = if self.ping_ms == 0 {
+                                    sample
+                                } else {
+                                    (self.ping_ms * 3 + sample) / 4
+                                };
+                            }
+                            ServerMessage::Snapshot(snap) => {
+                                let is_newer = self
+                                    .snapshots
+                                    .back()
+                                    .map_or(true, |last| snap.tick > last.tick);
+                                if is_newer {
+                                    self.reconcile_local_player(&snap);
+                                    if self.snapshots.len() >= SNAPSHOT_BUFFER_CAP {
+                                        self.snapshots.pop_front();
+                                    }
+                                    self.snapshots.push_back(snap);
+                                }
+                            }
+                        }
+                    }
+                }
+                NetEvent::Disconnect { .. } => {
+                    self.disconnected = true;
+                }
+                NetEvent::Connect { .. } => {}
+            }
+        }
+
+        // Advance adaptive render clock smoothly behind latest received server tick
+        if let Some(latest) = self.snapshots.back() {
+            let target_tick = (latest.tick as f64) - BASE_INTERP_DELAY_TICKS;
+            if !self.clock_initialized {
+                self.render_tick = target_tick.max(0.0);
+                self.clock_initialized = true;
+            } else {
+                let drift = target_tick - self.render_tick;
+                if drift.abs() > 12.0 {
+                    // Major stall / tab-switch recovery: resnap cleanly
+                    self.render_tick = target_tick;
+                } else {
+                    // Gently nudge clock rate (+/- 4%) to stay locked in the sweet spot
+                    let rate_scale = (1.0 + drift * 0.04).clamp(0.94, 1.06);
+                    self.render_tick += (dt as f64) * (TICK_RATE as f64) * rate_scale;
+                }
+            }
+        }
+
+        // Advance local predicted movement & decay visual error smoothly
+        self.step_local_prediction(dt, map);
+    }
+
+    fn reconcile_local_player(&mut self, snap: &WorldSnapshot) {
+        let Some(pid) = self.player_net_id else { return };
+        let Some(me) = snap.units.iter().find(|u| u.net_id == pid) else {
+            return;
+        };
+
+        if !self.pred_ready || !me.alive {
+            self.pred_pos = me.pos;
+            self.pred_path.clear();
+            self.pred_path_idx = 0;
+            self.visual_error = Vec2::ZERO;
+            self.pred_ready = true;
+            return;
+        }
+
+        let current_visual = self.pred_pos + self.visual_error;
+        let err = me.pos - self.pred_pos;
+        let err_len = err.length();
+
+        // Forced movement (Dash/Knockback/CC) or respawn teleport: yield immediately to server
+        let authoritative_override = matches!(
+            me.anim_state,
+            AnimState::Dash | AnimState::Stunned | AnimState::SpellCast | AnimState::Dead
+        ) || !me.status.can_move()
+            || err_len > 6.0;
+
+        if authoritative_override {
+            self.pred_pos = me.pos;
+            self.pred_path.clear();
+            self.pred_path_idx = 0;
+            self.visual_error = if err_len > 6.0 {
+                Vec2::ZERO
+            } else {
+                current_visual - me.pos
+            };
+        } else if err_len > 0.15 {
+            // Smoothly pull predicted position toward authoritative server without snapping visuals
+            let pull = if me.moving { 0.35 } else { 0.55 };
+            self.pred_pos = self.pred_pos.lerp(me.pos, pull);
+            self.visual_error = current_visual - self.pred_pos;
+            if !me.moving && err_len < 0.8 {
+                self.pred_path.clear();
+                self.pred_path_idx = 0;
+            }
+        }
+    }
+
+    fn step_local_prediction(&mut self, dt: f32, map: &GameMap) {
+        if !self.pred_ready {
+            return;
+        }
+        let move_speed = self
+            .latest_snapshot()
+            .map(|s| s.my_state.move_speed)
+            .filter(|&ms| ms > 0.5)
+            .unwrap_or(6.2);
+
+        let mut remaining = move_speed * dt;
+        while remaining > 1e-5 && self.pred_path_idx < self.pred_path.len() {
+            let wp = self.pred_path[self.pred_path_idx];
+            let diff = wp - self.pred_pos;
+            let dist = diff.length();
+            if dist <= remaining {
+                self.pred_pos = wp;
+                remaining -= dist;
+                self.pred_path_idx += 1;
+            } else {
+                self.pred_pos += (diff / dist) * remaining;
+                remaining = 0.0;
+            }
+        }
+        if self.pred_path_idx >= self.pred_path.len() {
+            self.pred_path.clear();
+            self.pred_path_idx = 0;
+        }
+        self.pred_pos = map.resolve_wall_collision(self.pred_pos, 0.62);
+
+        // Exponentially smooth out any reconciliation offset (~80ms half-life)
+        let decay = (-18.0 * dt).exp();
+        self.visual_error *= decay;
+        if self.visual_error.length_squared() < 1e-5 {
+            self.visual_error = Vec2::ZERO;
+        }
+    }
+
+    pub fn latest_snapshot(&self) -> Option<&WorldSnapshot> {
+        self.snapshots.back()
+    }
+
+    /// Finds the two bracketing snapshots `(snap_a, snap_b, alpha)` for `self.render_tick`.
+    fn interp_pair(&self) -> Option<(&WorldSnapshot, &WorldSnapshot, f32)> {
+        let n = self.snapshots.len();
+        if n == 0 {
+            return None;
+        }
+        if n == 1 {
+            let s = &self.snapshots[0];
+            return Some((s, s, 1.0));
+        }
+
+        for i in 0..(n - 1) {
+            let a = &self.snapshots[i];
+            let b = &self.snapshots[i + 1];
+            if self.render_tick <= b.tick as f64 {
+                let span = (b.tick.saturating_sub(a.tick)).max(1) as f64;
+                let t = ((self.render_tick - a.tick as f64) / span).clamp(0.0, 1.0) as f32;
+                return Some((a, b, t));
+            }
+        }
+
+        let a = &self.snapshots[n - 2];
+        let b = &self.snapshots[n - 1];
+        Some((a, b, 1.0))
+    }
+
+    /// Returns smoothly interpolated `(pos, height, facing)` for any unit in the snapshot.
+    pub fn sample_unit(&self, unit: &NetUnit) -> (Vec2, f32, f32) {
+        let is_local = self.player_net_id == Some(unit.net_id);
+        let Some((a, b, t)) = self.interp_pair() else {
+            return (unit.pos, unit.height, unit.facing);
+        };
+
+        let ua = a.units.iter().find(|u| u.net_id == unit.net_id);
+        let ub = b.units.iter().find(|u| u.net_id == unit.net_id).unwrap_or(unit);
+
+        let (interp_pos, interp_h, interp_facing) = if let Some(pa) = ua {
+            // Avoid interpolating across a respawn teleport (> 8m jump)
+            if pa.pos.distance_squared(ub.pos) > 64.0 {
+                (ub.pos, ub.height, ub.facing)
+            } else {
+                (
+                    pa.pos.lerp(ub.pos, t),
+                    pa.height + (ub.height - pa.height) * t,
+                    shortest_angle_lerp(pa.facing, ub.facing, t),
+                )
+            }
+        } else {
+            (ub.pos, ub.height, ub.facing)
+        };
+
+        if is_local && self.pred_ready && unit.alive {
+            (self.pred_pos + self.visual_error, interp_h, interp_facing)
+        } else {
+            (interp_pos, interp_h, interp_facing)
+        }
+    }
+
+    /// Smoothly interpolates projectile positions across server ticks.
+    pub fn sample_projectile(&self, proj: &NetProjectile) -> Vec2 {
+        let Some((a, b, t)) = self.interp_pair() else {
+            return proj.pos;
+        };
+        if let Some(pa) = a.projectiles.iter().find(|p| p.net_id == proj.net_id) {
+            if let Some(pb) = b.projectiles.iter().find(|p| p.net_id == proj.net_id) {
+                return pa.pos.lerp(pb.pos, t);
+            }
+        }
+        // Newly spawned projectile: gentle back-extrapolation along velocity so it doesn't stutter
+        let dt_tick = (1.0 - t) / (TICK_RATE as f32);
+        proj.pos - proj.vel * dt_tick
+    }
+
+    pub fn display_name_for(&self, net_id: u32, fallback: &'static str) -> String {
+        self.roster
+            .iter()
+            .find(|r| r.net_id == net_id)
+            .map(|r| r.name.clone())
+            .unwrap_or_else(|| fallback.to_string())
+    }
+}
+
+impl Drop for NetClient {
+    fn drop(&mut self) {
+        self.host.disconnect(self.server);
+        self.host.flush();
+    }
+}
+
+#[inline]
+fn shortest_angle_lerp(a: f32, b: f32, t: f32) -> f32 {
+    let mut diff = (b - a) % std::f32::consts::TAU;
+    if diff > std::f32::consts::PI {
+        diff -= std::f32::consts::TAU;
+    } else if diff < -std::f32::consts::PI {
+        diff += std::f32::consts::TAU;
+    }
+    a + diff * t
+}

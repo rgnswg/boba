@@ -342,6 +342,13 @@ impl NetClient {
         self.snapshots.back()
     }
 
+    /// Returns the snapshot aligned with `self.render_tick` so `alive`, `anim_state`,
+    /// projectiles and interpolated positions are always 100% consistent in time
+    /// (prevents ghost shadows at death coordinates when a unit respawns!).
+    pub fn render_snapshot(&self) -> Option<&WorldSnapshot> {
+        self.interp_pair().map(|(_, b, _)| b)
+    }
+
     /// Finds the two bracketing snapshots `(snap_a, snap_b, alpha)` for `self.render_tick`.
     fn interp_pair(&self) -> Option<(&WorldSnapshot, &WorldSnapshot, f32)> {
         let n = self.snapshots.len();
@@ -379,8 +386,8 @@ impl NetClient {
         let ub = b.units.iter().find(|u| u.net_id == unit.net_id).unwrap_or(unit);
 
         let (interp_pos, interp_h, interp_facing) = if let Some(pa) = ua {
-            // Avoid interpolating across a respawn teleport (> 8m jump)
-            if pa.pos.distance_squared(ub.pos) > 64.0 {
+            // Never interpolate across death/respawn transitions or long teleports!
+            if !pa.alive || !ub.alive || pa.pos.distance_squared(ub.pos) > 25.0 {
                 (ub.pos, ub.height, ub.facing)
             } else {
                 (
@@ -393,7 +400,11 @@ impl NetClient {
             (ub.pos, ub.height, ub.facing)
         };
 
-        if is_local && self.pred_ready && unit.alive {
+        if is_local
+            && self.pred_ready
+            && unit.alive
+            && self.pred_pos.distance_squared(ub.pos) <= 36.0
+        {
             (self.pred_pos + self.visual_error, interp_h, interp_facing)
         } else {
             (interp_pos, interp_h, interp_facing)

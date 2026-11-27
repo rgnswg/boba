@@ -633,7 +633,9 @@ fn main() {
                         while *accumulator >= FIXED_DT {
                             prev_pos.clear();
                             for (id, u) in &world.units {
-                                prev_pos.insert(id, u.pos);
+                                if u.alive {
+                                    prev_pos.insert(id, u.pos);
+                                }
                             }
                             world.step(FIXED_DT);
                             vfx.ingest_events(&world.events);
@@ -642,8 +644,7 @@ fn main() {
 
                         let alpha = (*accumulator / FIXED_DT).clamp(0.0, 1.0);
                         if let Some(u) = world.units.get(*player_id) {
-                            let prev = prev_pos.get(player_id).copied().unwrap_or(u.pos);
-                            focus_pos = prev.lerp(u.pos, alpha);
+                            focus_pos = safe_lerp_pos(prev_pos.get(player_id).copied(), u.pos, alpha);
                         }
                     }
 
@@ -723,7 +724,7 @@ fn main() {
                             vfx.ingest_events(&evs);
                         }
 
-                        if let (Some(pid), Some(snap)) = (net.player_net_id, net.latest_snapshot())
+                        if let (Some(pid), Some(snap)) = (net.player_net_id, net.render_snapshot())
                         {
                             if let Some(me) = snap.units.iter().find(|u| u.net_id == pid) {
                                 let (pos, _, _) = net.sample_unit(me);
@@ -837,8 +838,7 @@ fn main() {
                             if !u.alive {
                                 continue;
                             }
-                            let p0 = prev_pos.get(&id).copied().unwrap_or(u.pos);
-                            let pos = p0.lerp(u.pos, alpha);
+                            let pos = safe_lerp_pos(prev_pos.get(&id).copied(), u.pos, alpha);
                             let gy = world.map.height_at_world(pos);
                             match u.kind {
                                 UnitKind::Champion(champ) => champ_meshes.draw_champion_shadow(
@@ -872,8 +872,7 @@ fn main() {
                             }
                             let is_player = id == *player_id;
                             let is_hovered = hovered_net_id == Some(u.net_id);
-                            let p0 = prev_pos.get(&id).copied().unwrap_or(u.pos);
-                            let pos = p0.lerp(u.pos, alpha);
+                            let pos = safe_lerp_pos(prev_pos.get(&id).copied(), u.pos, alpha);
                             let gy = world.map.height_at_world(pos);
                             draw_unit_ground_ring(
                                 pos,
@@ -897,8 +896,7 @@ fn main() {
                             let is_player = id == *player_id;
                             let is_hovered = hovered_net_id == Some(u.net_id);
                             let is_attack_target = active_attack_target == Some(id);
-                            let p0 = prev_pos.get(&id).copied().unwrap_or(u.pos);
-                            let pos = p0.lerp(u.pos, alpha);
+                            let pos = safe_lerp_pos(prev_pos.get(&id).copied(), u.pos, alpha);
                             let gy = world.map.height_at_world(pos);
                             let shield = u.shields.total();
 
@@ -1015,7 +1013,7 @@ fn main() {
                         }
                         vfx.draw_ground_bursts();
 
-                        if let Some(snap) = net.latest_snapshot() {
+                        if let Some(snap) = net.render_snapshot() {
                             for z in &snap.zones {
                                 draw_ground_zone(z.pos, z.radius, z.progress, z.visual);
                             }
@@ -1290,6 +1288,15 @@ fn main() {
     unsafe { CloseWindow() };
 }
 
+#[inline]
+fn safe_lerp_pos(prev: Option<Vec2>, curr: Vec2, alpha: f32) -> Vec2 {
+    match prev {
+        // Never interpolate across respawns or long teleports (> 5m in a single tick)
+        Some(p0) if p0.distance_squared(curr) <= 25.0 => p0.lerp(curr, alpha),
+        _ => curr,
+    }
+}
+
 fn compute_outline_spec(
     is_hovered: bool,
     is_attack_target: bool,
@@ -1484,7 +1491,7 @@ fn pick_hovered_unit(mode: &GameMode, cam: Camera3D) -> Option<u32> {
             }
         }
         GameMode::Online { net, .. } => {
-            if let Some(snap) = net.latest_snapshot() {
+            if let Some(snap) = net.render_snapshot() {
                 for u in &snap.units {
                     if !u.alive || net.player_net_id == Some(u.net_id) {
                         continue;

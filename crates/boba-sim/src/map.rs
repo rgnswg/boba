@@ -51,6 +51,15 @@ pub struct Lane {
     pub waypoints: Vec<Vec2>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct BushZone {
+    pub bu: f32,
+    pub bv: f32,
+    pub half_u: f32,
+    pub half_v: f32,
+    pub id: u8,
+}
+
 #[derive(Debug, Clone)]
 pub struct GameMap {
     pub width: usize,
@@ -59,6 +68,7 @@ pub struct GameMap {
     pub origin: Vec2,
     pub tiles: Vec<TileKind>,
     pub bush_ids: Vec<u8>,
+    pub bush_zones: Vec<BushZone>,
     pub heights: Vec<f32>,
     pub clearance: Vec<u8>,
     pub blue_spawns: [Vec2; 5],
@@ -182,12 +192,14 @@ impl GameMap {
             }
         }
 
-        // Place 4 classic ARAM flank bushes (2 on NW flank, 2 on SE flank)
-        let bush_defs: [(f32, f32, f32, f32, u8); 4] = [
-            (-7.0, 6.4, 5.2, 1.9, 1), // Blue-side upper bush
-            (7.0, 6.4, 5.2, 1.9, 2),  // Red-side upper bush
-            (-24.5, -6.4, 4.2, 1.8, 3), // Blue outer turret bush
-            (24.5, -6.4, 4.2, 1.8, 4),  // Red outer turret bush
+        // Single source of truth for playable flank bushes (3 along upper NW edge incl. center mid bush,
+        // 2 along lower SE edge; both vision tiles and 3D grass meshes read directly from `bush_zones`!)
+        let bush_zones = vec![
+            BushZone { bu: -7.0, bv: 6.6, half_u: 4.8, half_v: 1.85, id: 1 },  // Lower-left (Blue)
+            BushZone { bu: 7.0, bv: 6.6, half_u: 4.8, half_v: 1.85, id: 2 },   // Lower-right (Red)
+            BushZone { bu: -13.5, bv: -6.8, half_u: 3.6, half_v: 1.65, id: 3 }, // Upper-left (Blue)
+            BushZone { bu: 13.5, bv: -6.8, half_u: 3.6, half_v: 1.65, id: 4 },  // Upper-right (Red)
+            BushZone { bu: 0.0, bv: -7.6, half_u: 4.0, half_v: 1.75, id: 5 },   // Upper-center mid skirmish bush!
         ];
 
         for gy in 0..height {
@@ -202,10 +214,10 @@ impl GameMap {
                 );
                 let u = p.dot(diag);
                 let v = p.dot(perp);
-                for &(bu, bv, half_u, half_v, id) in &bush_defs {
-                    if (u - bu).abs() <= half_u && (v - bv).abs() <= half_v {
+                for bz in &bush_zones {
+                    if (u - bz.bu).abs() <= bz.half_u && (v - bz.bv).abs() <= bz.half_v {
                         tiles[idx] = TileKind::Bush;
-                        bush_ids[idx] = id;
+                        bush_ids[idx] = bz.id;
                     }
                 }
             }
@@ -358,6 +370,7 @@ impl GameMap {
             origin,
             tiles,
             bush_ids,
+            bush_zones,
             heights,
             clearance,
             blue_spawns,

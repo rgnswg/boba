@@ -1,10 +1,12 @@
 use crate::ffi::{
     Camera3D, Color, DrawMesh, GetWorldToScreen, Material, Matrix, Mesh, RL_TRIANGLES, UiFonts,
     UnloadMesh, Vector3, rlBegin, rlColor4ub, rlDisableBackfaceCulling, rlDisableDepthMask,
-    rlEnableBackfaceCulling, rlEnableDepthMask, rlEnd, rlVertex3f,
+    rlDrawRenderBatchActive, rlEnableBackfaceCulling, rlEnableDepthMask, rlEnd, rlVertex3f,
 };
+use crate::i18n::Locale;
 use crate::mesh_builder::{LoftRing, MeshBuilder};
 use crate::shader::{PASS_FLAME, PASS_NORMAL, WorldShader};
+use boba_protocol::PingKind;
 use boba_sim::{
     DamageType, IndicatorShape, ProjectileVisual, SimEvent, StatusPopupKind, ZoneVisual,
 };
@@ -44,23 +46,31 @@ impl ProjectileMeshes {
         shader: &WorldShader,
         mat: Material,
     ) {
-        let (mesh, tint, emissive, spin) = match visual {
-            ProjectileVisual::Arrow => (self.arrow, [1.0, 1.0, 1.0, 1.0], false, 0.0),
-            ProjectileVisual::FrostArrow => (self.frost_arrow, [1.0, 1.0, 1.0, 1.0], true, 0.0),
-            ProjectileVisual::CrystalArrow => (self.crystal_arrow, [0.95, 1.0, 1.1, 1.0], true, 0.0),
-            ProjectileVisual::MongoWave => (self.mongo_wave, [1.0, 0.92, 0.62, 1.0], true, time * 14.0),
-            ProjectileVisual::SylvaNet => (self.sylva_net, [0.85, 0.95, 1.0, 1.0], false, 0.0),
-            ProjectileVisual::FireBolt => (self.orb, [1.0, 0.56, 0.20, 1.0], true, time * 6.0),
-            ProjectileVisual::StormOrb => (self.orb, [0.52, 0.84, 1.0, 1.0], true, time * 8.0),
-            ProjectileVisual::SunBolt => (self.orb, [1.0, 0.92, 0.48, 1.0], true, time * 6.0),
-            ProjectileVisual::Bullet => (self.bullet, [1.0, 0.88, 0.42, 1.0], true, 0.0),
+        let (mesh, tint, emissive, spin, scale) = match visual {
+            ProjectileVisual::Arrow => (self.arrow, [1.0, 1.0, 1.0, 1.0], false, 0.0, 1.0),
+            ProjectileVisual::FrostArrow => (self.frost_arrow, [1.0, 1.0, 1.0, 1.0], true, 0.0, 1.0),
+            ProjectileVisual::CrystalArrow => (self.crystal_arrow, [0.95, 1.0, 1.1, 1.0], true, 0.0, 1.0),
+            ProjectileVisual::MongoWave => (self.mongo_wave, [1.0, 0.92, 0.62, 1.0], true, time * 14.0, 1.0),
+            ProjectileVisual::SylvaNet => (self.sylva_net, [0.85, 0.95, 1.0, 1.0], false, 0.0, 1.0),
+            ProjectileVisual::FireBolt => (self.orb, [1.0, 0.56, 0.20, 1.0], true, time * 6.0, 1.0),
+            ProjectileVisual::StormOrb => (self.orb, [0.52, 0.84, 1.0, 1.0], true, time * 8.0, 1.0),
+            ProjectileVisual::SunBolt => (self.orb, [1.0, 0.92, 0.48, 1.0], true, time * 6.0, 1.0),
+            ProjectileVisual::Bullet => (self.bullet, [1.0, 0.88, 0.42, 1.0], true, 0.0, 1.0),
+            ProjectileVisual::TurretShot => (self.orb, [1.0, 0.42, 0.18, 1.0], true, time * 10.0, 1.85),
+            ProjectileVisual::MinionBolt => (self.orb, [0.85, 0.92, 1.0, 1.0], true, time * 8.0, 0.62),
         };
 
         shader.set_pass_mode(if emissive { PASS_FLAME } else { PASS_NORMAL });
         shader.set_tint(tint);
 
-        let m = Mat4::from_translation(Vec3::new(pos.x, ground_y + 1.15, pos.y))
-            * Mat4::from_rotation_y(-facing + spin);
+        let y = if visual == ProjectileVisual::TurretShot {
+            ground_y + 2.6
+        } else {
+            ground_y + 1.15
+        };
+        let m = Mat4::from_translation(Vec3::new(pos.x, y, pos.y))
+            * Mat4::from_rotation_y(-facing + spin)
+            * Mat4::from_scale(Vec3::splat(scale));
         unsafe {
             DrawMesh(mesh, mat, Matrix::from_glam(m));
         }
@@ -222,9 +232,37 @@ struct FloatingText {
     drift_x: f32,
 }
 
+#[derive(Debug, Clone)]
+pub struct ActivePing {
+    pub pos: Vec2,
+    pub kind: PingKind,
+    pub sender: String,
+    pub elapsed: f32,
+    pub duration: f32,
+}
+
+pub fn ping_color(kind: PingKind) -> Color {
+    match kind {
+        PingKind::OnMyWay => Color::rgb(82, 224, 148),
+        PingKind::Danger => Color::rgb(245, 76, 68),
+        PingKind::Assist => Color::rgb(96, 188, 255),
+        PingKind::Missing => Color::rgb(255, 214, 72),
+    }
+}
+
+pub fn ping_glyph(kind: PingKind) -> &'static str {
+    match kind {
+        PingKind::OnMyWay => ">>",
+        PingKind::Danger => "!",
+        PingKind::Assist => "+",
+        PingKind::Missing => "?",
+    }
+}
+
 pub struct CombatVfx {
     bursts: Vec<BurstFx>,
     texts: Vec<FloatingText>,
+    pub active_pings: Vec<ActivePing>,
     rng: u32,
 }
 
@@ -233,7 +271,21 @@ impl CombatVfx {
         Self {
             bursts: Vec::with_capacity(24),
             texts: Vec::with_capacity(64),
+            active_pings: Vec::with_capacity(12),
             rng: 1337,
+        }
+    }
+
+    pub fn push_ping(&mut self, pos: Vec2, kind: PingKind, sender: String) {
+        self.active_pings.push(ActivePing {
+            pos,
+            kind,
+            sender,
+            elapsed: 0.0,
+            duration: 3.2,
+        });
+        if self.active_pings.len() > 16 {
+            self.active_pings.remove(0);
         }
     }
 
@@ -242,7 +294,7 @@ impl CombatVfx {
         ((self.rng >> 24) as f32 / 255.0 - 0.5) * 36.0
     }
 
-    pub fn ingest_events(&mut self, events: &[SimEvent]) {
+    pub fn ingest_events(&mut self, events: &[SimEvent], loc: &Locale) {
         for &ev in events {
             match ev {
                 SimEvent::DamageDealt {
@@ -306,12 +358,12 @@ impl CombatVfx {
                 }
                 SimEvent::StatusApplied { pos, kind, .. } => {
                     let (label, col) = match kind {
-                        StatusPopupKind::Stun => ("¡ATURDIDO!", Color::rgb(255, 220, 82)),
-                        StatusPopupKind::Root => ("¡INMOVILIZADO!", Color::rgb(132, 228, 255)),
-                        StatusPopupKind::Airborne => ("¡POR LOS AIRES!", Color::rgb(255, 178, 86)),
-                        StatusPopupKind::Silence => ("¡SILENCIADO!", Color::rgb(206, 146, 255)),
-                        StatusPopupKind::Marked => ("MARCADO", Color::rgb(255, 212, 92)),
-                        StatusPopupKind::WallSlam => ("¡IMPACTO MURO!", Color::rgb(255, 112, 72)),
+                        StatusPopupKind::Stun => (loc.cc_stunned, Color::rgb(255, 220, 82)),
+                        StatusPopupKind::Root => (loc.cc_rooted, Color::rgb(132, 228, 255)),
+                        StatusPopupKind::Airborne => (loc.cc_airborne, Color::rgb(255, 178, 86)),
+                        StatusPopupKind::Silence => (loc.cc_silenced, Color::rgb(206, 146, 255)),
+                        StatusPopupKind::Marked => (loc.cc_marked, Color::rgb(255, 212, 92)),
+                        StatusPopupKind::WallSlam => (loc.cc_wall_slam, Color::rgb(255, 112, 72)),
                     };
                     self.texts.push(FloatingText {
                         world_pos: pos,
@@ -341,7 +393,7 @@ impl CombatVfx {
                     self.texts.push(FloatingText {
                         world_pos: pos,
                         height: 2.6,
-                        text: "ELIMINADO".to_string(),
+                        text: loc.popup_slain.to_string(),
                         color: Color::rgb(245, 76, 68),
                         size: 20.0,
                         elapsed: 0.0,
@@ -349,6 +401,26 @@ impl CombatVfx {
                         drift_x: 0.0,
                     });
                 }
+                SimEvent::StructureDestroyed { pos, .. } => {
+                    self.bursts.push(BurstFx {
+                        pos,
+                        max_radius: 5.0,
+                        elapsed: 0.0,
+                        duration: 0.65,
+                        visual: ZoneVisual::ValkorSlam,
+                    });
+                    self.texts.push(FloatingText {
+                        world_pos: pos,
+                        height: 3.6,
+                        text: loc.popup_structure_destroyed.to_string(),
+                        color: Color::rgb(255, 212, 72),
+                        size: 22.0,
+                        elapsed: 0.0,
+                        duration: 1.8,
+                        drift_x: 0.0,
+                    });
+                }
+                SimEvent::MatchEnded { .. } => {}
             }
         }
     }
@@ -363,6 +435,11 @@ impl CombatVfx {
             t.elapsed += dt;
         }
         self.texts.retain(|t| t.elapsed < t.duration);
+
+        for p in &mut self.active_pings {
+            p.elapsed += dt;
+        }
+        self.active_pings.retain(|p| p.elapsed < p.duration);
     }
 
     pub fn draw_ground_bursts(&self) {
@@ -374,13 +451,30 @@ impl CombatVfx {
                 ZoneVisual::ValkorSlam => Color::rgba(242, 182, 72, alpha),
                 ZoneVisual::MongoTempest => Color::rgba(255, 206, 86, alpha),
                 ZoneVisual::FrostBurst => Color::rgba(116, 214, 255, alpha),
+                ZoneVisual::RelicHeal => Color::rgba(92, 242, 142, alpha),
             };
             draw_ground_ring(b.pos, 0.08, (r - 0.35).max(0.05), r, col);
             draw_ground_disc(b.pos, 0.07, r, Color::rgba(col.r, col.g, col.b, alpha / 4));
         }
+        for p in &self.active_pings {
+            let pulse = (p.elapsed * 2.2).fract();
+            let fade = (1.0 - (p.elapsed / p.duration)).clamp(0.0, 1.0);
+            let base = ping_color(p.kind);
+            let r = 0.55 + pulse * 2.1;
+            let a = (fade * (1.0 - pulse) * 230.0) as u8;
+            draw_ground_ring(p.pos, 0.10, (r - 0.16).max(0.05), r, Color::rgba(base.r, base.g, base.b, a));
+            draw_ground_ring(
+                p.pos,
+                0.105,
+                0.42,
+                0.62,
+                Color::rgba(base.r, base.g, base.b, (fade * 220.0) as u8),
+            );
+        }
     }
 
-    pub fn draw_floating_texts(&self, cam: Camera3D, fonts: &UiFonts) {
+    pub fn draw_floating_texts(&self, cam: Camera3D, fonts: &UiFonts, loc: &Locale, ui_scale: f32) {
+        let s = ui_scale.clamp(0.85, 2.0);
         for t in &self.texts {
             let p = (t.elapsed / t.duration).clamp(0.0, 1.0);
             let sp = unsafe {
@@ -388,10 +482,41 @@ impl CombatVfx {
             };
             let alpha = ((1.0 - p * p) * 255.0).clamp(0.0, 255.0) as u8;
             let col = Color::rgba(t.color.r, t.color.g, t.color.b, alpha);
-            let w = fonts.measure_bold(&t.text, t.size);
+            let fsz = t.size * s;
+            let w = fonts.measure_bold(&t.text, fsz);
             let x = sp.x - w * 0.5 + t.drift_x * p;
-            let y = sp.y - p * 44.0;
-            fonts.draw_bold(&t.text, x, y, t.size, col);
+            let y = sp.y - p * 44.0 * s;
+            fonts.draw_bold(&t.text, x, y, fsz, col);
+        }
+
+        // Crisp 3D-anchored Ping glyphs (`?`, `!`, `>>`, `+`) + label
+        for p in &self.active_pings {
+            let fade = (1.0 - (p.elapsed / p.duration).powi(3)).clamp(0.0, 1.0);
+            let bob = (p.elapsed * 6.5).sin() * 0.16;
+            let sp = unsafe {
+                GetWorldToScreen(Vector3::new(p.pos.x, 2.15 + bob, p.pos.y), cam)
+            };
+            let base = ping_color(p.kind);
+            let col = Color::rgba(base.r, base.g, base.b, (fade * 255.0) as u8);
+            let glyph = ping_glyph(p.kind);
+            let gsz = 34.0 * s;
+            let gw = fonts.measure_bold(glyph, gsz);
+            fonts.draw_bold(glyph, sp.x - gw * 0.5, sp.y - 26.0 * s, gsz, col);
+
+    let lbl = if p.sender.is_empty() {
+                loc.ping_label(p.kind).to_string()
+            } else {
+                format!("{}: {}", p.sender, loc.ping_label(p.kind))
+            };
+            let lsz = 13.0 * s;
+            let lw = fonts.measure_bold(&lbl, lsz);
+            fonts.draw_bold(
+                &lbl,
+                sp.x - lw * 0.5,
+                sp.y + 8.0 * s,
+                lsz,
+                Color::rgba(246, 240, 224, (fade * 235.0) as u8),
+            );
         }
     }
 }
@@ -405,6 +530,7 @@ pub fn draw_ground_zone(pos: Vec2, radius: f32, progress: f32, visual: ZoneVisua
         ZoneVisual::ValkorSlam => Color::rgba(242, 168, 56, 175),
         ZoneVisual::MongoTempest => Color::rgba(255, 208, 86, 165),
         ZoneVisual::FrostBurst => Color::rgba(104, 206, 255, 175),
+        ZoneVisual::RelicHeal => Color::rgba(82, 236, 136, 185),
     };
     draw_ground_ring(pos, 0.06, radius - 0.14, radius, base_col);
     draw_ground_disc(
@@ -413,6 +539,62 @@ pub fn draw_ground_zone(pos: Vec2, radius: f32, progress: f32, visual: ZoneVisua
         radius * progress.clamp(0.05, 1.0),
         Color::rgba(base_col.r, base_col.g, base_col.b, 80),
     );
+}
+
+/// Draws a dramatic LoL-style Turret targeting laser that intensifies with Warming Up heat (0..=3).
+pub fn draw_turret_laser(
+    turret_pos: Vec2,
+    target_pos: Vec2,
+    targeting_me: bool,
+    heat: u8,
+    time: f32,
+) {
+    let from = Vec3::new(turret_pos.x, 4.95, turret_pos.y);
+    let to = Vec3::new(target_pos.x, 1.15, target_pos.y);
+    let dir = (to - from).normalize_or_zero();
+    let side = dir.cross(Vec3::Y).normalize_or_zero();
+    let pulse = 1.0 + (time * (16.0 + heat as f32 * 4.0)).sin() * 0.25;
+    let heat_w = 1.0 + (heat.min(3) as f32) * 0.26;
+    let w = if targeting_me {
+        0.13 * heat_w * pulse
+    } else {
+        0.075 * heat_w
+    };
+    let col = if targeting_me || heat >= 2 {
+        match heat {
+            0 => Color::rgba(255, 118, 56, 225),
+            1 => Color::rgba(255, 78, 42, 235),
+            2 => Color::rgba(255, 42, 34, 245),
+            _ => Color::rgba(255, 22, 28, 255),
+        }
+    } else if heat == 1 {
+        Color::rgba(255, 124, 52, 200)
+    } else {
+        Color::rgba(245, 168, 72, 175)
+    };
+
+    let f0 = from - side * w;
+    let f1 = from + side * w;
+    let t0 = to - side * w;
+    let t1 = to + side * w;
+
+    unsafe {
+        rlDrawRenderBatchActive();
+        rlDisableBackfaceCulling();
+        rlDisableDepthMask();
+        rlBegin(RL_TRIANGLES);
+        rlColor4ub(col.r, col.g, col.b, col.a);
+        rlVertex3f(f0.x, f0.y, f0.z);
+        rlVertex3f(f1.x, f1.y, f1.z);
+        rlVertex3f(t1.x, t1.y, t1.z);
+        rlVertex3f(f0.x, f0.y, f0.z);
+        rlVertex3f(t1.x, t1.y, t1.z);
+        rlVertex3f(t0.x, t0.y, t0.z);
+        rlEnd();
+        rlDrawRenderBatchActive();
+        rlEnableDepthMask();
+        rlEnableBackfaceCulling();
+    }
 }
 
 pub fn draw_mark_indicator(pos: Vec2, ground_y: f32, time: f32) {
@@ -426,7 +608,7 @@ pub fn draw_mark_indicator(pos: Vec2, ground_y: f32, time: f32) {
     );
 }
 
-pub fn draw_spell_indicator(origin: Vec2, cursor: Vec2, shape: IndicatorShape) {
+pub fn draw_spell_indicator(origin: Vec2, ground_y: f32, cursor: Vec2, shape: IndicatorShape) {
     let fill = Color::rgba(82, 186, 255, 58);
     let edge = Color::rgba(148, 224, 255, 190);
     let dir = (cursor - origin).normalize_or_zero();
@@ -435,35 +617,36 @@ pub fn draw_spell_indicator(origin: Vec2, cursor: Vec2, shape: IndicatorShape) {
     } else {
         Vec2::X
     };
+    let y0 = ground_y + 0.07;
 
     match shape {
         IndicatorShape::None => {}
         IndicatorShape::SelfCircle { radius_cm } => {
             let r = radius_cm as f32 * 0.01;
-            draw_ground_disc(origin, 0.065, r, fill);
-            draw_ground_ring(origin, 0.07, r - 0.12, r, edge);
+            draw_ground_disc(origin, y0, r, fill);
+            draw_ground_ring(origin, y0 + 0.005, r - 0.12, r, edge);
         }
         IndicatorShape::Targeted { range } => {
             let r = range as f32;
-            draw_ground_ring(origin, 0.07, r - 0.12, r, edge);
+            draw_ground_ring(origin, y0, r - 0.12, r, edge);
         }
         IndicatorShape::CircleAoe { range, radius_cm } => {
             let max_r = range as f32;
             let aoe_r = radius_cm as f32 * 0.01;
-            draw_ground_ring(origin, 0.065, max_r - 0.10, max_r, Color::rgba(148, 224, 255, 110));
+            draw_ground_ring(origin, y0, max_r - 0.10, max_r, Color::rgba(148, 224, 255, 110));
             let mut delta = cursor - origin;
             if delta.length() > max_r {
                 delta = delta.normalize() * max_r;
             }
             let target = origin + delta;
-            draw_ground_disc(target, 0.07, aoe_r, fill);
-            draw_ground_ring(target, 0.075, aoe_r - 0.12, aoe_r, edge);
+            draw_ground_disc(target, y0 + 0.005, aoe_r, fill);
+            draw_ground_ring(target, y0 + 0.01, aoe_r - 0.12, aoe_r, edge);
         }
         IndicatorShape::Line { range, width_cm } => {
             let len = range as f32;
             let hw = (width_cm as f32 * 0.01) * 0.5;
             let perp = Vec2::new(-dir.y, dir.x);
-            let y = 0.07;
+            let y = y0;
             let a = origin - perp * hw;
             let b = origin + perp * hw;
             let c = origin + dir * len + perp * hw;
@@ -471,6 +654,7 @@ pub fn draw_spell_indicator(origin: Vec2, cursor: Vec2, shape: IndicatorShape) {
             let tip = origin + dir * (len + 0.65);
 
             unsafe {
+                rlDrawRenderBatchActive();
                 rlDisableBackfaceCulling();
                 rlDisableDepthMask();
                 rlBegin(RL_TRIANGLES);
@@ -487,6 +671,7 @@ pub fn draw_spell_indicator(origin: Vec2, cursor: Vec2, shape: IndicatorShape) {
                 rlVertex3f(c.x, y + 0.005, c.y);
                 rlVertex3f(tip.x, y + 0.005, tip.y);
                 rlEnd();
+                rlDrawRenderBatchActive();
                 rlEnableDepthMask();
                 rlEnableBackfaceCulling();
             }
@@ -499,9 +684,10 @@ pub fn draw_spell_indicator(origin: Vec2, cursor: Vec2, shape: IndicatorShape) {
             let half_a = (half_angle_deg as f32).to_radians();
             let base_ang = dir.y.atan2(dir.x);
             let segs = 14usize;
-            let y = 0.07;
+            let y = y0;
 
             unsafe {
+                rlDrawRenderBatchActive();
                 rlDisableBackfaceCulling();
                 rlDisableDepthMask();
                 rlBegin(RL_TRIANGLES);
@@ -512,10 +698,10 @@ pub fn draw_spell_indicator(origin: Vec2, cursor: Vec2, shape: IndicatorShape) {
                     let p0 = origin + Vec2::from_angle(a0) * r;
                     let p1 = origin + Vec2::from_angle(a1) * r;
                     rlVertex3f(origin.x, y, origin.y);
-                    rlVertex3f(p0.x, y, p0.y);
                     rlVertex3f(p1.x, y, p1.y);
+                    rlVertex3f(p0.x, y, p0.y);
                 }
-                // Crisp outer arc rim
+                // Crisp outer arc rim (CCW upward-facing +Y!)
                 rlColor4ub(edge.r, edge.g, edge.b, edge.a);
                 let ri = r - 0.14;
                 for i in 0..segs {
@@ -526,13 +712,14 @@ pub fn draw_spell_indicator(origin: Vec2, cursor: Vec2, shape: IndicatorShape) {
                     let o0 = origin + Vec2::from_angle(a0) * r;
                     let o1 = origin + Vec2::from_angle(a1) * r;
                     rlVertex3f(i0.x, y + 0.005, i0.y);
+                    rlVertex3f(o1.x, y + 0.005, o1.y);
                     rlVertex3f(o0.x, y + 0.005, o0.y);
-                    rlVertex3f(o1.x, y + 0.005, o1.y);
                     rlVertex3f(i0.x, y + 0.005, i0.y);
-                    rlVertex3f(o1.x, y + 0.005, o1.y);
                     rlVertex3f(i1.x, y + 0.005, i1.y);
+                    rlVertex3f(o1.x, y + 0.005, o1.y);
                 }
                 rlEnd();
+                rlDrawRenderBatchActive();
                 rlEnableDepthMask();
                 rlEnableBackfaceCulling();
             }
@@ -541,9 +728,10 @@ pub fn draw_spell_indicator(origin: Vec2, cursor: Vec2, shape: IndicatorShape) {
 }
 
 pub fn draw_ground_ring(pos: Vec2, y: f32, inner: f32, outer: f32, col: Color) {
-    let segs = 28;
+    let segs = 40;
     let step = std::f32::consts::TAU / segs as f32;
     unsafe {
+        rlDrawRenderBatchActive();
         rlDisableBackfaceCulling();
         rlDisableDepthMask();
         rlBegin(RL_TRIANGLES);
@@ -553,23 +741,27 @@ pub fn draw_ground_ring(pos: Vec2, y: f32, inner: f32, outer: f32, col: Color) {
             let a1 = (i + 1) as f32 * step;
             let (s0, c0) = a0.sin_cos();
             let (s1, c1) = a1.sin_cos();
+            // CCW upward-facing (+Y normal)
             rlVertex3f(pos.x + c0 * inner, y, pos.y + s0 * inner);
+            rlVertex3f(pos.x + c1 * outer, y, pos.y + s1 * outer);
             rlVertex3f(pos.x + c0 * outer, y, pos.y + s0 * outer);
-            rlVertex3f(pos.x + c1 * outer, y, pos.y + s1 * outer);
+
             rlVertex3f(pos.x + c0 * inner, y, pos.y + s0 * inner);
-            rlVertex3f(pos.x + c1 * outer, y, pos.y + s1 * outer);
             rlVertex3f(pos.x + c1 * inner, y, pos.y + s1 * inner);
+            rlVertex3f(pos.x + c1 * outer, y, pos.y + s1 * outer);
         }
         rlEnd();
+        rlDrawRenderBatchActive();
         rlEnableDepthMask();
         rlEnableBackfaceCulling();
     }
 }
 
 pub fn draw_ground_disc(pos: Vec2, y: f32, radius: f32, col: Color) {
-    let segs = 24;
+    let segs = 36;
     let step = std::f32::consts::TAU / segs as f32;
     unsafe {
+        rlDrawRenderBatchActive();
         rlDisableBackfaceCulling();
         rlDisableDepthMask();
         rlBegin(RL_TRIANGLES);
@@ -577,11 +769,13 @@ pub fn draw_ground_disc(pos: Vec2, y: f32, radius: f32, col: Color) {
         for i in 0..segs {
             let a0 = i as f32 * step;
             let a1 = (i + 1) as f32 * step;
+            // CCW upward-facing (+Y normal)
             rlVertex3f(pos.x, y, pos.y);
-            rlVertex3f(pos.x + a0.cos() * radius, y, pos.y + a0.sin() * radius);
             rlVertex3f(pos.x + a1.cos() * radius, y, pos.y + a1.sin() * radius);
+            rlVertex3f(pos.x + a0.cos() * radius, y, pos.y + a0.sin() * radius);
         }
         rlEnd();
+        rlDrawRenderBatchActive();
         rlEnableDepthMask();
         rlEnableBackfaceCulling();
     }

@@ -1,10 +1,10 @@
 use crate::buffs::{BuffContainer, BuffKind, ShieldKind, ShieldPool, StatusFlags};
 use crate::champions::{ChampionId, execute_spell};
 use crate::events::{
-    AnimState, DamageRequest, DamageType, HealRequest, ProjectileVisual, SimEvent, StatusPopupKind,
-    ZoneVisual,
+    AnimState, DamageRequest, DamageType, DeathRecapData, DeathRecapSource, DeathSourceKind,
+    HealRequest, ProjectileVisual, SimEvent, StatusPopupKind, ZoneVisual,
 };
-use crate::map::{GameMap, TileKind};
+use crate::map::{GameMap, StructureType, TileKind};
 use crate::pathfinding::{Pathfinder, has_line_of_sight};
 use crate::projectiles::{
     Projectile, ProjectileEffect, ProjectileHitFilter, ProjectileId, ProjectileKind,
@@ -12,9 +12,10 @@ use crate::projectiles::{
 use crate::spatial::SpatialHash;
 use crate::spells::{
     AreaZone, BufferedInput, CastState, ForcedMove, ForcedMoveArrival, ForcedMoveKind, SpellBook,
-    SpellSlot, ZoneId,
+    SpellSlot, SpellSpec, SpellTargetRule, ZoneEffect, ZoneId,
 };
 use crate::stats::{BaseStats, StatBlock, StatModifiers, resistance_multiplier};
+use crate::vision::TeamVision;
 use glam::Vec2;
 use serde::{Deserialize, Serialize};
 use slotmap::{SlotMap, new_key_type};
@@ -25,6 +26,13 @@ new_key_type! {
 
 const INPUT_BUFFER_WINDOW: f32 = 0.18;
 const RESPAWN_DURATION: f32 = 5.0;
+const INHIBITOR_RESPAWN_DURATION: f32 = 90.0;
+const WAVE_FIRST_SPAWN_SECS: f32 = 4.0;
+const WAVE_INTERVAL_SECS: f32 = 22.0;
+/// Unified turret attack & True Sight range (center-to-edge: `pos.distance(turret) <= TURRET_RANGE + target.radius`).
+pub const TURRET_RANGE: f32 = 10.5;
+const TURRET_PROTECT_RANGE: f32 = 14.0;
+const TURRET_HEAT_DECAY_SECS: f32 = 5.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
@@ -34,12 +42,78 @@ pub enum Team {
     Red = 2,
 }
 
+impl Team {
+    #[inline]
+    pub fn enemy(self) -> Team {
+        match self {
+            Team::Blue => Team::Red,
+            Team::Red => Team::Blue,
+            Team::Neutral => Team::Neutral,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UnitKind {
     Champion(ChampionId),
     Dummy,
     MinionMelee,
     MinionCaster,
+    MinionCannon,
+    MinionSuper,
+    Turret { is_nexus_turret: bool },
+    Inhibitor,
+    Nexus,
+}
+
+impl UnitKind {
+    #[inline]
+    pub fn is_champion(self) -> bool {
+        matches!(self, UnitKind::Champion(_))
+    }
+
+    #[inline]
+    pub fn is_minion(self) -> bool {
+        matches!(
+            self,
+            UnitKind::MinionMelee
+                | UnitKind::MinionCaster
+                | UnitKind::MinionCannon
+                | UnitKind::MinionSuper
+        )
+    }
+
+    #[inline]
+    pub fn is_structure(self) -> bool {
+        matches!(
+            self,
+            UnitKind::Turret { .. } | UnitKind::Inhibitor | UnitKind::Nexus
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct HealthRelicState {
+    pub pos: Vec2,
+    pub radius: f32,
+    pub cooldown: f32,
+    pub max_cooldown: f32,
+}
+
+impl HealthRelicState {
+    #[inline]
+    pub fn available(&self) -> bool {
+        self.cooldown <= 0.0
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RecentDamageHit {
+    pub tick: u64,
+    pub source_net_id: u32,
+    pub source_kind: DeathSourceKind,
+    pub dmg_type: DamageType,
+    pub amount: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -86,17 +160,38 @@ pub struct Unit {
 
     // LoL Basic Attack State (Windup -> Fire -> Cooldown / Orb-walking)
     pub attack_target: Option<UnitId>,
-    pub attack_move_dest: Option<Vec2>,
+    pub attack_move_dest: Option<(Vec2, bool)>,
     pub attack_cooldown: f32,
     pub windup_remaining: f32,
     pub windup_duration: f32,
     pub windup_target: Option<UnitId>,
     pub swing_visual_timer: f32,
     pub repath_timer: f32,
+    pub stuck_timer: f32,
 
     // Spell Casting & Input Buffering
     pub cast_state: Option<CastState>,
     pub buffered_input: Option<BufferedInput>,
+
+    // MOBA Objectives, Minions & Turret Aggro (Stage 4)
+    pub structure_invulnerable: bool,
+    pub lane_wp_idx: usize,
+    /// Assigned wave formation column (`-1` = left flank, `0` = center, `+1` = right flank).
+    pub formation_slot: i8,
+    /// Seconds spent chasing an attack target without landing an attack (3.0s Riot frustration rule).
+    pub no_hit_timer: f32,
+    pub aggro_target: Option<UnitId>,
+    pub aggro_timer: f32,
+    pub turret_ramp: u8,
+    /// Seconds until turret Warming Up stacks cool down to 0 (resets to 5.0s on each champion shot).
+    pub turret_heat_timer: f32,
+    /// True when no enemy minions are in range (Reinforced Armor: 66.6% all-damage reduction).
+    pub turret_reinforced: bool,
+
+    // 12-second Combat Ledger for Death Recap ("Scroll of the Fallen")
+    pub recent_hits: Vec<RecentDamageHit>,
+    pub recent_cc: Vec<(u64, f32)>,
+    pub last_death_recap: Option<DeathRecapData>,
 }
 
 impl Unit {
@@ -113,6 +208,18 @@ impl Unit {
     #[inline]
     pub fn move_speed(&self) -> f32 {
         self.stats.move_speed
+    }
+
+    /// Physical pathing/bodyblock radius (smaller than combat/selection `radius` on minions,
+    /// matching LoL so waves form walkable gaps while staying generous to click and skillshot!).
+    #[inline]
+    pub fn pathing_radius(&self) -> f32 {
+        match self.kind {
+            UnitKind::MinionMelee | UnitKind::MinionCaster => 0.24,
+            UnitKind::MinionCannon => 0.34,
+            UnitKind::MinionSuper => 0.42,
+            _ => self.radius,
+        }
     }
 
     pub fn is_moving(&self) -> bool {
@@ -136,7 +243,12 @@ impl Unit {
     }
 
     pub fn recompute_stats(&mut self) {
-        let (status, mods, primary_cc) = self.buffs.evaluate();
+        let (mut status, mods, primary_cc) = self.buffs.evaluate();
+        if let UnitKind::Champion(c) = self.kind {
+            if c.meta().ghosted_passive {
+                status.insert(StatusFlags::GHOSTED);
+            }
+        }
         let old_max_hp = self.stats.max_hp;
         self.status = status;
         self.primary_cc = primary_cc;
@@ -149,6 +261,15 @@ impl Unit {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct PendingMinionSpawn {
+    pub delay: f32,
+    pub team: Team,
+    pub kind: UnitKind,
+    pub pos: Vec2,
+    pub formation_slot: i8,
+}
+
 pub struct World {
     pub tick: u64,
     pub map: GameMap,
@@ -156,6 +277,13 @@ pub struct World {
     pub projectiles: SlotMap<ProjectileId, Projectile>,
     pub zones: SlotMap<ZoneId, AreaZone>,
     pub events: Vec<SimEvent>,
+    pub vision: TeamVision,
+    pub relics: Vec<HealthRelicState>,
+    pub enable_waves: bool,
+    pub wave_timer: f32,
+    pub wave_number: u32,
+    pub pending_spawns: Vec<PendingMinionSpawn>,
+    pub winner: Option<Team>,
     pub sparring_ai: bool,
     pub human_units: Vec<UnitId>,
 
@@ -174,6 +302,7 @@ pub struct World {
 impl World {
     pub fn new(map: GameMap) -> Self {
         let pf = Pathfinder::new(map.width, map.height);
+        let vision = TeamVision::new(map.width, map.height);
         let spatial = SpatialHash::new(
             map.origin,
             map.width as f32 * map.cell_size,
@@ -183,10 +312,17 @@ impl World {
         Self {
             tick: 0,
             map,
-            units: SlotMap::with_capacity_and_key(64),
-            projectiles: SlotMap::with_capacity_and_key(128),
+            units: SlotMap::with_capacity_and_key(128),
+            projectiles: SlotMap::with_capacity_and_key(160),
             zones: SlotMap::with_capacity_and_key(32),
             events: Vec::with_capacity(64),
+            vision,
+            relics: Vec::with_capacity(4),
+            enable_waves: false,
+            wave_timer: WAVE_FIRST_SPAWN_SECS,
+            wave_number: 0,
+            pending_spawns: Vec::with_capacity(16),
+            winner: None,
             sparring_ai: false,
             human_units: Vec::with_capacity(10),
             next_net_id: 1,
@@ -202,27 +338,299 @@ impl World {
         }
     }
 
+    /// Spawns all interactive turrets, inhibitors, nexuses & health relics defined in `self.map`.
+    pub fn spawn_map_objectives(&mut self) {
+        let structs = self.map.structures.clone();
+        self.relics.clear();
+        for st in structs {
+            match st.kind {
+                StructureType::HealthRelic => {
+                    self.relics.push(HealthRelicState {
+                        pos: st.pos,
+                        radius: st.radius,
+                        cooldown: 15.0,
+                        max_cooldown: 45.0,
+                    });
+                }
+                StructureType::OuterTurret => {
+                    self.spawn_structure(
+                        UnitKind::Turret {
+                            is_nexus_turret: false,
+                        },
+                        st.team,
+                        st.pos,
+                        st.radius,
+                        2200.0,
+                        50.0,
+                        135.0,
+                    );
+                }
+                StructureType::NexusTurret => {
+                    self.spawn_structure(
+                        UnitKind::Turret {
+                            is_nexus_turret: true,
+                        },
+                        st.team,
+                        st.pos,
+                        st.radius,
+                        2000.0,
+                        55.0,
+                        145.0,
+                    );
+                }
+                StructureType::Inhibitor => {
+                    self.spawn_structure(
+                        UnitKind::Inhibitor,
+                        st.team,
+                        st.pos,
+                        st.radius,
+                        1800.0,
+                        20.0,
+                        0.0,
+                    );
+                }
+                StructureType::Nexus => {
+                    self.spawn_structure(
+                        UnitKind::Nexus,
+                        st.team,
+                        st.pos,
+                        st.radius,
+                        3000.0,
+                        25.0,
+                        0.0,
+                    );
+                }
+            }
+        }
+        self.update_structure_invulnerability();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_structure(
+        &mut self,
+        kind: UnitKind,
+        team: Team,
+        pos: Vec2,
+        radius: f32,
+        max_hp: f32,
+        resist: f32,
+        ad: f32,
+    ) -> UnitId {
+        let net_id = self.alloc_net_id();
+        let base_stats = BaseStats {
+            max_hp,
+            hp_regen: if kind == UnitKind::Inhibitor || kind == UnitKind::Nexus {
+                4.0
+            } else {
+                0.0
+            },
+            max_mana: 0.0,
+            mana_regen: 0.0,
+            ad,
+            ap: 0.0,
+            armor: resist,
+            mr: resist,
+            attack_speed: 0.833,
+            attack_windup: 0.32,
+            attack_range: TURRET_RANGE,
+            move_speed: 0.0,
+            crit_chance: 0.0,
+        };
+        let stats = StatBlock::compute(&base_stats, &StatModifiers::default());
+        self.units.insert(Unit {
+            net_id,
+            team,
+            kind,
+            pos,
+            vel: Vec2::ZERO,
+            height: 0.0,
+            facing: if team == Team::Blue {
+                std::f32::consts::FRAC_PI_4
+            } else {
+                -3.0 * std::f32::consts::FRAC_PI_4
+            },
+            radius,
+            base_stats,
+            stats,
+            hp: max_hp,
+            mana: 0.0,
+            shields: ShieldPool::default(),
+            buffs: BuffContainer::default(),
+            status: StatusFlags::default(),
+            primary_cc: None,
+            spells: SpellBook::default(),
+            alive: true,
+            respawn_timer: 0.0,
+            spawn_pos: pos,
+            time_since_damaged: 10.0,
+            hit_flash_timer: 0.0,
+            kills: 0,
+            deaths: 0,
+            in_bush: 0,
+            anim_time: 0.0,
+            anim_state: AnimState::Idle,
+            path: Vec::new(),
+            path_index: 0,
+            forced_move: None,
+            forced_move_hits: Vec::new(),
+            attack_target: None,
+            attack_move_dest: None,
+            attack_cooldown: 0.0,
+            windup_remaining: 0.0,
+            windup_duration: 0.0,
+            windup_target: None,
+            swing_visual_timer: 0.0,
+            repath_timer: 0.0,
+            stuck_timer: 0.0,
+            cast_state: None,
+            buffered_input: None,
+            structure_invulnerable: false,
+            lane_wp_idx: 0,
+            formation_slot: 0,
+            no_hit_timer: 0.0,
+            aggro_target: None,
+            aggro_timer: 0.0,
+            turret_ramp: 0,
+            turret_heat_timer: 0.0,
+            turret_reinforced: false,
+            recent_hits: Vec::new(),
+            recent_cc: Vec::new(),
+            last_death_recap: None,
+        })
+    }
+
+    pub fn spawn_minion(&mut self, kind: UnitKind, team: Team, pos: Vec2) -> UnitId {
+        self.spawn_minion_in_slot(kind, team, pos, 0)
+    }
+
+    pub fn spawn_minion_in_slot(
+        &mut self,
+        kind: UnitKind,
+        team: Team,
+        pos: Vec2,
+        formation_slot: i8,
+    ) -> UnitId {
+        let net_id = self.alloc_net_id();
+        // Distinct melee (1.15m) vs cannon (4.6m) vs caster (6.0m) ranges create a crisp ~4m Wave Pocket!
+        let (max_hp, ad, armor, mr, range, speed, radius) = match kind {
+            UnitKind::MinionMelee => (360.0, 18.0, 12.0, 10.0, 1.15, 5.2, 0.44),
+            UnitKind::MinionCaster => (240.0, 26.0, 6.0, 12.0, 6.0, 5.2, 0.40),
+            UnitKind::MinionCannon => (680.0, 42.0, 22.0, 16.0, 4.6, 5.0, 0.56),
+            UnitKind::MinionSuper => (1350.0, 95.0, 55.0, 35.0, 1.45, 5.4, 0.66),
+            _ => (300.0, 18.0, 10.0, 10.0, 1.2, 5.2, 0.44),
+        };
+        let safe_pos = self.map.resolve_wall_collision(pos, radius);
+        let base_stats = BaseStats {
+            max_hp,
+            hp_regen: 0.0,
+            max_mana: 0.0,
+            mana_regen: 0.0,
+            ad,
+            ap: 0.0,
+            armor,
+            mr,
+            attack_speed: 0.80,
+            attack_windup: 0.25,
+            attack_range: range,
+            move_speed: speed,
+            crit_chance: 0.0,
+        };
+        let stats = StatBlock::compute(&base_stats, &StatModifiers::default());
+        let wp_idx = match team {
+            Team::Blue => 1,
+            Team::Red => self
+                .map
+                .lanes
+                .first()
+                .map_or(0, |l| l.waypoints.len().saturating_sub(2)),
+            Team::Neutral => 0,
+        };
+        self.units.insert(Unit {
+            net_id,
+            team,
+            kind,
+            pos: safe_pos,
+            vel: Vec2::ZERO,
+            height: 0.0,
+            facing: if team == Team::Blue {
+                std::f32::consts::FRAC_PI_4
+            } else {
+                -3.0 * std::f32::consts::FRAC_PI_4
+            },
+            radius,
+            base_stats,
+            stats,
+            hp: max_hp,
+            mana: 0.0,
+            shields: ShieldPool::default(),
+            buffs: BuffContainer::default(),
+            status: StatusFlags::default(),
+            primary_cc: None,
+            spells: SpellBook::default(),
+            alive: true,
+            respawn_timer: 0.0,
+            spawn_pos: safe_pos,
+            time_since_damaged: 10.0,
+            hit_flash_timer: 0.0,
+            kills: 0,
+            deaths: 0,
+            in_bush: self.map.bush_at_world(safe_pos),
+            anim_time: 0.0,
+            anim_state: AnimState::Idle,
+            path: Vec::with_capacity(4),
+            path_index: 0,
+            forced_move: None,
+            forced_move_hits: Vec::new(),
+            attack_target: None,
+            attack_move_dest: None,
+            attack_cooldown: 0.0,
+            windup_remaining: 0.0,
+            windup_duration: 0.0,
+            windup_target: None,
+            swing_visual_timer: 0.0,
+            repath_timer: 0.0,
+            stuck_timer: 0.0,
+            cast_state: None,
+            buffered_input: None,
+            structure_invulnerable: false,
+            lane_wp_idx: wp_idx,
+            formation_slot,
+            no_hit_timer: 0.0,
+            aggro_target: None,
+            aggro_timer: 0.0,
+            turret_ramp: 0,
+            turret_heat_timer: 0.0,
+            turret_reinforced: false,
+            recent_hits: Vec::new(),
+            recent_cc: Vec::new(),
+            last_death_recap: None,
+        })
+    }
+
     pub fn new_aram_sandbox() -> (Self, UnitId) {
         let map = GameMap::aram_bridge();
         let mut world = Self::new(map);
+        world.spawn_map_objectives();
+        world.enable_waves = true;
 
-        // Start right near mid-bridge on Blue side for instant combat testing
-        let player_id = world.spawn_champion(ChampionId::Mongo, Team::Blue, Vec2::new(-12.0, -12.0));
+        // Start near Blue outer turret ready for immediate action
+        let player_id = world.spawn_champion(ChampionId::Mongo, Team::Blue, Vec2::new(-16.0, -16.0));
         world.human_units.push(player_id);
 
-        // Allied champions (for Mongo W Safeguard dash + teamfight sparring!)
-        world.spawn_champion(ChampionId::Valkor, Team::Blue, Vec2::new(-8.0, -13.0));
-        world.spawn_champion(ChampionId::Sylva, Team::Blue, Vec2::new(-14.0, -8.0));
+        // Allied champions (for Mongo W Safeguard dash + 3v3 ARAM feel!)
+        world.spawn_champion(ChampionId::Valkor, Team::Blue, Vec2::new(-18.0, -14.0));
+        world.spawn_champion(ChampionId::Sylva, Team::Blue, Vec2::new(-14.0, -18.0));
 
-        // Enemy champions across the center medallion
-        world.spawn_champion(ChampionId::Valkor, Team::Red, Vec2::new(6.0, 5.0));
-        world.spawn_champion(ChampionId::Sylva, Team::Red, Vec2::new(11.0, 7.0));
-        world.spawn_champion(ChampionId::Mongo, Team::Red, Vec2::new(8.0, 11.0));
+        // Enemy champions on Red side of center
+        world.spawn_champion(ChampionId::Valkor, Team::Red, Vec2::new(10.0, 9.0));
+        world.spawn_champion(ChampionId::Sylva, Team::Red, Vec2::new(13.0, 11.0));
+        world.spawn_champion(ChampionId::Mongo, Team::Red, Vec2::new(11.0, 14.0));
 
-        // 2 Immortal Target Dummies near mid-bridge for DPS & combo testing
+        // 2 Immortal Target Dummies in center bridge for quick combo/DPS practice
         world.spawn_dummy(Vec2::new(-2.0, 3.0));
         world.spawn_dummy(Vec2::new(3.0, -2.0));
 
+        world.vision.recompute(&world.map, &world.units);
         (world, player_id)
     }
 
@@ -307,8 +715,21 @@ impl World {
             windup_target: None,
             swing_visual_timer: 0.0,
             repath_timer: 0.0,
+            stuck_timer: 0.0,
             cast_state: None,
             buffered_input: None,
+            structure_invulnerable: false,
+            lane_wp_idx: 0,
+            formation_slot: 0,
+            no_hit_timer: 0.0,
+            aggro_target: None,
+            aggro_timer: 0.0,
+            turret_ramp: 0,
+            turret_heat_timer: 0.0,
+            turret_reinforced: false,
+            recent_hits: Vec::new(),
+            recent_cc: Vec::new(),
+            last_death_recap: None,
         })
     }
 
@@ -372,8 +793,21 @@ impl World {
             windup_target: None,
             swing_visual_timer: 0.0,
             repath_timer: 0.0,
+            stuck_timer: 0.0,
             cast_state: None,
             buffered_input: None,
+            structure_invulnerable: false,
+            lane_wp_idx: 0,
+            formation_slot: 0,
+            no_hit_timer: 0.0,
+            aggro_target: None,
+            aggro_timer: 0.0,
+            turret_ramp: 0,
+            turret_heat_timer: 0.0,
+            turret_reinforced: false,
+            recent_hits: Vec::new(),
+            recent_cc: Vec::new(),
+            last_death_recap: None,
         })
     }
 
@@ -429,10 +863,22 @@ impl World {
         unit.swing_visual_timer = 0.0;
 
         let start = unit.pos;
-        let mut path = std::mem::take(&mut unit.path);
-        let ok = self.pathfinder.find_path(&self.map, start, target, &mut path);
-        unit.path = path;
-        unit.path_index = 0;
+        // Fast O(1) steering when direct line-of-sight is clear (makes RMB drag feel buttery smooth!)
+        let ok = if self.map.is_world_walkable(target) && has_line_of_sight(&self.map, start, target)
+        {
+            unit.path.clear();
+            if start.distance_squared(target) > 0.01 {
+                unit.path.push(target);
+            }
+            unit.path_index = 0;
+            !unit.path.is_empty()
+        } else {
+            let mut path = std::mem::take(&mut unit.path);
+            let found = self.pathfinder.find_path(&self.map, start, target, &mut path);
+            unit.path = path;
+            unit.path_index = 0;
+            found
+        };
 
         if ok && unit.status.can_move() && unit.forced_move.is_none() && unit.cast_state.is_none() {
             let dir = unit.path[0] - unit.pos;
@@ -459,7 +905,7 @@ impl World {
     pub fn order_attack_unit(&mut self, id: UnitId, target: UnitId) -> bool {
         let Some(u) = self.units.get(id) else { return false };
         let Some(t) = self.units.get(target) else { return false };
-        if !u.alive || !t.alive || id == target || t.team == u.team {
+        if !u.alive || !t.alive || id == target || t.team == u.team || t.structure_invulnerable {
             return false;
         }
         if let Some(me) = self.units.get_mut(id) {
@@ -471,9 +917,13 @@ impl World {
     }
 
     pub fn order_attack_move(&mut self, id: UnitId, dest: Vec2) -> bool {
+        self.order_attack_move_with_mode(id, dest, true)
+    }
+
+    pub fn order_attack_move_with_mode(&mut self, id: UnitId, dest: Vec2, on_cursor: bool) -> bool {
         let ok = self.order_move(id, dest);
         if let Some(u) = self.units.get_mut(id) {
-            u.attack_move_dest = Some(dest);
+            u.attack_move_dest = Some((dest, on_cursor));
         }
         ok
     }
@@ -496,19 +946,37 @@ impl World {
         };
         let spec = &champ.spell_specs()[slot.index()];
         let slot_state = u.spells.slots[slot.index()];
-        let is_recast = slot_state.recast_timer > 0.0;
+        let cur_mana = u.mana;
+        let busy = u.cast_state.is_some() || u.forced_move.is_some();
+        let status = u.status;
+
+        let is_recast = self.is_slot_recast_valid(id, slot);
+        if slot_state.recast_timer > 0.0 && !is_recast {
+            if let Some(me) = self.units.get_mut(id) {
+                me.spells.slots[slot.index()].recast_timer = 0.0;
+                me.spells.slots[slot.index()].recast_target = None;
+            }
+        }
+        // If Q2 recast window is active but marked target is out of range (Lee Sin Q2 rule),
+        // reject without consuming the mark so walking back into range still allows recasting!
+        if is_recast && !self.is_slot_recast_in_range(id, champ, slot) {
+            return false;
+        }
+        // Strict target validation for point-and-click / shield spells (NEVER waste CD/mana on air!)
+        if !is_recast && !self.is_spell_target_valid(id, spec, target_unit) {
+            return false;
+        }
 
         let cd_ready = is_recast || slot_state.cooldown <= 0.0;
         let cd_almost_ready = !is_recast && slot_state.cooldown <= INPUT_BUFFER_WINDOW;
-        let mana_ok = is_recast || u.mana >= spec.mana_cost;
+        let mana_ok = is_recast || cur_mana >= spec.mana_cost;
         let is_movement = spec.is_movement || (champ == ChampionId::Mongo && slot == SpellSlot::Q && is_recast);
 
-        let busy = u.cast_state.is_some() || u.forced_move.is_some();
-        let can_cast_now = cd_ready && mana_ok && !busy && u.status.can_cast_spell(is_movement);
+        let can_cast_now = cd_ready && mana_ok && !busy && status.can_cast_spell(is_movement);
 
         if !can_cast_now {
             // Buffer the cast if busy or just shy of cooldown
-            if mana_ok && (busy || cd_almost_ready || !u.status.can_cast_spell(is_movement)) {
+            if mana_ok && (busy || cd_almost_ready || !status.can_cast_spell(is_movement)) {
                 if let Some(me) = self.units.get_mut(id) {
                     me.buffered_input = Some(BufferedInput {
                         slot,
@@ -534,10 +1002,19 @@ impl World {
         target_unit: Option<UnitId>,
     ) {
         let spec = &champ.spell_specs()[slot.index()];
+        let valid_recast = self.is_slot_recast_valid(id, slot);
+        if valid_recast && !self.is_slot_recast_in_range(id, champ, slot) {
+            return;
+        }
+        if !valid_recast && !self.is_spell_target_valid(id, spec, target_unit) {
+            return;
+        }
         let (is_recast, cast_time) = {
             let Some(u) = self.units.get_mut(id) else { return };
-            let is_recast = u.spells.slots[slot.index()].recast_timer > 0.0;
+            let is_recast = valid_recast;
             if !is_recast {
+                u.spells.slots[slot.index()].recast_timer = 0.0;
+                u.spells.slots[slot.index()].recast_target = None;
                 u.mana = (u.mana - spec.mana_cost).max(0.0);
                 let eff_cd = u.stats.effective_cooldown(spec.base_cd);
                 u.spells.slots[slot.index()].cooldown = eff_cd;
@@ -556,6 +1033,8 @@ impl World {
             }
             let ct = if is_recast { 0.0 } else { spec.cast_time };
             if ct > 0.0 {
+                // Save destination so Post-Cast Resume continues smoothly after cast_time!
+                let resume_move = u.path.last().copied();
                 u.path.clear();
                 u.path_index = 0;
                 u.windup_remaining = 0.0;
@@ -566,6 +1045,7 @@ impl World {
                     target_unit,
                     remaining: ct,
                     duration: ct,
+                    resume_move,
                 });
             }
             (is_recast, ct)
@@ -600,7 +1080,7 @@ impl World {
         value: f32,
     ) {
         let Some(u) = self.units.get_mut(target) else { return };
-        if !u.alive {
+        if !u.alive || u.kind.is_structure() {
             return;
         }
         let is_cc = matches!(
@@ -623,6 +1103,18 @@ impl World {
         if matches!(kind, BuffKind::Stun | BuffKind::Airborne) {
             u.windup_remaining = 0.0;
             u.windup_target = None;
+        }
+        if matches!(kind, BuffKind::Stun | BuffKind::Airborne | BuffKind::Root | BuffKind::Silence)
+            && u.kind.is_champion()
+        {
+            let eff_dur = if matches!(kind, BuffKind::Airborne) {
+                duration
+            } else {
+                (duration * (1.0 - tenacity.clamp(0.0, 0.7))).max(0.15)
+            };
+            u.recent_cc.push((self.tick, eff_dur));
+            let min_tick = self.tick.saturating_sub(crate::TICK_RATE as u64 * 12);
+            u.recent_cc.retain(|&(tk, _)| tk >= min_tick);
         }
 
         let popup = match kind {
@@ -713,7 +1205,11 @@ impl World {
         let mut out = Vec::with_capacity(self.query_scratch.len());
         for &id in &self.query_scratch {
             if let Some(u) = self.units.get(id) {
-                if u.alive && u.team != my_team && !u.status.contains(StatusFlags::UNTARGETABLE) {
+                if u.alive
+                    && u.team != my_team
+                    && !u.structure_invulnerable
+                    && !u.status.contains(StatusFlags::UNTARGETABLE)
+                {
                     out.push(id);
                 }
             }
@@ -729,10 +1225,24 @@ impl World {
         self.tick += 1;
         self.events.clear();
 
-        // 0. Rebuild spatial hash at tick start for accurate O(1) combat queries
-        self.rebuild_spatial_hash();
+        if self.winner.is_some() {
+            return;
+        }
 
-        // 1. Optional sandbox sparring AI (toggle F2)
+        // 0. Rebuild spatial hash, update team vision (20 Hz) & structure invulnerability chain
+        self.rebuild_spatial_hash();
+        if self.tick == 1 || self.tick % 3 == 0 {
+            self.vision.recompute(&self.map, &self.units);
+        }
+        self.update_structure_invulnerability();
+
+        // 1. Spawners & MOBA AI (Waves, Minions, Turrets, Health Relics & Bots)
+        if self.enable_waves {
+            self.step_minion_spawner(dt);
+        }
+        self.step_health_relics(dt);
+        self.step_turrets_ai();
+        self.step_minions_ai();
         if self.sparring_ai {
             self.step_sparring_ai();
         }
@@ -757,11 +1267,126 @@ impl World {
         self.step_projectiles(dt);
         self.step_zones(dt);
 
-        // 8. Resolve queued damage & heals deterministically
+        // 8. Resolve queued damage & heals deterministically (Call for Help, Anti-Backdoor, Victory)
         self.flush_combat_queues();
 
-        // 9. Update animation state & visual heights
+        // 9. Prune permanently dead minions (champions & inhibitors respawn) and stale recast windows
+        self.units
+            .retain(|_, u| u.alive || !u.kind.is_minion());
+        self.prune_invalid_recasts();
+
+        // 10. Update animation state & visual heights
         self.update_anim_states();
+    }
+
+    fn is_spell_target_valid(
+        &self,
+        caster: UnitId,
+        spec: &SpellSpec,
+        target_unit: Option<UnitId>,
+    ) -> bool {
+        let Some(u) = self.units.get(caster) else {
+            return false;
+        };
+        match spec.target_rule {
+            SpellTargetRule::Free => true,
+            SpellTargetRule::AllyUnitOrSelf => {
+                let Some(tid) = target_unit else {
+                    return false;
+                };
+                if tid == caster {
+                    return true;
+                }
+                self.units.get(tid).is_some_and(|t| {
+                    t.alive
+                        && t.team == u.team
+                        && !t.kind.is_structure()
+                        && u.pos.distance(t.pos) <= spec.range + u.radius + t.radius
+                })
+            }
+            SpellTargetRule::AllyChampionOrSelf => {
+                let Some(tid) = target_unit else {
+                    return false;
+                };
+                if tid == caster {
+                    return true;
+                }
+                self.units.get(tid).is_some_and(|t| {
+                    t.alive
+                        && t.team == u.team
+                        && t.kind.is_champion()
+                        && u.pos.distance(t.pos) <= spec.range + u.radius + t.radius
+                })
+            }
+            SpellTargetRule::EnemyChampion => {
+                let Some(tid) = target_unit else {
+                    return false;
+                };
+                self.units.get(tid).is_some_and(|t| {
+                    t.alive
+                        && t.team != u.team
+                        && (t.kind.is_champion() || t.kind == UnitKind::Dummy)
+                        && !t.status.contains(StatusFlags::UNTARGETABLE)
+                        && u.pos.distance(t.pos) <= spec.range + u.radius + t.radius
+                })
+            }
+        }
+    }
+
+    fn is_slot_recast_valid(&self, caster: UnitId, slot: SpellSlot) -> bool {
+        let Some(u) = self.units.get(caster) else {
+            return false;
+        };
+        let st = u.spells.slots[slot.index()];
+        if st.recast_timer <= 0.0 {
+            return false;
+        }
+        match st.recast_target {
+            Some(tid) => self.units.get(tid).is_some_and(|t| {
+                t.alive && t.buffs.find_by_source(BuffKind::MongoQMark, caster)
+            }),
+            None => true,
+        }
+    }
+
+    fn is_slot_recast_in_range(&self, caster: UnitId, champ: ChampionId, slot: SpellSlot) -> bool {
+        let Some(u) = self.units.get(caster) else {
+            return false;
+        };
+        if champ == ChampionId::Mongo && slot == SpellSlot::Q {
+            if let Some(tid) = u.spells.slots[slot.index()].recast_target {
+                return self.units.get(tid).is_some_and(|t| {
+                    t.alive && u.pos.distance(t.pos) <= crate::champions::mongo::Q2_RECAST_RANGE
+                });
+            }
+        }
+        true
+    }
+
+    /// Immediately clears any targeted recast window (such as Mongo Q2) the instant the marked
+    /// target dies or loses the mark, so players never see a stale RECAST or get a free Q1!
+    fn prune_invalid_recasts(&mut self) {
+        let mut to_clear: Vec<(UnitId, usize)> = Vec::new();
+        for (id, u) in &self.units {
+            for (idx, st) in u.spells.slots.iter().enumerate() {
+                if st.recast_timer > 0.0 {
+                    if let Some(tid) = st.recast_target {
+                        let valid = self.units.get(tid).is_some_and(|t| {
+                            t.alive && t.buffs.find_by_source(BuffKind::MongoQMark, id)
+                        });
+                        if !valid {
+                            to_clear.push((id, idx));
+                        }
+                    }
+                }
+            }
+        }
+        for (id, idx) in to_clear {
+            if let Some(u) = self.units.get_mut(id) {
+                u.spells.slots[idx].recast_timer = 0.0;
+                u.spells.slots[idx].recast_target = None;
+            }
+        }
     }
 
     fn rebuild_spatial_hash(&mut self) {
@@ -784,25 +1409,46 @@ impl World {
 
             if !u.alive {
                 u.vel = Vec2::ZERO;
-                u.respawn_timer -= dt;
-                if u.respawn_timer <= 0.0 {
-                    u.alive = true;
-                    u.respawn_timer = 0.0;
-                    u.pos = self.map.resolve_wall_collision(u.spawn_pos, u.radius);
-                    u.height = 0.0;
-                    u.buffs.clear();
-                    u.shields.clear();
-                    u.forced_move = None;
-                    u.cast_state = None;
-                    u.attack_target = None;
-                    u.recompute_stats();
-                    u.hp = u.stats.max_hp;
-                    u.mana = u.stats.max_mana;
+                let can_respawn = u.kind.is_champion() || u.kind == UnitKind::Inhibitor;
+                if can_respawn && u.respawn_timer > 0.0 {
+                    u.respawn_timer -= dt;
+                    if u.respawn_timer <= 0.0 {
+                        u.alive = true;
+                        u.respawn_timer = 0.0;
+                        if !u.kind.is_structure() {
+                            u.pos = self.map.resolve_wall_collision(u.spawn_pos, u.radius);
+                        }
+                        u.height = 0.0;
+                        u.buffs.clear();
+                        u.shields.clear();
+                        u.recent_hits.clear();
+                        u.recent_cc.clear();
+                        u.last_death_recap = None;
+                        u.forced_move = None;
+                        u.cast_state = None;
+                        u.attack_target = None;
+                        u.recompute_stats();
+                        u.hp = u.stats.max_hp;
+                        u.mana = u.stats.max_mana;
+                    }
                 }
                 continue;
             }
 
             u.time_since_damaged += dt;
+            if u.aggro_timer > 0.0 {
+                u.aggro_timer -= dt;
+                if u.aggro_timer <= 0.0 {
+                    u.aggro_target = None;
+                }
+            }
+            if u.turret_heat_timer > 0.0 {
+                u.turret_heat_timer -= dt;
+                if u.turret_heat_timer <= 0.0 {
+                    u.turret_heat_timer = 0.0;
+                    u.turret_ramp = 0;
+                }
+            }
             u.buffs.tick(dt);
             u.shields.tick(dt);
             u.spells.tick(dt);
@@ -875,7 +1521,8 @@ impl World {
     fn step_casts_and_buffers(&mut self, dt: f32) {
         let unit_ids: Vec<UnitId> = self.units.keys().collect();
         for id in unit_ids {
-            let mut completed: Option<(ChampionId, SpellSlot, Vec2, Option<UnitId>)> = None;
+            let mut completed: Option<(ChampionId, SpellSlot, Vec2, Option<UnitId>, Option<Vec2>)> =
+                None;
             if let Some(u) = self.units.get_mut(id) {
                 if !u.alive {
                     u.cast_state = None;
@@ -885,15 +1532,33 @@ impl World {
                     cs.remaining -= dt;
                     if cs.remaining <= 0.0 {
                         if let UnitKind::Champion(champ) = u.kind {
-                            completed = Some((champ, cs.slot, cs.target_pos, cs.target_unit));
+                            completed = Some((
+                                champ,
+                                cs.slot,
+                                cs.target_pos,
+                                cs.target_unit,
+                                cs.resume_move,
+                            ));
                         }
                         u.cast_state = None;
                     }
                 }
             }
 
-            if let Some((champ, slot, target_pos, target_unit)) = completed {
+            if let Some((champ, slot, target_pos, target_unit, resume_move)) = completed {
                 execute_spell(self, id, champ, slot, target_pos, target_unit);
+                // Post-Cast Resume: if the spell wasn't a dash and player had a destination, keep walking!
+                if let Some(dest) = resume_move {
+                    let can_resume = self.units.get(id).is_some_and(|u| {
+                        u.alive
+                            && u.forced_move.is_none()
+                            && u.attack_target.is_none()
+                            && u.path.is_empty()
+                    });
+                    if can_resume {
+                        self.order_move(id, dest);
+                    }
+                }
             }
 
             // Flush buffered input as soon as the unit becomes free
@@ -1052,9 +1717,31 @@ impl World {
             }
 
             if arrived {
+                let is_voluntary_dash = matches!(fm.kind, ForcedMoveKind::Dash);
+                let is_q2_strike =
+                    matches!(fm.on_complete, ForcedMoveArrival::MongoQ2Strike { .. });
+                let clear_atk_lock = if is_voluntary_dash && !is_q2_strike {
+                    self.units[id].attack_target.is_some_and(|tid| {
+                        self.units.get(tid).is_none_or(|t| {
+                            let moved_away =
+                                next_pos.distance(t.pos) > fm.start.distance(t.pos) + 0.20;
+                            let out_of_range = next_pos.distance(t.pos)
+                                > self.units[id].stats.attack_range
+                                    + self.units[id].radius
+                                    + t.radius;
+                            moved_away || out_of_range
+                        })
+                    })
+                } else {
+                    false
+                };
                 self.units[id].forced_move = None;
                 self.units[id].forced_move_hits.clear();
                 self.units[id].height = 0.0;
+                if clear_atk_lock {
+                    self.units[id].attack_target = None;
+                    self.units[id].attack_move_dest = None;
+                }
                 self.resolve_forced_move_arrival(id, next_pos, fm.on_complete);
             } else {
                 self.units[id].forced_move = Some(fm);
@@ -1140,9 +1827,12 @@ impl World {
             // 1. If currently in AttackWindup, advance timer and fire when ready!
             if u.windup_remaining > 0.0 {
                 let target_id = u.windup_target;
+                let is_turret = matches!(u.kind, UnitKind::Turret { .. });
+                let my_pos = u.pos;
                 let target_valid = target_id.is_some_and(|tid| {
                     self.units.get(tid).is_some_and(|t| {
-                        t.alive && !t.status.contains(StatusFlags::UNTARGETABLE)
+                        let in_tether = !is_turret || t.pos.distance(my_pos) <= TURRET_RANGE + t.radius;
+                        t.alive && !t.status.contains(StatusFlags::UNTARGETABLE) && in_tether
                     })
                 });
                 if !target_valid {
@@ -1162,6 +1852,7 @@ impl World {
                         let remaining_cd = (me.stats.attack_period() - me.windup_duration).max(0.05);
                         me.attack_cooldown = remaining_cd;
                         me.swing_visual_timer = 0.16;
+                        me.no_hit_timer = 0.0;
                         fired = true;
                     }
                 }
@@ -1173,19 +1864,20 @@ impl World {
                 continue;
             }
 
-            // 2. Attack-Move auto-acquisition of nearest enemy within attack_range + 2.5m
+            // 2. Attack-Move auto-acquisition (Attack-Move on Cursor vs Classic Nearest to Champion!)
             let mut target_id = u.attack_target;
             if target_id.is_none() {
-                if let Some(_dest) = u.attack_move_dest {
+                if let Some((dest, on_cursor)) = u.attack_move_dest {
                     let scan_r = u.stats.attack_range + 2.5;
                     let my_pos = u.pos;
                     let my_team = u.team;
                     let enemies = self.query_enemies_in_radius(my_pos, scan_r, my_team);
+                    let anchor = if on_cursor { dest } else { my_pos };
                     target_id = enemies.into_iter().min_by(|&a, &b| {
                         self.units[a]
                             .pos
-                            .distance_squared(my_pos)
-                            .total_cmp(&self.units[b].pos.distance_squared(my_pos))
+                            .distance_squared(anchor)
+                            .total_cmp(&self.units[b].pos.distance_squared(anchor))
                     });
                     if target_id.is_some() {
                         self.units[id].attack_target = target_id;
@@ -1198,20 +1890,73 @@ impl World {
                 self.units[id].attack_target = None;
                 continue;
             };
-            if !target.alive || target.status.contains(StatusFlags::UNTARGETABLE) {
+            if !target.alive
+                || target.structure_invulnerable
+                || target.status.contains(StatusFlags::UNTARGETABLE)
+            {
                 self.units[id].attack_target = None;
                 continue;
             }
 
             let my_pos = self.units[id].pos;
+            let my_kind = self.units[id].kind;
+            let my_team = self.units[id].team;
+            let my_slot = self.units[id].formation_slot;
             let target_pos = target.pos;
-            // LoL edge-to-edge attack range!
-            let edge_range = self.units[id].stats.attack_range + self.units[id].radius + target.radius;
+            let target_r = target.radius;
+            // Unified range formula: turrets measure center-to-edge (`TURRET_RANGE + target.radius`),
+            // matching `is_valid_turret_target`, Call-for-Help, and visual practice rings!
+            let edge_range = if matches!(my_kind, UnitKind::Turret { .. }) {
+                TURRET_RANGE + target_r
+            } else {
+                self.units[id].stats.attack_range + self.units[id].radius + target_r
+            };
             let dist = my_pos.distance(target_pos);
 
+            // Lane basis for structured minion concave & backline arc
+            let lane_fwd = if my_team == Team::Blue {
+                Vec2::new(1.0, 1.0).normalize()
+            } else {
+                Vec2::new(-1.0, -1.0).normalize()
+            };
+            let lane_perp = Vec2::new(-lane_fwd.y, lane_fwd.x);
+
             if dist <= edge_range {
-                // In range: stop walking, face target immediately, start windup if cooldown ready
-                if let Some(me) = self.units.get_mut(id) {
+                // In range: check if a ranged minion is crowded on top of an allied caster between shots
+                let mut lateral_step: Option<Vec2> = None;
+                if matches!(my_kind, UnitKind::MinionCaster | UnitKind::MinionCannon)
+                    && self.units[id].attack_cooldown > 0.12
+                    && self.units[id].repath_timer <= 0.0
+                {
+                    let crowded = self.units.iter().any(|(oid, o)| {
+                        oid != id
+                            && o.alive
+                            && o.team == my_team
+                            && matches!(o.kind, UnitKind::MinionCaster | UnitKind::MinionCannon)
+                            && o.pos.distance_squared(my_pos) < (1.45_f32).powi(2)
+                    });
+                    if crowded {
+                        // Slide softly toward our assigned backline slot (-1 / 0 / +1) while staying in range!
+                        let cur_lat = my_pos.dot(lane_perp);
+                        let desired_lat = (my_slot as f32) * 2.15;
+                        let shift = (desired_lat - cur_lat).clamp(-1.4, 1.4);
+                        let cand = my_pos + lane_perp * shift;
+                        if shift.abs() > 0.18
+                            && cand.distance(target_pos) <= edge_range * 0.98
+                            && self.map.is_world_walkable(cand)
+                        {
+                            lateral_step = Some(cand);
+                        }
+                    }
+                }
+
+                if let Some(step_pt) = lateral_step {
+                    let me = &mut self.units[id];
+                    me.path.clear();
+                    me.path.push(step_pt);
+                    me.path_index = 0;
+                    me.repath_timer = 0.28;
+                } else if let Some(me) = self.units.get_mut(id) {
                     me.path.clear();
                     me.path_index = 0;
                     let dir = target_pos - me.pos;
@@ -1223,25 +1968,56 @@ impl World {
                         me.windup_duration = windup;
                         me.windup_remaining = windup;
                         me.windup_target = Some(tid);
+                        me.no_hit_timer = 0.0;
                     }
                 }
-            } else if self.units[id].status.can_move() && self.units[id].repath_timer <= 0.0 {
-                // Out of range: smart chase (direct line-of-sight O(1) or throttled A*)
-                let direct = has_line_of_sight(&self.map, my_pos, target_pos);
-                if direct {
-                    let me = &mut self.units[id];
-                    me.path.clear();
-                    me.path.push(target_pos);
-                    me.path_index = 0;
-                    me.repath_timer = 0.08;
-                } else {
-                    let mut path = std::mem::take(&mut self.units[id].path);
-                    self.pathfinder
-                        .find_path(&self.map, my_pos, target_pos, &mut path);
-                    let me = &mut self.units[id];
-                    me.path = path;
-                    me.path_index = 0;
-                    me.repath_timer = 0.20;
+            } else {
+                if my_kind.is_minion() {
+                    self.units[id].no_hit_timer += dt;
+                }
+                if self.units[id].status.can_move() && self.units[id].repath_timer <= 0.0 {
+                    // Concave surround slot for melee minions & spaced backline arc for casters!
+                    let chase_goal = if my_kind.is_minion() {
+                        if matches!(my_kind, UnitKind::MinionCaster | UnitKind::MinionCannon) {
+                            let ideal = target_pos - lane_fwd * (edge_range * 0.86)
+                                + lane_perp * (my_slot as f32 * 2.15);
+                            if self.map.is_world_walkable(ideal) {
+                                ideal
+                            } else {
+                                target_pos
+                            }
+                        } else {
+                            // Melee concave arc around the enemy toward our base side (+/- 42 deg by slot)
+                            let back_ang = (-lane_fwd).y.atan2((-lane_fwd).x);
+                            let arc_ang = back_ang + (my_slot as f32) * 0.72;
+                            let slot_r = (edge_range * 0.86).max(self.units[id].radius + target_r + 0.12);
+                            let ideal = target_pos + Vec2::from_angle(arc_ang) * slot_r;
+                            if self.map.is_world_walkable(ideal) {
+                                ideal
+                            } else {
+                                target_pos
+                            }
+                        }
+                    } else {
+                        target_pos
+                    };
+
+                    let direct = has_line_of_sight(&self.map, my_pos, chase_goal);
+                    if direct {
+                        let me = &mut self.units[id];
+                        me.path.clear();
+                        me.path.push(chase_goal);
+                        me.path_index = 0;
+                        me.repath_timer = 0.10;
+                    } else {
+                        let mut path = std::mem::take(&mut self.units[id].path);
+                        self.pathfinder
+                            .find_path(&self.map, my_pos, chase_goal, &mut path);
+                        let me = &mut self.units[id];
+                        me.path = path;
+                        me.path_index = 0;
+                        me.repath_timer = 0.22;
+                    }
                 }
             }
         }
@@ -1268,6 +2044,14 @@ impl World {
         let is_crit = crit_chance > 0.0 && self.next_rand_f32() < crit_chance;
         if is_crit {
             damage *= 1.75;
+        }
+
+        // LoL AP-to-Structure conversion: mages deal `base_ad + max(bonus_ad, 60% AP)` to turrets/inhibs/nexus!
+        if kind.is_champion() && self.units[target].kind.is_structure() {
+            let u = &self.units[attacker];
+            let base_ad = u.base_stats.ad;
+            let bonus_ad = (u.stats.ad - base_ad).max(0.0);
+            damage = base_ad + bonus_ad.max(u.stats.ap * 0.60);
         }
 
         // Champion-specific On-Attack / Passive hooks
@@ -1301,11 +2085,41 @@ impl World {
                     self.apply_cc_or_buff(target, BuffKind::Stun, Some(attacker), 0.75, 1, 1, 0.0);
                 }
             }
+            UnitKind::Turret { is_nexus_turret } => {
+                let target_kind = self.units[target].kind;
+                if target_kind.is_champion() {
+                    // LoL Warming Up: +40% per shot on champions (max +120% = 220%), persists across
+                    // target switches during dives and cools after 5.0s without hitting a champion!
+                    let r = self.units[attacker].turret_ramp.min(3);
+                    self.units[attacker].turret_ramp = (r + 1).min(3);
+                    self.units[attacker].turret_heat_timer = TURRET_HEAT_DECAY_SECS;
+                    damage *= 1.0 + (r as f32) * 0.40;
+                } else if target_kind.is_minion() {
+                    // LoL calibrated % Max HP turret damage for crisp under-tower last-hitting:
+                    // Melee = 45% (2 shots + 1 auto), Caster = 70% (1 auto + 1 shot + 1 auto),
+                    // Cannon = 14% Outer / 11% Nexus, Super = 5%!
+                    let pct = match target_kind {
+                        UnitKind::MinionMelee => 0.45,
+                        UnitKind::MinionCaster => 0.70,
+                        UnitKind::MinionCannon => if is_nexus_turret { 0.11 } else { 0.14 },
+                        UnitKind::MinionSuper => 0.05,
+                        _ => 0.45,
+                    };
+                    let t_max_hp = self.units[target].max_hp();
+                    let t_armor = self.units[target].stats.armor;
+                    let mult = resistance_multiplier(t_armor).max(0.01);
+                    damage = (t_max_hp * pct) / mult;
+                }
+            }
             _ => {}
         }
 
         let proj_spec = match kind {
             UnitKind::Champion(c) => c.meta().attack_projectile,
+            UnitKind::Turret { .. } => Some((24.0, ProjectileVisual::TurretShot)),
+            UnitKind::MinionCaster | UnitKind::MinionCannon => {
+                Some((19.0, ProjectileVisual::MinionBolt))
+            }
             _ => None,
         };
 
@@ -1341,59 +2155,254 @@ impl World {
     }
 
     fn step_normal_movement(&mut self, dt: f32) {
-        // 1. Follow smoothed path (only when not casting, dashing, winding up, or hard-CCed)
-        for (_, u) in &mut self.units {
-            if !u.alive {
-                u.vel = Vec2::ZERO;
+        // 1. Solid LoL-style movement using dual-radius (`pathing_radius` for bodyblock so minions
+        //    leave crisp walkable gaps while champions remain 100% solid and never get pushed!)
+        self.rebuild_spatial_hash();
+        let unit_ids: Vec<UnitId> = self.units.keys().collect();
+        let mut next_states: Vec<(UnitId, Vec2, Vec2, Option<f32>, usize, bool, f32)> =
+            Vec::with_capacity(unit_ids.len());
+
+        let body_dist = |a: &Unit, b: &Unit| -> f32 { a.pathing_radius() + b.pathing_radius() };
+
+        for id in unit_ids {
+            let Some(u) = self.units.get(id) else { continue };
+            if !u.alive || u.kind.is_structure() {
+                next_states.push((id, u.pos, Vec2::ZERO, None, u.path_index, false, 0.0));
                 continue;
             }
             if u.forced_move.is_some() {
                 continue;
             }
-            if !u.status.can_move() || u.cast_state.is_some() || u.windup_remaining > 0.0 {
-                u.vel = Vec2::ZERO;
+            if !u.status.can_move()
+                || u.cast_state.is_some()
+                || u.windup_remaining > 0.0
+                || u.path_index >= u.path.len()
+            {
+                next_states.push((id, u.pos, Vec2::ZERO, None, u.path_index, false, 0.0));
                 continue;
             }
 
-            let mut remaining = u.stats.move_speed * dt;
             let start_pos = u.pos;
+            let mut pos = u.pos;
+            let my_r = u.radius;
+            let my_kind = u.kind;
+            let my_net = u.net_id;
+            let my_ghosted = u.status.contains(StatusFlags::GHOSTED);
+            let mut path_idx = u.path_index;
+            let mut remaining = u.stats.move_speed * dt;
+            let intended_step = remaining;
+            let mut clear_path = false;
+            let mut new_facing: Option<f32> = None;
+            let mut stuck_timer = u.stuck_timer;
+            let final_goal = u.path.last().copied().unwrap_or(pos);
 
-            while remaining > 1e-5 && u.path_index < u.path.len() {
-                let target = u.path[u.path_index];
-                let diff = target - u.pos;
+            self.spatial
+                .query_radius(pos, my_r + remaining + 0.85, &mut self.query_scratch);
+
+            let mut substeps = 0;
+            while remaining > 1e-5 && path_idx < u.path.len() && substeps < 3 {
+                substeps += 1;
+                let target = u.path[path_idx];
+                let diff = target - pos;
                 let dist = diff.length();
 
-                if dist <= remaining {
-                    u.pos = target;
-                    remaining -= dist;
-                    u.path_index += 1;
-                    if dist > 1e-5 {
-                        u.facing = diff.y.atan2(diff.x);
+                if dist <= 1e-4 {
+                    path_idx += 1;
+                    continue;
+                }
+
+                let des_dir = diff / dist;
+                let step = remaining.min(dist);
+
+                // Tangential steering around solid bodies (consistent side choice prevents oscillation!)
+                let mut steer_dir = des_dir;
+                let mut blocked_dest_stop = false;
+
+                for &other_id in &self.query_scratch {
+                    if other_id == id {
+                        continue;
                     }
+                    let Some(other) = self.units.get(other_id) else { continue };
+                    if !other.alive || other.forced_move.is_some() {
+                        continue;
+                    }
+                    let solid = other.kind.is_structure()
+                        || (!my_ghosted && !other.status.contains(StatusFlags::GHOSTED));
+                    if !solid {
+                        continue;
+                    }
+
+                    let min_d = body_dist(u, other);
+                    let to_other = other.pos - pos;
+                    let d = to_other.length();
+
+                    // If final click destination lies directly inside a stationary blocker we're already touching, stop cleanly
+                    let other_stationary = other.kind.is_structure()
+                        || other.kind == UnitKind::Dummy
+                        || other.vel.length_squared() <= 0.04;
+                    if path_idx + 1 == u.path.len()
+                        && other_stationary
+                        && other.pos.distance(target) < min_d + 0.06
+                        && d <= min_d + 0.16
+                    {
+                        blocked_dest_stop = true;
+                        break;
+                    }
+
+                    let look_pad = if other.kind.is_minion() { 0.32 } else { 0.52 };
+                    let lookahead = min_d + look_pad;
+                    if d < lookahead && d > 1e-4 {
+                        let n = to_other / d;
+                        let approach = steer_dir.dot(n);
+                        if approach > 0.0 {
+                            let t_left = Vec2::new(-n.y, n.x);
+                            let t_right = Vec2::new(n.y, -n.x);
+                            let left_ok = self.map.is_world_walkable(pos + t_left * (my_r + 0.45));
+                            let right_ok = self.map.is_world_walkable(pos + t_right * (my_r + 0.45));
+                            let goal_dir = (final_goal - pos).normalize_or_zero();
+                            let dl = goal_dir.dot(t_left);
+                            let dr = goal_dir.dot(t_right);
+                            let tangent = if left_ok && !right_ok {
+                                t_left
+                            } else if right_ok && !left_ok {
+                                t_right
+                            } else if (dl - dr).abs() > 0.08 {
+                                if dl > dr { t_left } else { t_right }
+                            } else if ((my_net ^ other.net_id) & 1) == 0 {
+                                t_left
+                            } else {
+                                t_right
+                            };
+
+                            let urgency = ((lookahead - d) / look_pad).clamp(0.0, 1.0);
+                            let blend_cap = if other.kind.is_minion() && !my_kind.is_minion() {
+                                0.58 // Gentle weave around minions (organic LoL minion-block!)
+                            } else {
+                                0.90
+                            };
+                            if d <= min_d + 0.05 {
+                                steer_dir =
+                                    (steer_dir - n * (approach * blend_cap)) + tangent * (approach * blend_cap);
+                            } else {
+                                steer_dir = steer_dir.lerp(tangent, urgency * approach * blend_cap);
+                            }
+                            let sl = steer_dir.length();
+                            if sl > 1e-4 {
+                                steer_dir /= sl;
+                            }
+                        }
+                    }
+                }
+
+                if blocked_dest_stop {
+                    clear_path = true;
+                    break;
+                }
+
+                let mut candidate = pos + steer_dir * step;
+
+                // Hard solid projection against champions/structures/dummies; softer partial slide against minions!
+                for _ in 0..2 {
+                    for &other_id in &self.query_scratch {
+                        if other_id == id {
+                            continue;
+                        }
+                        let Some(other) = self.units.get(other_id) else { continue };
+                        if !other.alive || other.forced_move.is_some() {
+                            continue;
+                        }
+                        let solid = other.kind.is_structure()
+                            || (!my_ghosted && !other.status.contains(StatusFlags::GHOSTED));
+                        if !solid {
+                            continue;
+                        }
+                        let delta = candidate - other.pos;
+                        let dist_sq = delta.length_squared();
+                        let min_d = body_dist(u, other);
+                        if dist_sq < min_d * min_d {
+                            let d = dist_sq.sqrt();
+                            let push_dir = if d > 1e-4 {
+                                delta / d
+                            } else {
+                                Vec2::new(-steer_dir.y, steer_dir.x)
+                            };
+                            let pen = min_d - d;
+                            let factor = if other.kind.is_minion() && !my_kind.is_minion() {
+                                0.55 // Minion gives way slightly rather than acting as a brick wall
+                            } else {
+                                1.0
+                            };
+                            candidate += push_dir * (pen * factor);
+                        }
+                    }
+                }
+
+                let actual = candidate - pos;
+                let moved = actual.length();
+                pos = candidate;
+                remaining = (remaining - step).max(0.0);
+
+                if moved > 1e-4 {
+                    new_facing = Some(actual.y.atan2(actual.x));
+                }
+                if pos.distance_squared(target) <= (step * 0.75).max(0.10).powi(2) {
+                    path_idx += 1;
                 } else {
-                    let dir = diff / dist;
-                    u.pos += dir * remaining;
-                    u.facing = dir.y.atan2(dir.x);
-                    remaining = 0.0;
+                    break;
                 }
             }
 
-            if u.path_index >= u.path.len() {
-                u.path.clear();
-                u.path_index = 0;
-                u.attack_move_dest = None;
+            // Anti-stuck safeguard: stop cleanly instead of infinitely running into a blocked destination!
+            let total_moved = pos.distance(start_pos);
+            if total_moved < intended_step * 0.28 {
+                stuck_timer += dt;
+                if stuck_timer >= 0.22 && pos.distance(final_goal) <= 2.4 {
+                    clear_path = true;
+                    stuck_timer = 0.0;
+                }
+            } else {
+                stuck_timer = 0.0;
             }
 
-            u.vel = (u.pos - start_pos) / dt.max(1e-6);
+            if path_idx >= u.path.len() {
+                clear_path = true;
+                stuck_timer = 0.0;
+            }
+            let vel = (pos - start_pos) / dt.max(1e-6);
+            next_states.push((id, pos, vel, new_facing, path_idx, clear_path, stuck_timer));
         }
 
-        // 2. Soft unit-unit separation (skipping units mid-dash)
+        for (id, pos, vel, facing, path_idx, clear_path, stuck_timer) in next_states {
+            if let Some(u) = self.units.get_mut(id) {
+                u.pos = pos;
+                u.vel = vel;
+                u.stuck_timer = stuck_timer;
+                if let Some(f) = facing {
+                    u.facing = f;
+                }
+                if clear_path {
+                    u.path.clear();
+                    u.path_index = 0;
+                    u.attack_move_dest = None;
+                } else {
+                    u.path_index = path_idx;
+                }
+            }
+        }
+
+        // 2. Solid depenetration pass: stationary champions are NEVER pushed; minions yield softly to champions!
         self.rebuild_spatial_hash();
         self.separation_scratch.clear();
         for (id, u) in &self.units {
-            if !u.alive || u.forced_move.is_some() || u.kind == UnitKind::Dummy {
+            if !u.alive
+                || u.forced_move.is_some()
+                || u.kind == UnitKind::Dummy
+                || u.kind.is_structure()
+            {
                 continue;
             }
+            let my_ghosted = u.status.contains(StatusFlags::GHOSTED);
+            let my_moving = u.vel.length_squared() > 0.04;
             self.spatial
                 .query_radius(u.pos, u.radius, &mut self.query_scratch);
             let mut push = Vec2::ZERO;
@@ -1402,15 +2411,41 @@ impl World {
                     continue;
                 }
                 if let Some(other) = self.units.get(other_id) {
-                    if other.forced_move.is_some() {
+                    if !other.alive || other.forced_move.is_some() {
+                        continue;
+                    }
+                    let solid = other.kind.is_structure()
+                        || (!my_ghosted && !other.status.contains(StatusFlags::GHOSTED));
+                    if !solid {
                         continue;
                     }
                     let delta = u.pos - other.pos;
                     let dist_sq = delta.length_squared();
-                    let min_dist = u.radius + other.radius;
+                    let min_dist = body_dist(u, other);
                     if dist_sq < min_dist * min_dist {
                         let dist = dist_sq.sqrt();
                         let overlap = min_dist - dist;
+                        let other_immovable = other.kind.is_structure()
+                            || other.kind == UnitKind::Dummy
+                            || (other.kind.is_champion() && other.vel.length_squared() <= 0.04);
+
+                        let weight = if u.kind.is_champion() && !my_moving && !other_immovable {
+                            0.0 // Stationary champions are SOLID and NEVER pushed!
+                        } else if u.kind.is_minion() && other.kind.is_champion() {
+                            0.45 // Minions gently part when a champion brushes past
+                        } else if my_moving && other_immovable {
+                            0.95
+                        } else if my_moving && !other_immovable {
+                            0.45
+                        } else if other.kind.is_structure() || other.kind == UnitKind::Dummy {
+                            0.95
+                        } else {
+                            0.35
+                        };
+
+                        if weight <= 0.0 {
+                            continue;
+                        }
                         let dir = if dist > 1e-4 {
                             delta / dist
                         } else if u.net_id < other.net_id {
@@ -1418,7 +2453,7 @@ impl World {
                         } else {
                             Vec2::new(1.0, 0.0)
                         };
-                        push += dir * (overlap * 0.45);
+                        push += dir * (overlap * weight);
                     }
                 }
             }
@@ -1433,9 +2468,9 @@ impl World {
             }
         }
 
-        // 3. Wall collision & bush occupancy
+        // 3. Wall collision & bush occupancy (structures remain anchored on their pedestals)
         for (_, u) in &mut self.units {
-            if !u.alive {
+            if !u.alive || u.kind.is_structure() {
                 continue;
             }
             if u.forced_move.as_ref().is_none_or(|f| !f.can_cross_walls) {
@@ -1461,6 +2496,13 @@ impl World {
 
             match p.kind {
                 ProjectileKind::Homing { target } => {
+                    // Clutch Fizzle (LoL rule): if a turret is destroyed mid-flight, its shot dissipates!
+                    if p.visual == ProjectileVisual::TurretShot
+                        && !self.units.get(owner).is_some_and(|o| o.alive)
+                    {
+                        to_remove.push(pid);
+                        continue;
+                    }
                     let Some(t) = self.units.get(target) else {
                         to_remove.push(pid);
                         continue;
@@ -1508,6 +2550,8 @@ impl World {
                         let Some(cu) = self.units.get(cand) else { continue };
                         if !cu.alive
                             || cu.team == team
+                            || cu.structure_invulnerable
+                            || cu.kind.is_structure()
                             || cu.status.contains(StatusFlags::UNTARGETABLE)
                         {
                             continue;
@@ -1697,14 +2741,49 @@ impl World {
     }
 
     fn step_zones(&mut self, dt: f32) {
+        let mut finished: Vec<(Vec2, f32, ZoneEffect)> = Vec::new();
         self.zones.retain(|_, z| {
             z.elapsed += dt;
-            z.elapsed < z.duration
+            if z.elapsed >= z.duration {
+                finished.push((z.pos, z.radius, z.effect));
+                false
+            } else {
+                true
+            }
         });
+
+        for (pos, radius, effect) in finished {
+            if let ZoneEffect::RelicHealPulse { heal_pct, mana_pct } = effect {
+                let ids: Vec<UnitId> = self
+                    .units
+                    .iter()
+                    .filter(|(_, u)| u.alive && u.kind.is_champion() && u.pos.distance(pos) <= radius)
+                    .map(|(id, _)| id)
+                    .collect();
+                for cid in ids {
+                    let (max_hp, max_mana) = {
+                        let u = &self.units[cid];
+                        (u.stats.max_hp, u.stats.max_mana)
+                    };
+                    self.queue_heal(HealRequest {
+                        source: cid,
+                        target: cid,
+                        raw_amount: max_hp * heal_pct,
+                    });
+                    if let Some(u) = self.units.get_mut(cid) {
+                        u.mana = (u.mana + max_mana * mana_pct).min(u.stats.max_mana);
+                    }
+                }
+                self.events.push(SimEvent::ImpactBurst {
+                    pos,
+                    radius,
+                    visual: ZoneVisual::RelicHeal,
+                });
+            }
+        }
     }
 
     fn flush_combat_queues(&mut self) {
-        // Process Damage Queue (supports reactive thorns queued during iteration!)
         let mut idx = 0;
         while idx < self.damage_queue.len() {
             let req = self.damage_queue[idx];
@@ -1713,19 +2792,118 @@ impl World {
             let Some(target) = self.units.get(req.target) else {
                 continue;
             };
-            if !target.alive || target.status.contains(StatusFlags::INVULNERABLE) {
+            if !target.alive
+                || target.structure_invulnerable
+                || target.status.contains(StatusFlags::INVULNERABLE)
+            {
                 continue;
             }
 
-            let mult = match req.dmg_type {
-                DamageType::Physical => resistance_multiplier(target.stats.armor),
+            let target_kind = target.kind;
+            let target_team = target.team;
+            let target_pos_now = target.pos;
+            let source_is_turret = self
+                .units
+                .get(req.source)
+                .is_some_and(|s| matches!(s.kind, UnitKind::Turret { .. }));
+            let mut mult = match req.dmg_type {
+                DamageType::Physical => {
+                    // LoL Penetrating Bullets: turret shots ignore 30% of a champion's Armor!
+                    let eff_armor = if source_is_turret && target_kind.is_champion() {
+                        target.stats.armor * 0.70
+                    } else {
+                        target.stats.armor
+                    };
+                    resistance_multiplier(eff_armor)
+                }
                 DamageType::Magic => resistance_multiplier(target.stats.mr),
                 DamageType::True => 1.0,
             };
+
+            // LoL Reinforced Armor (Anti-Backdoor): turrets take 66.6% reduced damage (INCLUDING True Damage!)
+            // whenever no living enemy minion is within turret range.
+            if matches!(target_kind, UnitKind::Turret { .. }) {
+                let has_enemy_minion = self.units.values().any(|m| {
+                    m.alive
+                        && m.kind.is_minion()
+                        && m.team != target_team
+                        && m.pos.distance(target_pos_now) <= TURRET_RANGE + 1.0
+                });
+                if !has_enemy_minion {
+                    mult *= 1.0 / 3.0;
+                }
+            }
+
             let mitigated = (req.raw_amount * mult).max(0.0);
-            let source_net_id = self.units.get(req.source).map_or(0, |s| s.net_id);
+            let (source_net_id, source_is_champ, source_in_bush, source_pos, source_death_kind) =
+                self.units.get(req.source).map_or(
+                    (0, false, 0, Vec2::ZERO, DeathSourceKind::Unknown),
+                    |s| {
+                        let dk = match s.kind {
+                            UnitKind::Champion(c) => DeathSourceKind::Champion(c),
+                            UnitKind::Turret { .. } => DeathSourceKind::Turret,
+                            k if k.is_minion() => DeathSourceKind::Minions,
+                            _ => DeathSourceKind::Unknown,
+                        };
+                        (s.net_id, s.kind.is_champion(), s.in_bush, s.pos, dk)
+                    },
+                );
             let target_has_iron_wall = target.buffs.has(BuffKind::ValkorIronWall);
             let target_armor = target.stats.armor;
+
+            // Bush combat reveal: attacking/damaging from inside a bush reveals you briefly (1.5s)
+            if source_is_champ && source_in_bush != 0 && req.source != req.target {
+                self.apply_cc_or_buff(req.source, BuffKind::Revealed, None, 1.5, 1, 1, 0.0);
+            }
+
+            // LoL "Call for Help":
+            // - Turrets defend allied champions within TURRET_PROTECT_RANGE (14m) when attacker is in TURRET_RANGE + r.
+            // - First Diver Locks: if the turret is ALREADY targeting a valid enemy champion, DO NOT steal aggro!
+            // - If the turret was targeting/winding up a minion, cancel that windup and snap to the champion aggressor!
+            if source_is_champ
+                && target_kind.is_champion()
+                && req.source != req.target
+                && target_team != Team::Neutral
+            {
+                let source_r = self.units.get(req.source).map_or(0.65, |s| s.radius);
+                let defender_ids: Vec<UnitId> = self
+                    .units
+                    .iter()
+                    .filter(|&(_, d)| {
+                        d.alive
+                            && d.team == target_team
+                            && ((matches!(d.kind, UnitKind::Turret { .. })
+                                && d.pos.distance(target_pos_now) <= TURRET_PROTECT_RANGE
+                                && d.pos.distance(source_pos) <= TURRET_RANGE + source_r)
+                                || (d.kind.is_minion() && d.pos.distance(source_pos) <= 6.5))
+                    })
+                    .map(|(id, _)| id)
+                    .collect();
+                for did in defender_ids {
+                    let is_turret = matches!(self.units[did].kind, UnitKind::Turret { .. });
+                    if is_turret {
+                        let tpos = self.units[did].pos;
+                        let tteam = self.units[did].team;
+                        let already_on_champ = self.units[did].attack_target.is_some_and(|ct| {
+                            self.is_valid_turret_target(tpos, tteam, ct)
+                                && self.units[ct].kind.is_champion()
+                        });
+                        if !already_on_champ {
+                            if let Some(d) = self.units.get_mut(did) {
+                                d.aggro_target = Some(req.source);
+                                d.aggro_timer = 3.0;
+                                d.attack_target = Some(req.source);
+                                // Abort any in-progress minion windup so the aggressor gets punished right away!
+                                d.windup_remaining = 0.0;
+                                d.windup_target = None;
+                            }
+                        }
+                    } else if let Some(d) = self.units.get_mut(did) {
+                        d.aggro_target = Some(req.source);
+                        d.aggro_timer = 3.0;
+                    }
+                }
+            }
 
             // Reactive Thorns (Valkor W) when struck by a basic attack
             if req.is_basic_attack && target_has_iron_wall && req.source != req.target {
@@ -1758,16 +2936,39 @@ impl World {
                 }
 
                 if hp_damage > 0.0 {
+                    if t.kind.is_champion() {
+                        let min_tick = self.tick.saturating_sub(crate::TICK_RATE as u64 * 12);
+                        t.recent_hits.retain(|h| h.tick >= min_tick);
+                        t.recent_hits.push(RecentDamageHit {
+                            tick: self.tick,
+                            source_net_id,
+                            source_kind: source_death_kind,
+                            dmg_type: req.dmg_type,
+                            amount: hp_damage,
+                        });
+                    }
                     if t.kind == UnitKind::Dummy {
-                        // Practice dummies never die (clamp at 1 HP)
                         t.hp = (t.hp - hp_damage).max(1.0);
                     } else {
                         t.hp -= hp_damage;
                         if t.hp <= 0.0 {
                             t.hp = 0.0;
                             t.alive = false;
-                            t.respawn_timer = RESPAWN_DURATION;
-                            t.deaths += 1;
+                            t.respawn_timer = match t.kind {
+                                UnitKind::Champion(_) => RESPAWN_DURATION,
+                                UnitKind::Inhibitor => INHIBITOR_RESPAWN_DURATION,
+                                _ => 0.0,
+                            };
+                            if t.kind.is_champion() {
+                                t.deaths += 1;
+                                t.last_death_recap = Some(build_death_recap(
+                                    self.tick,
+                                    &t.recent_hits,
+                                    &t.recent_cc,
+                                    source_net_id,
+                                    source_death_kind,
+                                ));
+                            }
                             t.path.clear();
                             t.path_index = 0;
                             t.forced_move = None;
@@ -1801,7 +3002,6 @@ impl World {
                     is_crit: req.is_crit,
                 });
 
-                // Apply LifeSteal / Omnivamp to attacker
                 if let Some(src) = self.units.get(req.source) {
                     if src.alive {
                         let vamp = if req.is_basic_attack {
@@ -1821,14 +3021,26 @@ impl World {
             }
 
             if died {
-                if let Some(src) = self.units.get_mut(req.source) {
-                    src.kills += 1;
+                if target_kind.is_champion() {
+                    if let Some(src) = self.units.get_mut(req.source) {
+                        src.kills += 1;
+                    }
+                    self.events.push(SimEvent::UnitDied {
+                        victim_net_id: target_net_id,
+                        killer_net_id: source_net_id,
+                        pos: target_pos,
+                    });
+                } else if target_kind.is_structure() {
+                    self.events.push(SimEvent::StructureDestroyed {
+                        team: target_team,
+                        pos: target_pos,
+                    });
+                    if target_kind == UnitKind::Nexus && self.winner.is_none() {
+                        let winner = target_team.enemy();
+                        self.winner = Some(winner);
+                        self.events.push(SimEvent::MatchEnded { winner });
+                    }
                 }
-                self.events.push(SimEvent::UnitDied {
-                    victim_net_id: target_net_id,
-                    killer_net_id: source_net_id,
-                    pos: target_pos,
-                });
             }
         }
         self.damage_queue.clear();
@@ -1893,7 +3105,427 @@ impl World {
         }
     }
 
-    /// Simple arena sparring AI (toggle F2 in sandbox) so you can practice combos, kiting & shields!
+    /// Enforces exact LoL structure invulnerability chain:
+    /// OuterTurret -> Inhibitor -> NexusTurrets (x2) -> Nexus.
+    fn update_structure_invulnerability(&mut self) {
+        for team in [Team::Blue, Team::Red] {
+            let outer_alive = self.units.values().any(|u| {
+                u.team == team
+                    && u.alive
+                    && matches!(
+                        u.kind,
+                        UnitKind::Turret {
+                            is_nexus_turret: false
+                        }
+                    )
+            });
+            let inhib_alive = self
+                .units
+                .values()
+                .any(|u| u.team == team && u.alive && u.kind == UnitKind::Inhibitor);
+            let nexus_turret_alive = self.units.values().any(|u| {
+                u.team == team
+                    && u.alive
+                    && matches!(
+                        u.kind,
+                        UnitKind::Turret {
+                            is_nexus_turret: true
+                        }
+                    )
+            });
+
+            for u in self.units.values_mut() {
+                if u.team != team {
+                    continue;
+                }
+                u.structure_invulnerable = match u.kind {
+                    UnitKind::Turret {
+                        is_nexus_turret: false,
+                    } => false,
+                    UnitKind::Inhibitor => outer_alive,
+                    UnitKind::Turret {
+                        is_nexus_turret: true,
+                    } => inhib_alive,
+                    UnitKind::Nexus => inhib_alive || nexus_turret_alive,
+                    _ => false,
+                };
+            }
+        }
+    }
+
+    fn step_health_relics(&mut self, dt: f32) {
+        let mut triggers: Vec<(usize, UnitId)> = Vec::new();
+        for (i, relic) in self.relics.iter_mut().enumerate() {
+            if relic.cooldown > 0.0 {
+                relic.cooldown = (relic.cooldown - dt).max(0.0);
+                continue;
+            }
+            // Any alive champion stepping on the relic claims it
+            if let Some((cid, _)) = self.units.iter().find(|(_, u)| {
+                u.alive
+                    && u.kind.is_champion()
+                    && u.pos.distance(relic.pos) <= relic.radius + u.radius
+            }) {
+                relic.cooldown = relic.max_cooldown;
+                triggers.push((i, cid));
+            }
+        }
+
+        for (idx, cid) in triggers {
+            let pos = self.relics[idx].pos;
+            let team = self.units[cid].team;
+            let (max_hp, max_mana) = (self.units[cid].stats.max_hp, self.units[cid].stats.max_mana);
+            self.queue_heal(HealRequest {
+                source: cid,
+                target: cid,
+                raw_amount: max_hp * 0.15,
+            });
+            if let Some(u) = self.units.get_mut(cid) {
+                u.mana = (u.mana + max_mana * 0.15).min(u.stats.max_mana);
+            }
+            let zid = self.alloc_net_id();
+            self.zones.insert(AreaZone {
+                net_id: zid,
+                owner: cid,
+                team,
+                pos,
+                radius: 3.8,
+                elapsed: 0.0,
+                duration: 1.5,
+                visual: ZoneVisual::RelicHeal,
+                effect: ZoneEffect::RelicHealPulse {
+                    heal_pct: 0.18,
+                    mana_pct: 0.15,
+                },
+            });
+        }
+    }
+
+    fn step_minion_spawner(&mut self, dt: f32) {
+        // 1. Drain staggered single-file minion spawn queue (0.68s spacing like LoL!)
+        if !self.pending_spawns.is_empty() {
+            let mut ready: Vec<PendingMinionSpawn> = Vec::new();
+            let mut idx = 0;
+            while idx < self.pending_spawns.len() {
+                self.pending_spawns[idx].delay -= dt;
+                if self.pending_spawns[idx].delay <= 0.0 {
+                    ready.push(self.pending_spawns.swap_remove(idx));
+                } else {
+                    idx += 1;
+                }
+            }
+            for sp in ready {
+                self.spawn_minion_in_slot(sp.kind, sp.team, sp.pos, sp.formation_slot);
+            }
+        }
+
+        // 2. Enqueue next wave on interval
+        self.wave_timer -= dt;
+        if self.wave_timer > 0.0 {
+            return;
+        }
+        self.wave_timer = WAVE_INTERVAL_SECS;
+        self.wave_number += 1;
+
+        let Some(lane) = self.map.lanes.first().cloned() else {
+            return;
+        };
+        if lane.waypoints.len() < 2 {
+            return;
+        }
+
+        let blue_inhib_down = !self
+            .units
+            .values()
+            .any(|u| u.team == Team::Blue && u.alive && u.kind == UnitKind::Inhibitor);
+        let red_inhib_down = !self
+            .units
+            .values()
+            .any(|u| u.team == Team::Red && u.alive && u.kind == UnitKind::Inhibitor);
+
+        let is_cannon = self.wave_number % 3 == 0;
+        let blue_start = lane.waypoints[0];
+        let red_start = *lane.waypoints.last().unwrap();
+        let diag = (red_start - blue_start).normalize_or_zero();
+        let perp = Vec2::new(-diag.y, diag.x);
+
+        let enqueue_side =
+            |queue: &mut Vec<PendingMinionSpawn>, team: Team, origin: Vec2, side_sign: f32, spawn_super: bool| {
+                let mut order: Vec<(UnitKind, i8)> = Vec::with_capacity(8);
+                if spawn_super {
+                    order.push((UnitKind::MinionSuper, 0));
+                }
+                order.push((UnitKind::MinionMelee, -1));
+                order.push((UnitKind::MinionMelee, 0));
+                order.push((UnitKind::MinionMelee, 1));
+                if is_cannon {
+                    order.push((UnitKind::MinionCannon, 0));
+                }
+                order.push((UnitKind::MinionCaster, -1));
+                order.push((UnitKind::MinionCaster, 0));
+                order.push((UnitKind::MinionCaster, 1));
+
+                for (i, (kind, slot)) in order.into_iter().enumerate() {
+                    let lat = (slot as f32) * 0.35 * side_sign;
+                    queue.push(PendingMinionSpawn {
+                        delay: i as f32 * 0.68,
+                        team,
+                        kind,
+                        pos: origin + perp * lat,
+                        formation_slot: slot,
+                    });
+                }
+            };
+
+        enqueue_side(&mut self.pending_spawns, Team::Blue, blue_start, 1.0, red_inhib_down);
+        enqueue_side(&mut self.pending_spawns, Team::Red, red_start, -1.0, blue_inhib_down);
+    }
+
+    fn is_valid_turret_target(&self, tpos: Vec2, tteam: Team, cand: UnitId) -> bool {
+        self.units.get(cand).is_some_and(|e| {
+            e.alive
+                && e.team != tteam
+                && e.team != Team::Neutral
+                && !e.status.contains(StatusFlags::UNTARGETABLE)
+                && e.pos.distance(tpos) <= TURRET_RANGE + e.radius
+                && self.vision.is_unit_visible_to(&self.map, tteam, e)
+        })
+    }
+
+    fn can_minion_see(&self, mteam: Team, eid: UnitId) -> bool {
+        self.units.get(eid).is_some_and(|e| {
+            e.alive
+                && e.team != mteam
+                && e.team != Team::Neutral
+                && !e.structure_invulnerable
+                && self.vision.is_unit_visible_to(&self.map, mteam, e)
+        })
+    }
+
+    /// LoL Turret AI:
+    /// 0. Update Reinforced Armor status (true when no living enemy minion is in range)
+    /// 1. First Diver Locks: keep current valid enemy champion target; otherwise honor Call-for-Help
+    /// 2. Keep current valid target in range (Warming Up heat persists across switches & decays after 5s!)
+    /// 3. Priority: Super -> Cannon -> Melee -> Caster -> Champion (closest in tier)
+    fn step_turrets_ai(&mut self) {
+        let turret_ids: Vec<UnitId> = self
+            .units
+            .iter()
+            .filter(|(_, u)| u.alive && matches!(u.kind, UnitKind::Turret { .. }))
+            .map(|(id, _)| id)
+            .collect();
+
+        for tid in turret_ids {
+            let (tpos, tteam, cur_target, aggro_t) = {
+                let u = &self.units[tid];
+                (u.pos, u.team, u.attack_target, u.aggro_target)
+            };
+
+            let has_enemy_minion = self.units.values().any(|m| {
+                m.alive
+                    && m.kind.is_minion()
+                    && m.team != tteam
+                    && m.pos.distance(tpos) <= TURRET_RANGE + 1.0
+            });
+            self.units[tid].turret_reinforced = !has_enemy_minion;
+
+            let cur_valid = cur_target.is_some_and(|ct| self.is_valid_turret_target(tpos, tteam, ct));
+            let cur_is_champ = cur_valid
+                && cur_target.is_some_and(|ct| self.units[ct].kind.is_champion());
+
+            // 1. Call-for-Help override ONLY when not already locked onto a valid enemy champion!
+            if !cur_is_champ {
+                if let Some(ag) = aggro_t {
+                    if self.is_valid_turret_target(tpos, tteam, ag) {
+                        self.units[tid].attack_target = Some(ag);
+                        continue;
+                    } else {
+                        self.units[tid].aggro_target = None;
+                    }
+                }
+            }
+
+            // 2. Keep locked target while valid in range (do NOT reset turret_ramp!)
+            if cur_valid {
+                continue;
+            }
+            self.units[tid].attack_target = None;
+
+            // 3. Acquire highest-priority enemy in unified TURRET_RANGE
+            let candidates = self.query_enemies_in_radius(tpos, TURRET_RANGE, tteam);
+            let best = candidates
+                .into_iter()
+                .filter(|&cid| self.is_valid_turret_target(tpos, tteam, cid))
+                .min_by(|&a, &b| {
+                    let prio = |k: UnitKind| match k {
+                        UnitKind::MinionSuper => 0,
+                        UnitKind::MinionCannon => 1,
+                        UnitKind::MinionMelee => 2,
+                        UnitKind::MinionCaster => 3,
+                        UnitKind::Champion(_) => 4,
+                        _ => 5,
+                    };
+                    let pa = prio(self.units[a].kind);
+                    let pb = prio(self.units[b].kind);
+                    pa.cmp(&pb).then_with(|| {
+                        self.units[a]
+                            .pos
+                            .distance_squared(tpos)
+                            .total_cmp(&self.units[b].pos.distance_squared(tpos))
+                    })
+                });
+            self.units[tid].attack_target = best;
+        }
+    }
+
+    /// Riot-style Lane Minion AI (0.25s behavior sweep + immediate death/CfH interrupts):
+    /// 1. Call-for-Help champion aggro with lane leash (drops if out of sight/bush or >7.0m)
+    /// 2. Target Stickiness + 3.0s Frustration Rule (never endlessly chases an unreachable target)
+    /// 3. Distribute Fire + Frontline Priority (Melee/Cannon > Caster > Structure > Champion)
+    ///    + Formation Slot lateral alignment so waves spread into crisp front & back lines!
+    fn step_minions_ai(&mut self) {
+        let periodic_sweep = self.tick % 15 == 0;
+        let Some(waypoints) = self.map.lanes.first().map(|l| l.waypoints.clone()) else {
+            return;
+        };
+        if waypoints.len() < 2 {
+            return;
+        }
+        let lane_diag = (*waypoints.last().unwrap() - waypoints[0]).normalize_or_zero();
+
+        let minion_ids: Vec<UnitId> = self
+            .units
+            .iter()
+            .filter(|(_, u)| u.alive && u.kind.is_minion())
+            .map(|(id, _)| id)
+            .collect();
+
+        for mid in minion_ids {
+            let (mpos, mteam, wp_idx, cur_target, aggro_t, my_slot, no_hit) = {
+                let u = &self.units[mid];
+                (
+                    u.pos,
+                    u.team,
+                    u.lane_wp_idx,
+                    u.attack_target,
+                    u.aggro_target,
+                    u.formation_slot,
+                    u.no_hit_timer,
+                )
+            };
+
+            let lane_fwd = if mteam == Team::Blue {
+                lane_diag
+            } else {
+                -lane_diag
+            };
+            let lane_perp = Vec2::new(-lane_fwd.y, lane_fwd.x);
+
+            // Fast-path skip between 0.25s sweeps if current target is valid and no CfH interrupt
+            let target_still_valid = cur_target.is_some_and(|ct| {
+                self.can_minion_see(mteam, ct)
+                    && self.units[ct].pos.distance(mpos) <= 8.4
+                    && no_hit < 3.0
+            });
+            if !periodic_sweep && aggro_t.is_none() && target_still_valid {
+                continue;
+            }
+
+            // 1. Call-for-Help target if visible, within leash (7.0m), and minion isn't far off-lane
+            if let Some(ag) = aggro_t {
+                let off_lane = mpos.dot(lane_perp).abs();
+                if self.can_minion_see(mteam, ag)
+                    && self.units[ag].pos.distance(mpos) <= 7.0
+                    && off_lane <= 8.5
+                {
+                    if cur_target != Some(ag) {
+                        self.units[mid].attack_target = Some(ag);
+                        self.units[mid].no_hit_timer = 0.0;
+                    }
+                    continue;
+                } else {
+                    self.units[mid].aggro_target = None;
+                }
+            }
+
+            // 2. Target Stickiness: keep valid target until dead, out of leash, or 3.0s frustrated!
+            if target_still_valid {
+                continue;
+            }
+            let frustrated_target = if no_hit >= 3.0 { cur_target } else { None };
+            self.units[mid].attack_target = None;
+            self.units[mid].no_hit_timer = 0.0;
+
+            // 3. Acquire new target in 8.0m with Frontline Priority + Distribute Fire + Slot Alignment
+            let nearby = self.query_enemies_in_radius(mpos, 8.0, mteam);
+            let desired_lat = (my_slot as f32) * 1.9;
+
+            let best = nearby
+                .into_iter()
+                .filter(|&eid| Some(eid) != frustrated_target && self.can_minion_see(mteam, eid))
+                .min_by(|&a, &b| {
+                    let prio = |k: UnitKind| match k {
+                        UnitKind::MinionMelee | UnitKind::MinionCannon | UnitKind::MinionSuper => 0,
+                        UnitKind::MinionCaster => 1,
+                        k if k.is_structure() => 2,
+                        UnitKind::Champion(_) => 3,
+                        _ => 4,
+                    };
+                    let pa = prio(self.units[a].kind);
+                    let pb = prio(self.units[b].kind);
+                    pa.cmp(&pb).then_with(|| {
+                        let score = |eid: UnitId| -> f32 {
+                            let epos = self.units[eid].pos;
+                            let dist = epos.distance(mpos);
+                            let allies_on_target = self
+                                .units
+                                .values()
+                                .filter(|o| {
+                                    o.alive
+                                        && o.team == mteam
+                                        && o.kind.is_minion()
+                                        && o.attack_target == Some(eid)
+                                })
+                                .count() as f32;
+                            let lat_mismatch = (epos.dot(lane_perp) - desired_lat).abs() * 0.55;
+                            dist + allies_on_target * 2.4 + lat_mismatch
+                        };
+                        score(a).total_cmp(&score(b))
+                    })
+                });
+
+            if let Some(tid) = best {
+                self.units[mid].attack_target = Some(tid);
+                self.units[mid].no_hit_timer = 0.0;
+                continue;
+            }
+
+            // 4. Otherwise march cleanly in single-file-ish formation along lane waypoints
+            let cur_wp = waypoints[wp_idx.min(waypoints.len() - 1)];
+            let mut next_idx = wp_idx;
+            if mpos.distance(cur_wp) < 3.0 {
+                if mteam == Team::Blue && next_idx + 1 < waypoints.len() {
+                    next_idx += 1;
+                } else if mteam == Team::Red && next_idx > 0 {
+                    next_idx -= 1;
+                }
+            }
+            let dest = waypoints[next_idx.min(waypoints.len() - 1)]
+                + lane_perp * (my_slot as f32 * 0.45);
+            let me = &mut self.units[mid];
+            me.lane_wp_idx = next_idx;
+            if me.path.is_empty() || me.path.last().is_none_or(|&p| p.distance(dest) > 0.8) {
+                me.path.clear();
+                me.path.push(dest);
+                me.path_index = 0;
+            }
+        }
+    }
+
+    /// Wave- and turret-aware MOBA Bot AI (3v3 ARAM & Sandbox F2):
+    /// - Retreats immediately when targeted by an enemy turret or stepping under turret without minions
+    /// - Seeks nearby Health Relics or fountain when low HP (<32%)
+    /// - Fights visible enemy champions, pushes minions, and sieges vulnerable structures!
     fn step_sparring_ai(&mut self) {
         if self.tick % 12 != 0 {
             return;
@@ -1910,33 +3542,213 @@ impl World {
             }
             let my_pos = u.pos;
             let my_team = u.team;
+            let hp_pct = u.hp / u.stats.max_hp.max(1.0);
+            let home = u.spawn_pos;
 
-            // Find nearest enemy champion
+            // 1. Turret safety check: am I targeted by an enemy turret or inside turret range without minions?
+            let under_danger_turret = self.units.values().any(|t| {
+                if !t.alive || t.team == my_team || !matches!(t.kind, UnitKind::Turret { .. }) {
+                    return false;
+                }
+                if t.attack_target == Some(id) {
+                    return true;
+                }
+                let in_turret = t.pos.distance(my_pos) <= TURRET_RANGE + 0.8;
+                if !in_turret {
+                    return false;
+                }
+                let ally_minion_tanking = self.units.values().any(|m| {
+                    m.alive
+                        && m.team == my_team
+                        && m.kind.is_minion()
+                        && m.pos.distance(t.pos) <= TURRET_RANGE - 0.5
+                });
+                !ally_minion_tanking
+            });
+
+            if under_danger_turret {
+                let retreat = my_pos + (home - my_pos).normalize_or_zero() * 8.0;
+                self.order_move(id, retreat);
+                continue;
+            }
+
+            // 2. Low HP: grab an available Health Relic or retreat toward home fountain
+            if hp_pct < 0.32 {
+                if let Some(relic) = self
+                    .relics
+                    .iter()
+                    .filter(|r| r.available() && r.pos.distance(my_pos) < 18.0)
+                    .min_by(|a, b| {
+                        a.pos
+                            .distance_squared(my_pos)
+                            .total_cmp(&b.pos.distance_squared(my_pos))
+                    })
+                {
+                    self.order_move(id, relic.pos);
+                } else {
+                    let retreat = my_pos + (home - my_pos).normalize_or_zero() * 10.0;
+                    self.order_move(id, retreat);
+                }
+                continue;
+            }
+
+            // 3. Look for visible enemies (champions first if close, otherwise minions / structures)
             let target = self
                 .units
                 .iter()
                 .filter(|&(_, e)| {
-                    e.alive && e.team != my_team && matches!(e.kind, UnitKind::Champion(_))
+                    e.alive
+                        && e.team != my_team
+                        && e.team != Team::Neutral
+                        && !e.structure_invulnerable
+                        && self.vision.is_unit_visible_to(&self.map, my_team, e)
+                        && e.pos.distance(my_pos) <= 13.5
                 })
                 .min_by(|(_, a), (_, b)| {
-                    a.pos
-                        .distance_squared(my_pos)
-                        .total_cmp(&b.pos.distance_squared(my_pos))
+                    let prio = |k: UnitKind| {
+                        if k.is_champion() {
+                            0
+                        } else if k.is_minion() {
+                            1
+                        } else {
+                            2
+                        }
+                    };
+                    prio(a.kind)
+                        .cmp(&prio(b.kind))
+                        .then_with(|| {
+                            a.pos
+                                .distance_squared(my_pos)
+                                .total_cmp(&b.pos.distance_squared(my_pos))
+                        })
                 })
-                .map(|(eid, e)| (eid, e.pos));
+                .map(|(eid, e)| (eid, e.pos, e.kind));
 
-            if let Some((tid, tpos)) = target {
+            if let Some((tid, tpos, tkind)) = target {
                 let dist = my_pos.distance(tpos);
-                // Cast Q or W occasionally when in range
-                if dist <= 10.5 && self.units[id].spells.slots[0].cooldown <= 0.0 && champ.has_full_kit() {
+                if tkind.is_champion()
+                    && dist <= 10.5
+                    && self.units[id].spells.slots[0].cooldown <= 0.0
+                    && champ.has_full_kit()
+                {
                     self.order_cast_spell(id, SpellSlot::Q, tpos, Some(tid));
-                } else if dist <= 8.0 && self.units[id].spells.slots[1].cooldown <= 0.0 && champ == ChampionId::Sylva {
+                } else if tkind.is_champion()
+                    && dist <= 8.5
+                    && self.units[id].spells.slots[1].cooldown <= 0.0
+                    && champ == ChampionId::Sylva
+                {
                     self.order_cast_spell(id, SpellSlot::W, tpos, Some(tid));
                 } else {
                     self.order_attack_unit(id, tid);
                 }
+            } else {
+                // Advance safely behind our front-most allied minion wave (or bridge center)
+                let rally = self
+                    .units
+                    .values()
+                    .filter(|m| m.alive && m.team == my_team && m.kind.is_minion())
+                    .max_by(|a, b| {
+                        a.pos
+                            .distance_squared(home)
+                            .total_cmp(&b.pos.distance_squared(home))
+                    })
+                    .map(|m| m.pos + (home - m.pos).normalize_or_zero() * 2.5)
+                    .unwrap_or(Vec2::ZERO);
+                if my_pos.distance(rally) > 3.5 {
+                    self.order_move(id, rally);
+                }
             }
         }
+    }
+}
+
+fn build_death_recap(
+    now_tick: u64,
+    hits: &[RecentDamageHit],
+    cc_log: &[(u64, f32)],
+    killer_net_id: u32,
+    killer_kind: DeathSourceKind,
+) -> DeathRecapData {
+    let min_tick = now_tick.saturating_sub(crate::TICK_RATE as u64 * 12);
+    let mut earliest = now_tick;
+    let mut total_phys = 0.0_f32;
+    let mut total_magic = 0.0_f32;
+    let mut total_true = 0.0_f32;
+    let mut sources: Vec<DeathRecapSource> = Vec::with_capacity(6);
+
+    for h in hits.iter().filter(|h| h.tick >= min_tick) {
+        if h.tick < earliest {
+            earliest = h.tick;
+        }
+        match h.dmg_type {
+            DamageType::Physical => total_phys += h.amount,
+            DamageType::Magic => total_magic += h.amount,
+            DamageType::True => total_true += h.amount,
+        }
+        // Group all minions into one bucket and turrets into one bucket; keep each champion separate
+        let bucket_id = match h.source_kind {
+            DeathSourceKind::Champion(_) => h.source_net_id,
+            DeathSourceKind::Turret => u32::MAX - 1,
+            DeathSourceKind::Minions => u32::MAX - 2,
+            DeathSourceKind::Unknown => u32::MAX - 3,
+        };
+        let is_killer = match (h.source_kind, killer_kind) {
+            (DeathSourceKind::Champion(_), DeathSourceKind::Champion(_)) => {
+                h.source_net_id == killer_net_id
+            }
+            (a, b) => a == b,
+        };
+        if let Some(existing) = sources.iter_mut().find(|s| {
+            let sid = match s.kind {
+                DeathSourceKind::Champion(_) => s.source_net_id,
+                DeathSourceKind::Turret => u32::MAX - 1,
+                DeathSourceKind::Minions => u32::MAX - 2,
+                DeathSourceKind::Unknown => u32::MAX - 3,
+            };
+            sid == bucket_id
+        }) {
+            match h.dmg_type {
+                DamageType::Physical => existing.physical += h.amount,
+                DamageType::Magic => existing.magic += h.amount,
+                DamageType::True => existing.true_dmg += h.amount,
+            }
+            existing.is_killer |= is_killer;
+        } else {
+            let mut s = DeathRecapSource {
+                source_net_id: h.source_net_id,
+                kind: h.source_kind,
+                physical: 0.0,
+                magic: 0.0,
+                true_dmg: 0.0,
+                is_killer,
+            };
+            match h.dmg_type {
+                DamageType::Physical => s.physical = h.amount,
+                DamageType::Magic => s.magic = h.amount,
+                DamageType::True => s.true_dmg = h.amount,
+            }
+            sources.push(s);
+        }
+    }
+
+    sources.sort_by(|a, b| b.total().total_cmp(&a.total()));
+    sources.truncate(5);
+
+    let cc_duration: f32 = cc_log
+        .iter()
+        .filter(|&&(tk, _)| tk >= min_tick)
+        .map(|&(_, d)| d)
+        .sum();
+    let combat_duration = ((now_tick.saturating_sub(earliest)) as f32 * crate::FIXED_DT).max(0.2);
+
+    DeathRecapData {
+        combat_duration,
+        cc_duration,
+        total_physical: total_phys,
+        total_magic: total_magic,
+        total_true: total_true,
+        killer_kind: Some(killer_kind),
+        sources,
     }
 }
 
@@ -2151,5 +3963,666 @@ mod tests {
         }
         let avg_us = start.elapsed().as_micros() as f64 / 120.0;
         assert!(avg_us < 2000.0, "tick too slow: {avg_us:.1} us");
+    }
+
+    #[test]
+    fn structure_invulnerability_chain_and_nexus_victory() {
+        let mut world = World::new(GameMap::aram_bridge());
+        world.spawn_map_objectives();
+        let attacker = world.spawn_champion(ChampionId::Mongo, Team::Blue, Vec2::ZERO);
+
+        let red_outer = world
+            .units
+            .iter()
+            .find(|(_, u)| u.team == Team::Red && matches!(u.kind, UnitKind::Turret { is_nexus_turret: false }))
+            .unwrap()
+            .0;
+        let red_inhib = world
+            .units
+            .iter()
+            .find(|(_, u)| u.team == Team::Red && u.kind == UnitKind::Inhibitor)
+            .unwrap()
+            .0;
+        let red_nexus_turrets: Vec<UnitId> = world
+            .units
+            .iter()
+            .filter(|(_, u)| u.team == Team::Red && matches!(u.kind, UnitKind::Turret { is_nexus_turret: true }))
+            .map(|(id, _)| id)
+            .collect();
+        let red_nexus = world
+            .units
+            .iter()
+            .find(|(_, u)| u.team == Team::Red && u.kind == UnitKind::Nexus)
+            .unwrap()
+            .0;
+
+        // Initially only OuterTurret is vulnerable
+        assert!(!world.units[red_outer].structure_invulnerable);
+        assert!(world.units[red_inhib].structure_invulnerable);
+        assert!(world.units[red_nexus].structure_invulnerable);
+
+        // Destroy Outer -> Inhibitor becomes vulnerable
+        world.queue_damage(DamageRequest {
+            source: attacker,
+            target: red_outer,
+            raw_amount: 100_000.0,
+            dmg_type: DamageType::True,
+            is_basic_attack: false,
+            is_crit: false,
+        });
+        world.step(FIXED_DT);
+        assert!(!world.units[red_outer].alive);
+        world.step(FIXED_DT);
+        assert!(!world.units[red_inhib].structure_invulnerable);
+        assert!(world.units[red_nexus].structure_invulnerable);
+
+        // Destroy Inhibitor -> NexusTurrets become vulnerable, Nexus still protected
+        world.queue_damage(DamageRequest {
+            source: attacker,
+            target: red_inhib,
+            raw_amount: 100_000.0,
+            dmg_type: DamageType::True,
+            is_basic_attack: false,
+            is_crit: false,
+        });
+        world.step(FIXED_DT);
+        world.step(FIXED_DT);
+        assert!(!world.units[red_inhib].alive);
+        assert!(world.units[red_inhib].respawn_timer > 80.0);
+        for &nt in &red_nexus_turrets {
+            assert!(!world.units[nt].structure_invulnerable);
+            world.queue_damage(DamageRequest {
+                source: attacker,
+                target: nt,
+                raw_amount: 100_000.0,
+                dmg_type: DamageType::True,
+                is_basic_attack: false,
+                is_crit: false,
+            });
+        }
+        world.step(FIXED_DT);
+        world.step(FIXED_DT);
+        assert!(!world.units[red_nexus].structure_invulnerable);
+
+        // Destroy Nexus -> Blue Team wins!
+        world.queue_damage(DamageRequest {
+            source: attacker,
+            target: red_nexus,
+            raw_amount: 100_000.0,
+            dmg_type: DamageType::True,
+            is_basic_attack: false,
+            is_crit: false,
+        });
+        world.step(FIXED_DT);
+        assert_eq!(world.winner, Some(Team::Blue));
+    }
+
+    #[test]
+    fn turret_switches_aggro_when_champion_hits_ally_under_turret() {
+        let mut world = World::new(GameMap::aram_bridge());
+        world.spawn_map_objectives();
+        let blue_outer = world
+            .units
+            .iter()
+            .find(|(_, u)| u.team == Team::Blue && matches!(u.kind, UnitKind::Turret { is_nexus_turret: false }))
+            .unwrap()
+            .0;
+        let tpos = world.units[blue_outer].pos;
+
+        // Red minion enters first -> turret locks minion
+        let red_minion = world.spawn_minion(UnitKind::MinionMelee, Team::Red, tpos + Vec2::new(4.0, 4.0));
+        let blue_ally = world.spawn_champion(ChampionId::Sylva, Team::Blue, tpos + Vec2::new(2.0, 2.0));
+        let red_champ = world.spawn_champion(ChampionId::Mongo, Team::Red, tpos + Vec2::new(5.0, 5.0));
+
+        world.step(FIXED_DT);
+        assert_eq!(world.units[blue_outer].attack_target, Some(red_minion));
+
+        // Red champion damages Blue ally under turret -> turret immediately swaps aggro to Red champ!
+        world.queue_damage(DamageRequest {
+            source: red_champ,
+            target: blue_ally,
+            raw_amount: 40.0,
+            dmg_type: DamageType::Physical,
+            is_basic_attack: true,
+            is_crit: false,
+        });
+        world.step(FIXED_DT);
+        assert_eq!(world.units[blue_outer].attack_target, Some(red_champ));
+    }
+
+    #[test]
+    fn minion_waves_spawn_and_produce_super_minions_when_inhib_falls() {
+        let mut world = World::new(GameMap::aram_bridge());
+        world.spawn_map_objectives();
+        world.enable_waves = true;
+        world.wave_timer = 0.05;
+
+        // Destroy Red Inhibitor directly so Blue spawns a Super Minion!
+        let red_inhib = world
+            .units
+            .iter()
+            .find(|(_, u)| u.team == Team::Red && u.kind == UnitKind::Inhibitor)
+            .unwrap()
+            .0;
+        world.units[red_inhib].alive = false;
+
+        // Waves spawn staggered in single-file (0.68s apart like LoL) -> 280 ticks spawns full wave!
+        for _ in 0..280 {
+            world.step(FIXED_DT);
+        }
+        let blue_supers = world
+            .units
+            .values()
+            .filter(|u| u.team == Team::Blue && u.kind == UnitKind::MinionSuper)
+            .count();
+        let red_minions = world
+            .units
+            .values()
+            .filter(|u| u.team == Team::Red && u.kind.is_minion())
+            .count();
+        assert_eq!(blue_supers, 1, "Blue should spawn 1 Super Minion when Red Inhibitor is down");
+        assert_eq!(red_minions, 6, "Standard wave should spawn 3 melee + 3 caster minions");
+    }
+
+    #[test]
+    fn vision_bush_hiding_shared_bush_and_combat_reveal() {
+        let mut world = World::new(GameMap::aram_bridge());
+        let diag = Vec2::new(1.0, 1.0).normalize();
+        let perp = Vec2::new(-1.0, 1.0).normalize();
+        // Bush #1 center is at u = -7.0, v = 6.4
+        let bush_pos = diag * -7.0 + perp * 6.4;
+        let outside_pos = diag * -7.0 + perp * 1.0;
+
+        let blue = world.spawn_champion(ChampionId::Mongo, Team::Blue, outside_pos);
+        let red = world.spawn_champion(ChampionId::Sylva, Team::Red, bush_pos);
+        assert!(world.units[red].in_bush != 0, "Red should be inside flank bush");
+
+        world.vision.recompute(&world.map, &world.units);
+        // 1. Blue outside cannot see Red inside the bush!
+        assert!(!world.vision.is_unit_visible_to(&world.map, Team::Blue, &world.units[red]));
+
+        // 2. Red attacks Blue from inside bush -> Red is briefly Revealed!
+        world.queue_damage(DamageRequest {
+            source: red,
+            target: blue,
+            raw_amount: 30.0,
+            dmg_type: DamageType::Physical,
+            is_basic_attack: true,
+            is_crit: false,
+        });
+        world.step(FIXED_DT);
+        assert!(world.vision.is_unit_visible_to(&world.map, Team::Blue, &world.units[red]));
+
+        // 3. Remove Revealed and move Blue into the same bush -> Blue sees Red!
+        world.units[red].buffs.remove_kind(BuffKind::Revealed);
+        world.units[blue].pos = bush_pos + diag * 1.0;
+        world.units[blue].in_bush = world.map.bush_at_world(world.units[blue].pos);
+        world.vision.recompute(&world.map, &world.units);
+        assert!(world.vision.is_unit_visible_to(&world.map, Team::Blue, &world.units[red]));
+    }
+
+    #[test]
+    fn melee_attack_range_is_tight_and_isotropic() {
+        let dirs = [
+            Vec2::new(1.0, 1.0).normalize(),   // Top-right
+            Vec2::new(-1.0, -1.0).normalize(), // Bottom-left
+            Vec2::new(1.0, -1.0).normalize(),  // Top-left
+            Vec2::new(-1.0, 1.0).normalize(),  // Bottom-right
+        ];
+        let mut engage_dists = Vec::new();
+        for dir in dirs {
+            let mut world = World::new(GameMap::aram_bridge());
+            let dummy = world.spawn_dummy(Vec2::ZERO);
+            let mongo = world.spawn_champion(ChampionId::Mongo, Team::Blue, dir * 5.0);
+            world.order_attack_unit(mongo, dummy);
+            for _ in 0..90 {
+                world.step(FIXED_DT);
+                if world.units[mongo].windup_remaining > 0.0 {
+                    engage_dists.push(world.units[mongo].pos.distance(world.units[dummy].pos));
+                    break;
+                }
+            }
+        }
+        assert_eq!(engage_dists.len(), 4);
+        let max_d = engage_dists.iter().copied().fold(0.0_f32, f32::max);
+        let min_d = engage_dists.iter().copied().fold(f32::INFINITY, f32::min);
+        assert!(
+            max_d <= 2.55,
+            "melee center-to-center engage should be tight (<=2.55m), got {max_d:.3}m"
+        );
+        assert!(
+            (max_d - min_d) < 0.05,
+            "melee engage distance must be isotropic across all quadrants: {engage_dists:?}"
+        );
+    }
+
+    #[test]
+    fn mongo_q_kill_clears_recast_and_prevents_cd_reset_spam() {
+        let mut world = World::new(GameMap::aram_bridge());
+        let mongo = world.spawn_champion(ChampionId::Mongo, Team::Blue, Vec2::new(-4.0, -4.0));
+        let low_minion = world.spawn_minion(UnitKind::MinionCaster, Team::Red, Vec2::ZERO);
+        world.units[low_minion].hp = 10.0;
+
+        // 1. Q1 kills the low-HP minion on impact -> recast window MUST be cleared immediately!
+        assert!(world.order_cast_spell(mongo, SpellSlot::Q, Vec2::ZERO, None));
+        for _ in 0..30 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units.get(low_minion).is_none(), "killed minion should be pruned");
+        assert_eq!(world.units[mongo].spells.slots[0].recast_timer, 0.0);
+        assert!(world.units[mongo].spells.slots[0].recast_target.is_none());
+        assert!(world.units[mongo].spells.slots[0].cooldown > 1.0);
+
+        // Spamming Q while on CD must be rejected and spawn ZERO extra projectiles!
+        assert!(!world.order_cast_spell(mongo, SpellSlot::Q, Vec2::ZERO, None));
+        world.step(FIXED_DT);
+        assert_eq!(world.projectiles.len(), 0);
+
+        // 2. Q1 hits a healthy enemy (unlocking Q2 recast), then enemy dies -> recast clears!
+        world.units[mongo].spells.slots[0].cooldown = 0.0;
+        let enemy = world.spawn_champion(ChampionId::Sylva, Team::Red, Vec2::ZERO);
+        assert!(world.order_cast_spell(mongo, SpellSlot::Q, Vec2::ZERO, None));
+        for _ in 0..30 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[mongo].spells.slots[0].recast_timer > 0.0);
+        world.units[enemy].alive = false;
+        world.step(FIXED_DT);
+        assert_eq!(world.units[mongo].spells.slots[0].recast_timer, 0.0);
+        assert!(!world.order_cast_spell(mongo, SpellSlot::Q, Vec2::ZERO, None));
+    }
+
+    #[test]
+    fn mongo_q2_recast_respects_max_range() {
+        let mut world = World::new(GameMap::aram_bridge());
+        let mongo = world.spawn_champion(ChampionId::Mongo, Team::Blue, Vec2::new(-4.0, -4.0));
+        let _enemy = world.spawn_champion(ChampionId::Sylva, Team::Red, Vec2::ZERO);
+
+        assert!(world.order_cast_spell(mongo, SpellSlot::Q, Vec2::ZERO, None));
+        for _ in 0..30 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[mongo].spells.slots[0].recast_timer > 0.0);
+
+        // Move Mongo outside Q2_RECAST_RANGE (14.0m) -> recast rejected, mark preserved!
+        world.units[mongo].pos = Vec2::new(-14.0, -14.0); // ~19.8m away
+        assert!(!world.order_cast_spell(mongo, SpellSlot::Q, Vec2::ZERO, None));
+        assert!(world.units[mongo].spells.slots[0].recast_timer > 0.0);
+        assert!(world.units[mongo].forced_move.is_none());
+
+        // Move back inside Q2_RECAST_RANGE -> recast dash succeeds!
+        world.units[mongo].pos = Vec2::new(-8.0, -8.0); // ~11.3m away
+        assert!(world.order_cast_spell(mongo, SpellSlot::Q, Vec2::ZERO, None));
+        assert!(world.units[mongo].forced_move.is_some());
+    }
+
+    #[test]
+    fn mongo_w_and_r_strict_targeting_rules() {
+        let mut world = World::new(GameMap::aram_bridge());
+        world.spawn_map_objectives();
+        let mongo = world.spawn_champion(ChampionId::Mongo, Team::Blue, Vec2::new(0.0, 0.0));
+        let ally_minion = world.spawn_minion(UnitKind::MinionMelee, Team::Blue, Vec2::new(3.0, 0.0));
+        let enemy_minion = world.spawn_minion(UnitKind::MinionMelee, Team::Red, Vec2::new(2.0, 0.0));
+        let enemy_champ = world.spawn_champion(ChampionId::Sylva, Team::Red, Vec2::new(2.2, 0.0));
+        let blue_turret = world
+            .units
+            .iter()
+            .find(|(_, u)| u.team == Team::Blue && matches!(u.kind, UnitKind::Turret { .. }))
+            .unwrap()
+            .0;
+
+        let start_mana = world.units[mongo].mana;
+
+        // 1. Mongo W at thin air, enemy, or allied turret MUST fail (0 mana, 0 CD!)
+        assert!(!world.order_cast_spell(mongo, SpellSlot::W, Vec2::new(4.0, 0.0), None));
+        assert!(!world.order_cast_spell(mongo, SpellSlot::W, Vec2::new(2.2, 0.0), Some(enemy_champ)));
+        assert!(!world.order_cast_spell(mongo, SpellSlot::W, world.units[blue_turret].pos, Some(blue_turret)));
+        assert_eq!(world.units[mongo].mana, start_mana);
+        assert_eq!(world.units[mongo].spells.slots[1].cooldown, 0.0);
+
+        // 2. Mongo W self-cast (Alt+W / hover self) succeeds with shield and no dash!
+        assert!(world.order_cast_spell(mongo, SpellSlot::W, Vec2::ZERO, Some(mongo)));
+        assert!(world.units[mongo].shields.total() > 0.0);
+        assert!(world.units[mongo].forced_move.is_none());
+
+        // 3. Mongo W on allied minion dashes & shields!
+        world.units[mongo].spells.slots[1].cooldown = 0.0;
+        assert!(world.order_cast_spell(mongo, SpellSlot::W, Vec2::new(3.0, 0.0), Some(ally_minion)));
+        assert!(world.units[mongo].forced_move.is_some());
+        world.units[mongo].forced_move = None;
+
+        // 4. Mongo R at thin air or enemy minion MUST fail (0 CD!)
+        assert!(!world.order_cast_spell(mongo, SpellSlot::R, Vec2::new(2.0, 0.0), None));
+        assert!(!world.order_cast_spell(mongo, SpellSlot::R, Vec2::new(2.0, 0.0), Some(enemy_minion)));
+        assert_eq!(world.units[mongo].spells.slots[3].cooldown, 0.0);
+
+        // 5. Mongo R on enemy champion succeeds!
+        assert!(world.order_cast_spell(mongo, SpellSlot::R, Vec2::new(2.2, 0.0), Some(enemy_champ)));
+        assert!(world.units[mongo].spells.slots[3].cooldown > 0.0);
+    }
+
+    #[test]
+    fn solid_bodyblock_steers_around_without_pushing_stationary_champion() {
+        let mut world = World::new(GameMap::aram_bridge());
+        let blocker = world.spawn_champion(ChampionId::Valkor, Team::Blue, Vec2::new(0.0, 0.0));
+        let mover = world.spawn_champion(ChampionId::Mongo, Team::Blue, Vec2::new(-3.0, 0.0));
+        let blocker_start = world.units[blocker].pos;
+
+        // Walk straight through where Valkor is standing toward (+3, 0)
+        assert!(world.order_move(mover, Vec2::new(3.0, 0.0)));
+        let mut max_lateral = 0.0_f32;
+        for _ in 0..90 {
+            world.step(FIXED_DT);
+            max_lateral = max_lateral.max(world.units[mover].pos.y.abs());
+            let d = world.units[mover].pos.distance(world.units[blocker].pos);
+            let min_d = world.units[mover].radius + world.units[blocker].radius;
+            assert!(
+                d >= min_d - 0.08,
+                "mover penetrated solid champion! dist={d:.3} < min_d={min_d:.3}"
+            );
+        }
+
+        // Stationary champion MUST NOT be pushed!
+        assert!(
+            world.units[blocker].pos.distance(blocker_start) < 0.01,
+            "stationary champion was pushed to {:?}",
+            world.units[blocker].pos
+        );
+        // Mover must have steered laterally around the blocker and reached the other side!
+        assert!(max_lateral > 0.65, "mover should curve around blocker, max_y={max_lateral:.2}");
+        assert!(
+            world.units[mover].pos.x > 1.8,
+            "mover should pass around blocker to goal, pos={:?}",
+            world.units[mover].pos
+        );
+    }
+
+    #[test]
+    fn ghosted_buff_ignores_minion_and_champion_block() {
+        let mut world = World::new(GameMap::aram_bridge());
+        let minion = world.spawn_minion(UnitKind::MinionMelee, Team::Blue, Vec2::new(-0.8, 0.0));
+        let champ = world.spawn_champion(ChampionId::Valkor, Team::Blue, Vec2::new(0.8, 0.0));
+        // Root the minion in place so lane AI doesn't march it away during the test
+        world.units[minion]
+            .buffs
+            .apply(BuffKind::Root, Some(minion), 5.0, 1, 1, 0.0, 0.0);
+        let mover = world.spawn_champion(ChampionId::Mongo, Team::Blue, Vec2::new(-3.0, 0.0));
+        world.units[mover]
+            .buffs
+            .apply(BuffKind::Ghosted, Some(mover), 5.0, 1, 1, 0.0, 0.0);
+        world.units[mover].recompute_stats();
+        assert!(world.units[mover].status.contains(StatusFlags::GHOSTED));
+
+        assert!(world.order_move(mover, Vec2::new(3.0, 0.0)));
+        let mut max_lateral = 0.0_f32;
+        for _ in 0..70 {
+            world.step(FIXED_DT);
+            max_lateral = max_lateral.max(world.units[mover].pos.y.abs());
+        }
+        assert!(
+            max_lateral < 0.05,
+            "Ghosted champion should walk straight through minion & champion without detour, max_y={max_lateral:.3}"
+        );
+        assert!(world.units[mover].pos.x > 2.5);
+        assert!(world.units[minion].pos.distance(Vec2::new(-0.8, 0.0)) < 0.01);
+        assert!(world.units[champ].pos.distance(Vec2::new(0.8, 0.0)) < 0.01);
+    }
+
+    #[test]
+    fn dash_away_clears_basic_attack_lock() {
+        let mut world = World::new(GameMap::aram_bridge());
+        let mongo = world.spawn_champion(ChampionId::Mongo, Team::Blue, Vec2::new(0.0, 0.0));
+        let ally = world.spawn_champion(ChampionId::Valkor, Team::Blue, Vec2::new(-5.0, -5.0));
+        let enemy = world.spawn_champion(ChampionId::Sylva, Team::Red, Vec2::new(1.8, 1.8));
+
+        // Lock basic attack onto enemy
+        assert!(world.order_attack_unit(mongo, enemy));
+        world.step(FIXED_DT);
+        assert_eq!(world.units[mongo].attack_target, Some(enemy));
+
+        // Dash away to ally using Mongo W -> MUST unlock basic attack so Mongo doesn't walk back!
+        assert!(world.order_cast_spell(mongo, SpellSlot::W, world.units[ally].pos, Some(ally)));
+        for _ in 0..45 {
+            world.step(FIXED_DT);
+        }
+        assert_eq!(world.units[mongo].attack_target, None);
+        assert!(
+            world.units[mongo].pos.distance(world.units[ally].pos) < 2.2,
+            "Mongo should stay near ally after W disengage, pos={:?}",
+            world.units[mongo].pos
+        );
+    }
+
+    #[test]
+    fn wave_spawns_staggered_and_forms_front_and_back_lines() {
+        let mut world = World::new(GameMap::aram_bridge());
+        world.spawn_map_objectives();
+        world.enable_waves = true;
+        world.wave_timer = 0.05;
+
+        // 1. After 0.25s only the first minion per side should be spawned (staggered single-file!)
+        for _ in 0..15 {
+            world.step(FIXED_DT);
+        }
+        let early_blue = world
+            .units
+            .values()
+            .filter(|u| u.team == Team::Blue && u.kind.is_minion())
+            .count();
+        assert_eq!(early_blue, 1, "wave should spawn staggered one-by-one, got {early_blue}");
+
+        // 2. Let the two waves march to the center and engage (~13 seconds)
+        for _ in 0..760 {
+            world.step(FIXED_DT);
+        }
+
+        let diag = Vec2::new(1.0, 1.0).normalize();
+        let perp = Vec2::new(-1.0, 1.0).normalize();
+
+        let blue_melees: Vec<Vec2> = world
+            .units
+            .values()
+            .filter(|u| u.alive && u.team == Team::Blue && u.kind == UnitKind::MinionMelee)
+            .map(|u| u.pos)
+            .collect();
+        let blue_casters: Vec<Vec2> = world
+            .units
+            .values()
+            .filter(|u| u.alive && u.team == Team::Blue && u.kind == UnitKind::MinionCaster)
+            .map(|u| u.pos)
+            .collect();
+
+        assert!(!blue_melees.is_empty(), "Blue melees should be fighting at center");
+        assert_eq!(blue_casters.len(), 3, "All 3 Blue casters should be alive in the backline");
+
+        let avg_melee_u: f32 =
+            blue_melees.iter().map(|p| p.dot(diag)).sum::<f32>() / blue_melees.len() as f32;
+        let avg_caster_u: f32 =
+            blue_casters.iter().map(|p| p.dot(diag)).sum::<f32>() / blue_casters.len() as f32;
+        let wave_pocket = avg_melee_u - avg_caster_u;
+        assert!(
+            wave_pocket >= 3.0,
+            "Expected clear Wave Pocket (>=3.0m) between melees and casters, got {wave_pocket:.2}m"
+        );
+
+        let caster_lats: Vec<f32> = blue_casters.iter().map(|p| p.dot(perp)).collect();
+        let caster_spread = caster_lats.iter().copied().fold(f32::NEG_INFINITY, f32::max)
+            - caster_lats.iter().copied().fold(f32::INFINITY, f32::min);
+        assert!(
+            caster_spread >= 2.2,
+            "Casters should fan out laterally (>=2.2m spread), got {caster_spread:.2}m (lats={caster_lats:?})"
+        );
+    }
+
+    #[test]
+    fn champion_walks_cleanly_through_clashing_minion_wave() {
+        let mut world = World::new(GameMap::aram_bridge());
+        world.spawn_map_objectives();
+        world.enable_waves = true;
+        world.wave_timer = 0.05;
+
+        // Let the two waves clash at the center of the bridge
+        for _ in 0..760 {
+            world.step(FIXED_DT);
+        }
+
+        let diag = Vec2::new(1.0, 1.0).normalize();
+        let perp = Vec2::new(-1.0, 1.0).normalize();
+        let start = diag * -2.0 - perp * 5.0;
+        let goal = diag * -2.0 + perp * 5.0;
+
+        let mongo = world.spawn_champion(ChampionId::Mongo, Team::Blue, start);
+        assert!(world.order_move(mongo, goal));
+        for _ in 0..150 {
+            world.step(FIXED_DT);
+        }
+        let dist_to_goal = world.units[mongo].pos.distance(goal);
+        assert!(
+            dist_to_goal < 1.2,
+            "Champion should walk cleanly across the clashing minion wave without getting trapped! dist={dist_to_goal:.2}m pos={:?}",
+            world.units[mongo].pos
+        );
+    }
+
+    #[test]
+    fn turret_last_hit_math_on_melee_caster_and_cannon_minions() {
+        let mut world = World::new(GameMap::aram_bridge());
+        world.spawn_map_objectives();
+        let blue_outer = world
+            .units
+            .iter()
+            .find(|(_, u)| u.team == Team::Blue && matches!(u.kind, UnitKind::Turret { is_nexus_turret: false }))
+            .unwrap()
+            .0;
+        let tpos = world.units[blue_outer].pos;
+
+        // 1. Melee minion takes exactly 45% max HP per turret shot -> 2 shots leave ~10% HP!
+        let melee = world.spawn_minion(UnitKind::MinionMelee, Team::Red, tpos + Vec2::new(3.5, 3.5));
+        let melee_max = world.units[melee].max_hp();
+        world.units[blue_outer].attack_cooldown = 10.0;
+        world.fire_basic_attack(blue_outer, melee);
+        for _ in 0..25 {
+            world.step(FIXED_DT);
+        }
+        world.units[blue_outer].attack_cooldown = 10.0;
+        world.fire_basic_attack(blue_outer, melee);
+        for _ in 0..25 {
+            world.step(FIXED_DT);
+        }
+        let melee_ratio = world.units[melee].hp / melee_max;
+        assert!(
+            (melee_ratio - 0.10).abs() < 0.03,
+            "2 turret shots should leave Melee at ~10% HP for 1-auto last hit, got {:.1}%",
+            melee_ratio * 100.0
+        );
+
+        // 2. Caster minion takes exactly 70% max HP per turret shot -> 1 shot leaves ~30% HP!
+        let caster = world.spawn_minion(UnitKind::MinionCaster, Team::Red, tpos + Vec2::new(4.5, 4.5));
+        let caster_max = world.units[caster].max_hp();
+        world.units[blue_outer].attack_cooldown = 10.0;
+        world.fire_basic_attack(blue_outer, caster);
+        for _ in 0..25 {
+            world.step(FIXED_DT);
+        }
+        let caster_ratio = world.units[caster].hp / caster_max;
+        assert!(
+            (caster_ratio - 0.30).abs() < 0.03,
+            "1 turret shot should leave Caster at ~30% HP, got {:.1}%",
+            caster_ratio * 100.0
+        );
+    }
+
+    #[test]
+    fn turret_dive_juggling_keeps_first_tank_and_preserves_heat() {
+        let mut world = World::new(GameMap::aram_bridge());
+        world.spawn_map_objectives();
+        let blue_outer = world
+            .units
+            .iter()
+            .find(|(_, u)| u.team == Team::Blue && matches!(u.kind, UnitKind::Turret { is_nexus_turret: false }))
+            .unwrap()
+            .0;
+        let tpos = world.units[blue_outer].pos;
+
+        let ally_def = world.spawn_champion(ChampionId::Sylva, Team::Blue, tpos + Vec2::new(-1.5, -1.5));
+        let diver1 = world.spawn_champion(ChampionId::Valkor, Team::Red, tpos + Vec2::new(4.0, 4.0));
+        let diver2 = world.spawn_champion(ChampionId::Mongo, Team::Red, tpos + Vec2::new(4.8, 3.5));
+
+        // Diver 1 hits defender -> turret locks Diver 1
+        world.queue_damage(DamageRequest {
+            source: diver1,
+            target: ally_def,
+            raw_amount: 30.0,
+            dmg_type: DamageType::Physical,
+            is_basic_attack: true,
+            is_crit: false,
+        });
+        world.step(FIXED_DT);
+        assert_eq!(world.units[blue_outer].attack_target, Some(diver1));
+
+        // Let turret fire 2 shots at Diver 1 so Warming Up reaches 2 stacks!
+        for _ in 0..110 {
+            world.step(FIXED_DT);
+        }
+        assert!(
+            world.units[blue_outer].turret_ramp >= 2,
+            "turret should warm up to >=2 stacks on Diver 1, got {}",
+            world.units[blue_outer].turret_ramp
+        );
+
+        // Diver 2 hits defender while Diver 1 is STILL tanking -> turret MUST stay on Diver 1!
+        world.queue_damage(DamageRequest {
+            source: diver2,
+            target: ally_def,
+            raw_amount: 30.0,
+            dmg_type: DamageType::Physical,
+            is_basic_attack: true,
+            is_crit: false,
+        });
+        world.step(FIXED_DT);
+        assert_eq!(
+            world.units[blue_outer].attack_target,
+            Some(diver1),
+            "First Diver Locks: Diver 2 must NOT steal turret aggro while Diver 1 is still in range"
+        );
+
+        // Now Diver 1 walks out of range -> turret switches to Diver 2 AND PRESERVES heat!
+        let heat_before = world.units[blue_outer].turret_ramp;
+        world.units[diver1].pos = tpos + Vec2::new(14.0, 14.0);
+        world.step(FIXED_DT);
+        assert_eq!(world.units[blue_outer].attack_target, Some(diver2));
+        assert_eq!(
+            world.units[blue_outer].turret_ramp, heat_before,
+            "Warming Up heat MUST NOT reset when switching from Diver 1 to Diver 2!"
+        );
+    }
+
+    #[test]
+    fn turret_shot_fizzles_when_turret_is_destroyed_mid_flight() {
+        let mut world = World::new(GameMap::aram_bridge());
+        world.spawn_map_objectives();
+        let blue_outer = world
+            .units
+            .iter()
+            .find(|(_, u)| u.team == Team::Blue && matches!(u.kind, UnitKind::Turret { is_nexus_turret: false }))
+            .unwrap()
+            .0;
+        let tpos = world.units[blue_outer].pos;
+        let enemy = world.spawn_champion(ChampionId::Mongo, Team::Red, tpos + Vec2::new(6.0, 6.0));
+        let start_hp = world.units[enemy].hp;
+
+        // Turret fires shot at Mongo, then turret is immediately destroyed while shot is mid-flight!
+        world.fire_basic_attack(blue_outer, enemy);
+        assert_eq!(world.projectiles.len(), 1);
+        world.units[blue_outer].alive = false;
+
+        for _ in 0..30 {
+            world.step(FIXED_DT);
+        }
+        assert_eq!(world.projectiles.len(), 0);
+        assert_eq!(
+            world.units[enemy].hp, start_hp,
+            "Turret projectile MUST fizzle with 0 damage when turret dies mid-flight!"
+        );
     }
 }

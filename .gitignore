@@ -1,4 +1,6 @@
 /target
+/dist
+boba_settings.cfg
 **/*.rs.bk
 .DS_Store
 *.swp

@@ -18,6 +18,8 @@ impl StatusFlags {
     pub const STEALTHED: u16 = 1 << 7;
     pub const UNTARGETABLE: u16 = 1 << 8;
     pub const INVULNERABLE: u16 = 1 << 9;
+    /// Ignores unit-unit collision / minion-block (Fizz/Kassadin passive, Ghost spell, Phantom Dancer).
+    pub const GHOSTED: u16 = 1 << 10;
 
     #[inline]
     pub fn contains(self, bit: u16) -> bool {
@@ -132,13 +134,15 @@ impl ShieldPool {
 /// Typed buff & debuff identifiers shared across champions, passives and future items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BuffKind {
-    // Generic CC
+    // Generic CC & Vision
     Stun,
     Root,
     Silence,
     Slow,
     Airborne,
     GrievousWounds,
+    Revealed, // Temporarily reveals a champion who attacked from inside a bush
+    Ghosted,  // Ignores unit-unit bodyblock / minion block (Ghost, Phantom Dancer, passives)
 
     // Mongo
     MongoFlurry,        // Passive: +40% AS for next 2 attacks
@@ -318,12 +322,16 @@ impl BuffContainer {
                 BuffKind::GrievousWounds => {
                     flags.insert(StatusFlags::GRIEVOUS_WOUNDS);
                 }
+                BuffKind::Revealed => {}
+                BuffKind::Ghosted => {
+                    flags.insert(StatusFlags::GHOSTED);
+                }
                 BuffKind::MongoFlurry => {
                     mods.bonus_as_pct += b.value;
                 }
                 BuffKind::MongoQMark => {}
                 BuffKind::ValkorEmpowerQ => {
-                    mods.flat_attack_range += 0.65;
+                    mods.flat_attack_range += 0.45;
                 }
                 BuffKind::ValkorIronWall => {
                     mods.flat_armor += b.value;

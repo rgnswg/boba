@@ -3,6 +3,7 @@ use crate::events::ProjectileVisual;
 use crate::projectiles::{ProjectileEffect, ProjectileHitFilter};
 use crate::spells::{
     ForcedMove, ForcedMoveArrival, ForcedMoveKind, IndicatorShape, SpellSlot, SpellSpec,
+    SpellTargetRule,
 };
 use crate::world::{UnitId, World};
 use glam::Vec2;
@@ -15,6 +16,7 @@ pub const SPELLS: [SpellSpec; 4] = [
         cast_time: 0.0,
         range: 0.0,
         is_movement: false,
+        target_rule: SpellTargetRule::Free,
         indicator: IndicatorShape::None,
     },
     SpellSpec {
@@ -24,6 +26,7 @@ pub const SPELLS: [SpellSpec; 4] = [
         cast_time: 0.14,
         range: 12.0,
         is_movement: false,
+        target_rule: SpellTargetRule::Free,
         indicator: IndicatorShape::Cone {
             range: 12,
             half_angle_deg: 24,
@@ -36,6 +39,7 @@ pub const SPELLS: [SpellSpec; 4] = [
         cast_time: 0.08,
         range: 9.0,
         is_movement: true,
+        target_rule: SpellTargetRule::Free,
         indicator: IndicatorShape::Line {
             range: 9,
             width_cm: 120,
@@ -48,6 +52,7 @@ pub const SPELLS: [SpellSpec; 4] = [
         cast_time: 0.22,
         range: 55.0,
         is_movement: false,
+        target_rule: SpellTargetRule::Free,
         indicator: IndicatorShape::Line {
             range: 24,
             width_cm: 190,

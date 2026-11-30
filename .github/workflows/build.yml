@@ -1,0 +1,48 @@
+name: Build Releases (Windows & Linux)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  windows-x64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - name: Install MinGW-w64 & tools
+        run: sudo apt-get update && sudo apt-get install -y mingw-w64 zip curl
+      - name: Build standalone Windows x64 zip
+        run: ./scripts/build-windows.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boba-windows-x64
+          path: dist/boba-windows-x64.zip
+
+  linux-x64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux dependencies & build Raylib 5.5
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libenet-dev libgl1-mesa-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+          git clone --depth 1 --branch 5.5 https://github.com/raysan5/raylib.git /tmp/raylib
+          make -C /tmp/raylib/src PLATFORM=PLATFORM_DESKTOP RAYLIB_LIBTYPE=STATIC -j$(nproc)
+          sudo make -C /tmp/raylib/src install RAYLIB_LIBTYPE=STATIC
+      - name: Build & test workspace
+        run: |
+          cargo test --workspace
+          cargo build --release --workspace
+          mkdir -p dist/boba-linux-x64
+          cp target/release/boba-client dist/boba-linux-x64/boba
+          cp target/release/boba-server dist/boba-linux-x64/boba-server
+          (cd dist && zip -qr boba-linux-x64.zip boba-linux-x64)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boba-linux-x64
+          path: dist/boba-linux-x64.zip

@@ -35,6 +35,18 @@ pub enum IndicatorShape {
     Targeted { range: u16 },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpellTargetRule {
+    /// Skillshots, AoEs, dashes, or instant self-buffs — no target unit required.
+    Free,
+    /// Must explicitly target a living allied champion, allied minion, or self (`Alt+Key` / hover self).
+    AllyUnitOrSelf,
+    /// Must explicitly target a living allied champion or self (excludes minions & structures).
+    AllyChampionOrSelf,
+    /// Must explicitly target a living enemy champion (or Practice Dummy in Sandbox) within range.
+    EnemyChampion,
+}
+
 /// Static metadata for a champion spell slot (used by both simulation and client UI/indicators).
 #[derive(Debug, Clone, Copy)]
 pub struct SpellSpec {
@@ -44,6 +56,7 @@ pub struct SpellSpec {
     pub cast_time: f32,
     pub range: f32,
     pub is_movement: bool,
+    pub target_rule: SpellTargetRule,
     pub indicator: IndicatorShape,
 }
 
@@ -93,6 +106,8 @@ pub struct CastState {
     pub target_unit: Option<UnitId>,
     pub remaining: f32,
     pub duration: f32,
+    /// Saved movement destination so LoL-style Post-Cast Resume continues walking smoothly.
+    pub resume_move: Option<Vec2>,
 }
 
 /// Input buffer (LoL-style ~180ms queue so fast combos never drop keypresses).
@@ -153,4 +168,8 @@ pub struct AreaZone {
 #[derive(Debug, Clone, Copy)]
 pub enum ZoneEffect {
     VisualOnly,
+    RelicHealPulse {
+        heal_pct: f32,
+        mana_pct: f32,
+    },
 }

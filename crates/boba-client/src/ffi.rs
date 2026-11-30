@@ -8,6 +8,7 @@ use std::ffi::{CString, c_char, c_int, c_uchar, c_uint, c_ushort, c_void};
 pub const FLAG_VSYNC_HINT: u32 = 0x0000_0040;
 pub const FLAG_WINDOW_RESIZABLE: u32 = 0x0000_0004;
 pub const FLAG_MSAA_4X_HINT: u32 = 0x0000_0020;
+pub const FLAG_WINDOW_HIGHDPI: u32 = 0x0000_2000;
 
 // ---- Log Levels ----
 pub const LOG_WARNING: c_int = 4;
@@ -16,8 +17,10 @@ pub const LOG_WARNING: c_int = 4;
 pub const CAMERA_PERSPECTIVE: c_int = 0;
 pub const CAMERA_ORTHOGRAPHIC: c_int = 1;
 
-// ---- Texture Filters ----
+// ---- Texture Filters & Wraps ----
 pub const TEXTURE_FILTER_BILINEAR: c_int = 1;
+pub const TEXTURE_FILTER_TRILINEAR: c_int = 2;
+pub const TEXTURE_WRAP_CLAMP: c_int = 1;
 
 // ---- Shader Uniform Types ----
 pub const SHADER_UNIFORM_FLOAT: c_int = 0;
@@ -45,16 +48,21 @@ pub const KEY_SEVEN: c_int = 55;
 pub const KEY_EIGHT: c_int = 56;
 pub const KEY_NINE: c_int = 57;
 pub const KEY_A: c_int = 65;
+pub const KEY_C: c_int = 67;
 pub const KEY_E: c_int = 69;
+pub const KEY_G: c_int = 71;
 pub const KEY_Q: c_int = 81;
 pub const KEY_R: c_int = 82;
 pub const KEY_S: c_int = 83;
 pub const KEY_W: c_int = 87;
+pub const KEY_X: c_int = 88;
 pub const KEY_Y: c_int = 89;
+pub const KEY_GRAVE: c_int = 96;
 pub const KEY_ESCAPE: c_int = 256;
 pub const KEY_ENTER: c_int = 257;
 pub const KEY_TAB: c_int = 258;
 pub const KEY_BACKSPACE: c_int = 259;
+pub const KEY_DELETE: c_int = 261;
 pub const KEY_RIGHT: c_int = 262;
 pub const KEY_LEFT: c_int = 263;
 pub const KEY_DOWN: c_int = 264;
@@ -62,6 +70,14 @@ pub const KEY_UP: c_int = 265;
 pub const KEY_F2: c_int = 291;
 pub const KEY_F3: c_int = 292;
 pub const KEY_F4: c_int = 293;
+pub const KEY_F11: c_int = 300;
+pub const KEY_LEFT_SHIFT: c_int = 340;
+pub const KEY_LEFT_CONTROL: c_int = 341;
+pub const KEY_LEFT_ALT: c_int = 342;
+pub const KEY_LEFT_SUPER: c_int = 343;
+pub const KEY_RIGHT_SHIFT: c_int = 344;
+pub const KEY_RIGHT_CONTROL: c_int = 345;
+pub const KEY_RIGHT_ALT: c_int = 346;
 
 // ---- Mouse ----
 pub const MOUSE_BUTTON_LEFT: c_int = 0;
@@ -208,6 +224,14 @@ pub struct Texture2D {
     pub height: c_int,
     pub mipmaps: c_int,
     pub format: c_int,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct RenderTexture2D {
+    pub id: c_uint,
+    pub texture: Texture2D,
+    pub depth: Texture2D,
 }
 
 #[repr(C)]
@@ -396,11 +420,17 @@ unsafe extern "C" {
     pub fn InitWindow(width: c_int, height: c_int, title: *const c_char);
     pub fn CloseWindow();
     pub fn WindowShouldClose() -> bool;
+    pub fn IsWindowFocused() -> bool;
+    pub fn ToggleBorderlessWindowed();
+    pub fn SetTargetFPS(fps: c_int);
     pub fn SetWindowState(flags: c_uint);
+    pub fn SetWindowSize(width: c_int, height: c_int);
     pub fn ClearWindowState(flags: c_uint);
     pub fn IsWindowState(flag: c_uint) -> bool;
     pub fn GetScreenWidth() -> c_int;
     pub fn GetScreenHeight() -> c_int;
+    pub fn GetRenderWidth() -> c_int;
+    pub fn GetRenderHeight() -> c_int;
     pub fn SetExitKey(key: c_int);
 
     pub fn GetFrameTime() -> f32;
@@ -411,9 +441,14 @@ unsafe extern "C" {
 
     pub fn BeginDrawing();
     pub fn EndDrawing();
+    pub fn BeginTextureMode(target: RenderTexture2D);
+    pub fn EndTextureMode();
     pub fn ClearBackground(color: Color);
     pub fn BeginMode3D(camera: Camera3D);
     pub fn EndMode3D();
+    pub fn LoadRenderTexture(width: c_int, height: c_int) -> RenderTexture2D;
+    pub fn UnloadRenderTexture(target: RenderTexture2D);
+    pub fn GenTextureMipmaps(texture: *mut Texture2D);
 
     pub fn LoadShaderFromMemory(vs_code: *const c_char, fs_code: *const c_char) -> Shader;
     pub fn GetShaderLocation(shader: Shader, uniform_name: *const c_char) -> c_int;
@@ -425,7 +460,23 @@ unsafe extern "C" {
         uniform_type: c_int,
         count: c_int,
     );
+    pub fn SetShaderValueTexture(shader: Shader, loc_index: c_int, texture: Texture2D);
     pub fn UnloadShader(shader: Shader);
+
+    pub fn GenImageColor(width: c_int, height: c_int, color: Color) -> Image;
+    pub fn UnloadImage(image: Image);
+    pub fn LoadTextureFromImage(image: Image) -> Texture2D;
+    pub fn UpdateTexture(texture: Texture2D, pixels: *const c_void);
+    pub fn DrawTexturePro(
+        texture: Texture2D,
+        source: Rectangle,
+        dest: Rectangle,
+        origin: Vector2,
+        rotation: f32,
+        tint: Color,
+    );
+    pub fn UnloadTexture(texture: Texture2D);
+    pub fn SetTextureWrap(texture: Texture2D, wrap: c_int);
 
     #[cfg_attr(raylib_legacy_mouse_ray, link_name = "GetMouseRay")]
     pub fn GetScreenToWorldRay(position: Vector2, camera: Camera3D) -> Ray;
@@ -434,6 +485,7 @@ unsafe extern "C" {
     pub fn IsKeyPressed(key: c_int) -> bool;
     pub fn IsKeyDown(key: c_int) -> bool;
     pub fn IsKeyReleased(key: c_int) -> bool;
+    pub fn GetKeyPressed() -> c_int;
     pub fn GetCharPressed() -> c_int;
     pub fn IsMouseButtonPressed(button: c_int) -> bool;
     pub fn IsMouseButtonDown(button: c_int) -> bool;
@@ -455,6 +507,7 @@ unsafe extern "C" {
     pub fn DrawRectangle(x: c_int, y: c_int, width: c_int, height: c_int, color: Color);
     pub fn DrawRectangleLines(x: c_int, y: c_int, width: c_int, height: c_int, color: Color);
     pub fn DrawLineEx(start_pos: Vector2, end_pos: Vector2, thick: f32, color: Color);
+    pub fn DrawCircle(center_x: c_int, center_y: c_int, radius: f32, color: Color);
     pub fn DrawCircleLines(center_x: c_int, center_y: c_int, radius: f32, color: Color);
     pub fn DrawTriangle(v1: Vector2, v2: Vector2, v3: Vector2, color: Color);
     pub fn LoadFontFromMemory(
@@ -486,8 +539,15 @@ unsafe extern "C" {
     pub fn rlDisableDepthMask();
     pub fn rlEnableDepthMask();
     pub fn rlDrawRenderBatchActive();
+    pub fn rlViewport(x: c_int, y: c_int, width: c_int, height: c_int);
+    pub fn rlSetFramebufferWidth(width: c_int);
+    pub fn rlSetFramebufferHeight(height: c_int);
+    pub fn rlEnableShader(id: c_uint);
+    pub fn rlSetUniformMatrices(loc_index: c_int, mat: *const Matrix, count: c_int);
+}
 
-    // Minimal OpenGL stencil & cull calls for flat projected shadows and LoL hover outlines
+// OpenGL 1.1 core functions use `extern "system"` (stdcall on Win32 / Win64 ABI, C ABI on macOS/Linux)
+unsafe extern "system" {
     pub fn glEnable(cap: c_uint);
     pub fn glDisable(cap: c_uint);
     pub fn glClear(mask: c_uint);
@@ -507,45 +567,23 @@ const GL_REPLACE: c_uint = 0x1E01;
 const GL_INCR: c_uint = 0x1E02;
 const GL_BACK: c_uint = 0x0405;
 
-/// Marks all visible pixels of a hovered/targeted unit into stencil = 1 while rendering its body.
-pub fn begin_outline_mask_write() {
+/// Demoscene zero-mid-frame-clear stencil initializer: called ONCE right after `ClearBackground`
+/// (before any draw calls, so Apple Silicon M1 TBDR merges it into the single Render Pass LoadAction::Clear!).
+/// ID 0 = background, ID 1 = planar shadow pass, IDs 2..250 = per-unit outline masks.
+static NEXT_OUTLINE_ID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(2);
+
+pub fn reset_frame_stencil_ids() {
+    NEXT_OUTLINE_ID.store(2, std::sync::atomic::Ordering::Relaxed);
     unsafe {
-        rlDrawRenderBatchActive();
         glClearStencil(0);
         glClear(GL_STENCIL_BUFFER_BIT);
-        glEnable(GL_STENCIL_TEST);
-        glStencilFunc(GL_ALWAYS, 1, 0xFF);
-        glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
     }
 }
 
-/// Switches stencil to draw ONLY pixels OUTSIDE the unit's full silhouette (stencil != 1),
-/// completely eliminating interior seams between torso, arms, legs and cape!
-pub fn begin_outline_exterior_draw() {
-    unsafe {
-        rlDrawRenderBatchActive();
-        glStencilFunc(GL_NOTEQUAL, 1, 0xFF);
-        glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
-        rlDisableDepthMask();
-    }
-}
-
-pub fn end_outline_stencil() {
-    unsafe {
-        rlDrawRenderBatchActive();
-        rlEnableDepthMask();
-        glDisable(GL_STENCIL_TEST);
-        glCullFace(GL_BACK);
-    }
-}
-
-/// Begins a stencil-masked planar shadow pass so every screen pixel is darkened at most ONCE
-/// (eliminates multi-tone overlapping shadows across body parts and adjacent champions).
+/// Begins a stencil-masked planar shadow pass using the free start-of-frame stencil clear (value 0 -> 1).
 pub fn begin_flat_shadow_pass() {
     unsafe {
         rlDrawRenderBatchActive();
-        glClearStencil(0);
-        glClear(GL_STENCIL_BUFFER_BIT);
         glEnable(GL_STENCIL_TEST);
         glStencilFunc(GL_EQUAL, 0, 0xFF);
         glStencilOp(GL_KEEP, GL_KEEP, GL_INCR);
@@ -561,63 +599,133 @@ pub fn end_flat_shadow_pass() {
     }
 }
 
+/// Allocates a unique stencil ref (2..250) and marks all visible pixels of an outlined unit WITHOUT clearing stencil!
+pub fn begin_outline_mask_write() -> c_int {
+    let ref_id = NEXT_OUTLINE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let clamped = if ref_id >= 250 { 250 } else { ref_id };
+    unsafe {
+        rlDrawRenderBatchActive();
+        glEnable(GL_STENCIL_TEST);
+        glStencilFunc(GL_ALWAYS, clamped, 0xFF);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+    }
+    clamped
+}
+
+/// Switches stencil to draw ONLY pixels OUTSIDE the unit's full silhouette (`stencil != ref_id`).
+pub fn begin_outline_exterior_draw(ref_id: c_int) {
+    unsafe {
+        rlDrawRenderBatchActive();
+        glStencilFunc(GL_NOTEQUAL, ref_id, 0xFF);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+        rlDisableDepthMask();
+    }
+}
+
+pub fn end_outline_stencil() {
+    unsafe {
+        rlDrawRenderBatchActive();
+        rlEnableDepthMask();
+        glDisable(GL_STENCIL_TEST);
+        glCullFace(GL_BACK);
+    }
+}
+
 const FONT_BOLD_TTF: &[u8] = include_bytes!("../assets/fonts/AlegreyaSans-Bold.ttf");
 const FONT_MEDIUM_TTF: &[u8] = include_bytes!("../assets/fonts/AlegreyaSans-Medium.ttf");
 
-/// Crisp TrueType UI fonts (Alegreya Sans Bold & Medium) embedded directly in the binary,
-/// rasterized at high base resolution with bilinear filtering and full Spanish/Latin-1 glyphs.
+/// Triple-resolution TrueType UI fonts (20px / 36px / 64px) with mipmaps + trilinear filtering
+/// so 12-18px labels, 20-32px headers and 36-56px titles are always near 1:1 native sharpness!
 pub struct UiFonts {
-    pub bold: Font,
-    pub medium: Font,
+    pub bold_xs: Font,
+    pub medium_xs: Font,
+    pub bold_sm: Font,
+    pub medium_sm: Font,
+    pub bold_lg: Font,
+    pub medium_lg: Font,
 }
 
 impl UiFonts {
     pub fn load() -> Self {
-        let mut codepoints: Vec<c_int> = (32..=126).chain(160..=255).collect();
-        codepoints.push(0x2014); // em-dash '—'
+        // ASCII + Latin-1 + Latin Extended-A (supports EN, ES, PT-BR, FR, DE, PL, etc.)
+        let mut codepoints: Vec<c_int> = (32..=126).chain(160..=383).collect();
+        codepoints.push(0x2013);
+        codepoints.push(0x2014);
+        codepoints.push(0x2022);
         let ext = CString::new(".ttf").unwrap();
 
-        let load_one = |bytes: &[u8]| unsafe {
-            let font = LoadFontFromMemory(
+        let load_one = |bytes: &[u8], px: c_int| unsafe {
+            let mut font = LoadFontFromMemory(
                 ext.as_ptr(),
                 bytes.as_ptr(),
                 bytes.len() as c_int,
-                36,
+                px,
                 codepoints.as_ptr(),
                 codepoints.len() as c_int,
             );
-            SetTextureFilter(font.texture, TEXTURE_FILTER_BILINEAR);
+            GenTextureMipmaps(&mut font.texture);
+            SetTextureFilter(font.texture, TEXTURE_FILTER_TRILINEAR);
             font
         };
 
         Self {
-            bold: load_one(FONT_BOLD_TTF),
-            medium: load_one(FONT_MEDIUM_TTF),
+            bold_xs: load_one(FONT_BOLD_TTF, 20),
+            medium_xs: load_one(FONT_MEDIUM_TTF, 20),
+            bold_sm: load_one(FONT_BOLD_TTF, 36),
+            medium_sm: load_one(FONT_MEDIUM_TTF, 36),
+            bold_lg: load_one(FONT_BOLD_TTF, 64),
+            medium_lg: load_one(FONT_MEDIUM_TTF, 64),
+        }
+    }
+
+    #[inline]
+    fn pick_bold(&self, size: f32) -> Font {
+        if size <= 19.0 {
+            self.bold_xs
+        } else if size <= 34.0 {
+            self.bold_sm
+        } else {
+            self.bold_lg
+        }
+    }
+
+    #[inline]
+    fn pick_medium(&self, size: f32) -> Font {
+        if size <= 19.0 {
+            self.medium_xs
+        } else if size <= 34.0 {
+            self.medium_sm
+        } else {
+            self.medium_lg
         }
     }
 
     pub fn draw_bold(&self, text: &str, x: f32, y: f32, size: f32, color: Color) {
-        draw_font_shadowed(self.bold, text, x, y, size, 0.5, color);
+        draw_font_shadowed(self.pick_bold(size), text, x, y, size, 0.5, color);
     }
 
     pub fn draw_medium(&self, text: &str, x: f32, y: f32, size: f32, color: Color) {
-        draw_font_shadowed(self.medium, text, x, y, size, 0.4, color);
+        draw_font_shadowed(self.pick_medium(size), text, x, y, size, 0.4, color);
     }
 
     pub fn measure_bold(&self, text: &str, size: f32) -> f32 {
-        measure_font(self.bold, text, size, 0.5)
+        measure_font(self.pick_bold(size), text, size, 0.5)
     }
 
     pub fn measure_medium(&self, text: &str, size: f32) -> f32 {
-        measure_font(self.medium, text, size, 0.4)
+        measure_font(self.pick_medium(size), text, size, 0.4)
     }
 }
 
 impl Drop for UiFonts {
     fn drop(&mut self) {
         unsafe {
-            UnloadFont(self.bold);
-            UnloadFont(self.medium);
+            UnloadFont(self.bold_xs);
+            UnloadFont(self.medium_xs);
+            UnloadFont(self.bold_sm);
+            UnloadFont(self.medium_sm);
+            UnloadFont(self.bold_lg);
+            UnloadFont(self.medium_lg);
         }
     }
 }

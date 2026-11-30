@@ -1,14 +1,17 @@
 use boba_net::{NetEvent, NetHost, PeerHandle};
 use boba_protocol::{
-    CHANNEL_RELIABLE, CHANNEL_UNRELIABLE, ClientMessage, LobbySlotInfo, LobbyState,
-    MatchPlayerInfo, MyPlayerState, NUM_CHANNELS, NetProjectile, NetUnit, NetZone, PlayerCommand,
-    ServerMessage, TEAM_SIZE_3V3, WorldSnapshot, decode, encode,
+    CHANNEL_RELIABLE, CHANNEL_UNRELIABLE, ClientMessage, DISCOVERY_PORT, LAN_DISCOVERY_MAGIC,
+    LanDiscoveryPing, LanDiscoveryPong, LobbySlotInfo, LobbyState, MatchPlayerInfo, MyPlayerState,
+    NUM_CHANNELS, NetProjectile, NetRelic, NetUnit, NetZone, PlayerCommand, ServerMessage,
+    TEAM_SIZE_3V3, WorldSnapshot, decode, encode,
 };
 use boba_sim::{
-    BuffKind, ChampionId, FIXED_DT, GameMap, ProjectileKind, TICK_RATE, Team, UnitId, World,
+    BuffKind, ChampionId, FIXED_DT, GameMap, ProjectileKind, SimEvent, TICK_RATE, Team, UnitId,
+    World,
 };
 use glam::Vec2;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::net::UdpSocket;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
@@ -31,26 +34,30 @@ struct PeerSession {
     unit_id: Option<UnitId>,
     net_id: u32,
     last_cmd_seq: u32,
+    ping_timestamps: VecDeque<Instant>,
 }
 
 pub struct EmbeddedServer {
     stop: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
     pub port: u16,
+    pub server_name: String,
 }
 
 impl EmbeddedServer {
-    pub fn spawn(port: u16) -> Result<Self, String> {
+    pub fn spawn(port: u16, server_name: impl Into<String>) -> Result<Self, String> {
+        let server_name = sanitize_server_name(&server_name.into());
         // Bind eagerly on caller thread so port-bind errors are returned immediately!
         let host = NetHost::bind_server(port, MAX_PEERS, NUM_CHANNELS)?;
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = stop.clone();
+        let name_bg = server_name.clone();
 
         // Safety: NetHost is exclusively owned by the server thread once moved in.
         let handle = std::thread::Builder::new()
             .name(format!("boba-server-{port}"))
             .spawn(move || {
-                run_server_with_host(host, port, stop_bg, true);
+                run_server_with_host(host, port, name_bg, stop_bg, true);
             })
             .map_err(|e| format!("Failed to spawn embedded server thread: {e}"))?;
 
@@ -58,6 +65,7 @@ impl EmbeddedServer {
             stop,
             handle: Some(handle),
             port,
+            server_name,
         })
     }
 
@@ -75,19 +83,32 @@ impl Drop for EmbeddedServer {
     }
 }
 
-pub fn run_dedicated_server(port: u16) {
+pub fn run_dedicated_server(port: u16, server_name: impl Into<String>) {
+    let server_name = sanitize_server_name(&server_name.into());
     let host = NetHost::bind_server(port, MAX_PEERS, NUM_CHANNELS)
         .expect("Failed to start ENet server");
     let stop = Arc::new(AtomicBool::new(false));
-    run_server_with_host(host, port, stop, false);
+    run_server_with_host(host, port, server_name, stop, false);
 }
 
-fn run_server_with_host(mut host: NetHost, port: u16, stop: Arc<AtomicBool>, quiet: bool) {
+fn run_server_with_host(
+    mut host: NetHost,
+    port: u16,
+    server_name: String,
+    stop: Arc<AtomicBool>,
+    quiet: bool,
+) {
     if !quiet {
         println!(
-            "[BOBA-SERVER] Authoritative 3v3 ARAM server listening on UDP :{port} ({TICK_RATE} Hz)"
+            "[BOBA-SERVER] \"{server_name}\" listening on UDP :{port} ({TICK_RATE} Hz)"
         );
     }
+
+    // Optional non-blocking LAN discovery responder on UDP 7778
+    let discovery_sock = UdpSocket::bind(("0.0.0.0", DISCOVERY_PORT))
+        .ok()
+        .and_then(|s| s.set_nonblocking(true).ok().map(|_| s));
+    let mut disc_buf = [0u8; 256];
 
     let mut phase = MatchPhase::Lobby;
     let mut fill_bots = true;
@@ -104,6 +125,30 @@ fn run_server_with_host(mut host: NetHost, port: u16, stop: Arc<AtomicBool>, qui
     let mut next_tick = Instant::now();
 
     while !stop.load(Ordering::Relaxed) {
+        // 0. Answer LAN Discovery pings on UDP 7778 (zero blocking!)
+        if let Some(ref sock) = discovery_sock {
+            while let Ok((len, src)) = sock.recv_from(&mut disc_buf) {
+                if let Ok(ping) = decode::<LanDiscoveryPing>(&disc_buf[..len]) {
+                    if ping.magic == LAN_DISCOVERY_MAGIC {
+                        let pong = LanDiscoveryPong {
+                            magic: LAN_DISCOVERY_MAGIC,
+                            server_name: server_name.clone(),
+                            game_port: port,
+                            in_game: phase == MatchPhase::InGame,
+                            human_players: sessions.len().min(255) as u8,
+                            max_players: (TEAM_SIZE_3V3 * 2) as u8,
+                            fill_bots,
+                            match_time_secs: match_time_secs as u16,
+                            client_time_ms: ping.client_time_ms,
+                        };
+                        if let Ok(bytes) = encode(&pong) {
+                            let _ = sock.send_to(&bytes, src);
+                        }
+                    }
+                }
+            }
+        }
+
         // 1. Drain ENet events
         while let Some(event) = host.poll(0) {
             match event {
@@ -130,13 +175,14 @@ fn run_server_with_host(mut host: NetHost, port: u16, stop: Arc<AtomicBool>, qui
                         peer,
                         PeerSession {
                             slot_id,
-                            name: format!("Jugador {slot_id}"),
+                            name: format!("Player {slot_id}"),
                             team,
                             champion: default_champ,
                             ready: false,
                             unit_id: None,
                             net_id: 0,
                             last_cmd_seq: 0,
+                            ping_timestamps: VecDeque::with_capacity(8),
                         },
                     );
 
@@ -305,6 +351,39 @@ fn run_server_with_host(mut host: NetHost, port: u16, stop: Arc<AtomicBool>, qui
                                 apply_player_command(&mut world, uid, cmd);
                             }
                         }
+                        ClientMessage::SendPing { kind, pos } => {
+                            if phase != MatchPhase::InGame {
+                                continue;
+                            }
+                            let now_i = Instant::now();
+                            let relay_info = sessions.get_mut(&peer).and_then(|sess| {
+                                while sess
+                                    .ping_timestamps
+                                    .front()
+                                    .is_some_and(|&t| now_i.duration_since(t) > Duration::from_secs(6))
+                                {
+                                    sess.ping_timestamps.pop_front();
+                                }
+                                if sess.ping_timestamps.len() >= 5 {
+                                    return None;
+                                }
+                                sess.ping_timestamps.push_back(now_i);
+                                Some((sess.net_id, sess.team))
+                            });
+                            if let Some((sender_net_id, team)) = relay_info {
+                                let pmsg = ServerMessage::TeamPing {
+                                    sender_net_id,
+                                    team,
+                                    kind,
+                                    pos,
+                                };
+                                for (&other_peer, other_sess) in &sessions {
+                                    if other_sess.team == team {
+                                        send_msg_reliable(&mut host, other_peer, &pmsg);
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -341,7 +420,7 @@ fn run_server_with_host(mut host: NetHost, port: u16, stop: Arc<AtomicBool>, qui
                 }
 
                 if lobby_dirty && !sessions.is_empty() {
-                    let state = build_lobby_state(&sessions, fill_bots, countdown);
+                    let state = build_lobby_state(&server_name, &sessions, fill_bots, countdown);
                     let msg = ServerMessage::LobbyUpdate(state);
                     for &peer in sessions.keys() {
                         send_msg_reliable(&mut host, peer, &msg);
@@ -367,19 +446,52 @@ fn run_server_with_host(mut host: NetHost, port: u16, stop: Arc<AtomicBool>, qui
                                 host.send_reliable(peer, CHANNEL_RELIABLE, &bytes);
                             }
                         }
+                        // Send DeathRecap reliably to any human champion who died on this tick!
+                        for ev in &world.events {
+                            if let SimEvent::UnitDied { victim_net_id, .. } = *ev {
+                                for (&peer, sess) in &sessions {
+                                    if sess.net_id == victim_net_id {
+                                        if let Some(uid) = sess.unit_id {
+                                            if let Some(ref recap) = world.units[uid].last_death_recap {
+                                                send_msg_reliable(
+                                                    &mut host,
+                                                    peer,
+                                                    &ServerMessage::DeathRecap(recap.clone()),
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
-                    // 3b. Unreliable Sequenced 60 Hz WorldSnapshot
+                    // 3b. Unreliable Sequenced 60 Hz WorldSnapshot with Anti-Maphack Team Filtering!
                     let (blue_kills, red_kills) = compute_team_kills(&world);
-                    let units = collect_net_units(&world);
-                    let projectiles = collect_net_projectiles(&world);
+                    let blue_units = collect_net_units_for_team(&world, Team::Blue);
+                    let red_units = collect_net_units_for_team(&world, Team::Red);
+                    let blue_projs = collect_net_projectiles_for_team(&world, Team::Blue);
+                    let red_projs = collect_net_projectiles_for_team(&world, Team::Red);
                     let zones = collect_net_zones(&world);
+                    let relics: Vec<NetRelic> = world
+                        .relics
+                        .iter()
+                        .map(|r| NetRelic {
+                            pos: r.pos,
+                            available: r.available(),
+                            cooldown: r.cooldown,
+                        })
+                        .collect();
 
                     for (&peer, sess) in &sessions {
                         let my_state = sess
                             .unit_id
                             .map(|uid| build_my_player_state(&world, uid))
                             .unwrap_or_default();
+                        let (team_units, team_projs) = match sess.team {
+                            Team::Red => (&red_units, &red_projs),
+                            _ => (&blue_units, &blue_projs),
+                        };
 
                         let snap = ServerMessage::Snapshot(WorldSnapshot {
                             tick: world.tick,
@@ -387,9 +499,11 @@ fn run_server_with_host(mut host: NetHost, port: u16, stop: Arc<AtomicBool>, qui
                             match_time_secs,
                             blue_kills,
                             red_kills,
-                            units: units.clone(),
-                            projectiles: projectiles.clone(),
+                            winner: world.winner,
+                            units: team_units.clone(),
+                            projectiles: team_projs.clone(),
                             zones: zones.clone(),
+                            relics: relics.clone(),
                             my_state,
                         });
                         if let Ok(bytes) = encode(&snap) {
@@ -420,6 +534,8 @@ fn start_aram_match(
     fill_bots: bool,
 ) {
     *world = World::new(GameMap::aram_bridge());
+    world.spawn_map_objectives();
+    world.enable_waves = true;
     world.sparring_ai = fill_bots;
     roster.clear();
 
@@ -508,6 +624,7 @@ fn start_aram_match(
 }
 
 fn build_lobby_state(
+    server_name: &str,
     sessions: &HashMap<PeerHandle, PeerSession>,
     fill_bots: bool,
     countdown: Option<f32>,
@@ -558,6 +675,7 @@ fn build_lobby_state(
     }
 
     LobbyState {
+        server_name: server_name.to_string(),
         slots,
         fill_bots,
         countdown_secs: countdown,
@@ -577,8 +695,8 @@ fn apply_player_command(world: &mut World, uid: UnitId, cmd: PlayerCommand) {
                 world.order_attack_unit(uid, tid);
             }
         }
-        PlayerCommand::AttackMove(dest) => {
-            world.order_attack_move(uid, dest);
+        PlayerCommand::AttackMove { dest, on_cursor } => {
+            world.order_attack_move_with_mode(uid, dest, on_cursor);
         }
         PlayerCommand::CastSpell {
             slot,
@@ -594,10 +712,11 @@ fn apply_player_command(world: &mut World, uid: UnitId, cmd: PlayerCommand) {
     }
 }
 
-fn collect_net_units(world: &World) -> Vec<NetUnit> {
+fn collect_net_units_for_team(world: &World, viewer: Team) -> Vec<NetUnit> {
     world
         .units
         .values()
+        .filter(|u| world.vision.is_unit_visible_to(&world.map, viewer, u))
         .map(|u| {
             let (cc_flag, cc_rem_ms, cc_dur_ms) = match u.primary_cc {
                 Some((f, rem, dur)) => (
@@ -606,6 +725,17 @@ fn collect_net_units(world: &World) -> Vec<NetUnit> {
                     (dur * 1000.0).clamp(50.0, 65000.0) as u16,
                 ),
                 None => (0, 0, 0),
+            };
+            let laser_target_net_id = if matches!(u.kind, boba_sim::UnitKind::Turret { .. }) {
+                u.attack_target
+                    .and_then(|tid| world.units.get(tid).map(|t| t.net_id))
+            } else {
+                None
+            };
+            let (ult_cd, ult_max_cd) = if u.team == viewer && u.kind.is_champion() {
+                (u.spells.slots[3].cooldown, u.spells.slots[3].max_cooldown)
+            } else {
+                (0.0, 0.0)
             };
             NetUnit {
                 net_id: u.net_id,
@@ -621,6 +751,13 @@ fn collect_net_units(world: &World) -> Vec<NetUnit> {
                 shield: u.shields.total(),
                 mana: u.mana,
                 max_mana: u.max_mana(),
+                ad: u.stats.ad,
+                ap: u.stats.ap,
+                armor: u.stats.armor,
+                mr: u.stats.mr,
+                move_speed: u.stats.move_speed,
+                ult_cd,
+                ult_max_cd,
                 alive: u.alive,
                 respawn_timer: u.respawn_timer,
                 in_bush: u.in_bush,
@@ -632,6 +769,10 @@ fn collect_net_units(world: &World) -> Vec<NetUnit> {
                 cc_dur_ms,
                 hit_flash: u.hit_flash_timer > 0.0,
                 marked: u.buffs.has(BuffKind::MongoQMark),
+                structure_invulnerable: u.structure_invulnerable,
+                turret_heat: u.turret_ramp,
+                turret_reinforced: u.turret_reinforced,
+                laser_target_net_id,
                 kills: u.kills,
                 deaths: u.deaths,
             }
@@ -639,10 +780,11 @@ fn collect_net_units(world: &World) -> Vec<NetUnit> {
         .collect()
 }
 
-fn collect_net_projectiles(world: &World) -> Vec<NetProjectile> {
+fn collect_net_projectiles_for_team(world: &World, viewer: Team) -> Vec<NetProjectile> {
     world
         .projectiles
         .values()
+        .filter(|p| p.team == viewer || world.vision.is_point_visible_to(&world.map, viewer, p.pos))
         .map(|p| {
             let (dir, facing) = match p.kind {
                 ProjectileKind::Linear { dir, .. } => (dir, dir.y.atan2(dir.x)),
@@ -717,6 +859,11 @@ fn build_my_player_state(world: &World, uid: UnitId) -> MyPlayerState {
         attack_target_net_id: me
             .attack_target
             .and_then(|tid| world.units.get(tid).map(|t| t.net_id)),
+        buffered_slot: me.buffered_input.map(|b| b.slot),
+        cast_progress: me
+            .cast_state
+            .map(|c| (1.0 - c.remaining / c.duration.max(0.01)).clamp(0.0, 1.0))
+            .unwrap_or(0.0),
         kills: me.kills,
         deaths: me.deaths,
     }
@@ -765,6 +912,21 @@ fn sanitize_name(raw: &str) -> String {
         .to_string()
 }
 
+fn sanitize_server_name(raw: &str) -> String {
+    let s: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(28)
+        .collect::<String>()
+        .trim()
+        .to_string();
+    if s.is_empty() {
+        "Lumbridge Bridge".to_string()
+    } else {
+        s
+    }
+}
+
 fn send_msg_reliable(host: &mut NetHost, peer: PeerHandle, msg: &ServerMessage) {
     if let Ok(bytes) = encode(msg) {
         host.send_reliable(peer, CHANNEL_RELIABLE, &bytes);
@@ -779,7 +941,8 @@ mod tests {
     #[test]
     fn two_clients_complete_lobby_and_play_authoritative_match() {
         let port = 18777;
-        let mut server = EmbeddedServer::spawn(port).expect("spawn embedded server");
+        let mut server =
+            EmbeddedServer::spawn(port, "Test Bridge").expect("spawn embedded server");
 
         let mut c1 = NetHost::new_client(NUM_CHANNELS).unwrap();
         let p1 = c1.connect("127.0.0.1", port, NUM_CHANNELS).unwrap();
@@ -828,7 +991,14 @@ mod tests {
                                         c1.send_reliable(p1, CHANNEL_RELIABLE, &encode(&cmd).unwrap());
                                         c1.flush();
                                     }
-                                    assert_eq!(s.units.len(), 6);
+                                    // Blue sees its 3 teammates + 10 map structures (enemies in Red base are hidden by anti-maphack Fog of War!)
+                                    assert!(s.units.len() >= 13 && s.units.len() <= 16);
+                                    let red_champs_visible = s
+                                        .units
+                                        .iter()
+                                        .filter(|u| u.team == Team::Red && u.kind.is_champion())
+                                        .count();
+                                    assert_eq!(red_champs_visible, 0, "anti-maphack must hide enemies in Red fountain fog");
                                 }
                                 ServerMessage::Pong { client_time_ms, .. } => {
                                     assert_eq!(client_time_ms, 42);

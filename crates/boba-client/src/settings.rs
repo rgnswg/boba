@@ -1,0 +1,553 @@
+use crate::ffi::{
+    KEY_A, KEY_C, KEY_E, KEY_G, KEY_Q, KEY_R, KEY_S, KEY_SPACE, KEY_W, KEY_X, KEY_Y,
+};
+use crate::i18n::{Language, Locale};
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShadowQuality {
+    PlanarStencil,
+    SimpleDisc,
+    Off,
+}
+
+impl ShadowQuality {
+    pub fn label(self, loc: &Locale) -> &'static str {
+        match self {
+            ShadowQuality::PlanarStencil => loc.set_shadow_planar,
+            ShadowQuality::SimpleDisc => loc.set_shadow_disc,
+            ShadowQuality::Off => loc.set_shadow_off,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            ShadowQuality::PlanarStencil => ShadowQuality::SimpleDisc,
+            ShadowQuality::SimpleDisc => ShadowQuality::Off,
+            ShadowQuality::Off => ShadowQuality::PlanarStencil,
+        }
+    }
+
+    fn as_u8(self) -> u8 {
+        match self {
+            ShadowQuality::PlanarStencil => 2,
+            ShadowQuality::SimpleDisc => 1,
+            ShadowQuality::Off => 0,
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        match v {
+            0 => ShadowQuality::Off,
+            1 => ShadowQuality::SimpleDisc,
+            _ => ShadowQuality::PlanarStencil,
+        }
+    }
+}
+
+/// Ability casting behavior (configurable per-slot Q/W/E/R!).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CastMode {
+    SmartCast,
+    QuickWithIndicator,
+    NormalClick,
+}
+
+impl CastMode {
+    pub fn label(self, loc: &Locale) -> &'static str {
+        match self {
+            CastMode::SmartCast => loc.set_cast_smart,
+            CastMode::QuickWithIndicator => loc.set_cast_quick_ind,
+            CastMode::NormalClick => loc.set_cast_normal,
+        }
+    }
+
+    pub fn short_tag(self) -> &'static str {
+        match self {
+            CastMode::SmartCast => "SMART",
+            CastMode::QuickWithIndicator => "IND",
+            CastMode::NormalClick => "CLICK",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            CastMode::SmartCast => CastMode::QuickWithIndicator,
+            CastMode::QuickWithIndicator => CastMode::NormalClick,
+            CastMode::NormalClick => CastMode::SmartCast,
+        }
+    }
+
+    fn as_u8(self) -> u8 {
+        match self {
+            CastMode::SmartCast => 0,
+            CastMode::QuickWithIndicator => 1,
+            CastMode::NormalClick => 2,
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        match v {
+            0 => CastMode::SmartCast,
+            2 => CastMode::NormalClick,
+            _ => CastMode::QuickWithIndicator,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameDisplayMode {
+    ChampionName,
+    PlayerName,
+    Both,
+}
+
+impl NameDisplayMode {
+    pub fn label(self, loc: &Locale) -> &'static str {
+        match self {
+            NameDisplayMode::ChampionName => loc.set_name_champ,
+            NameDisplayMode::PlayerName => loc.set_name_player,
+            NameDisplayMode::Both => loc.set_name_both,
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            NameDisplayMode::ChampionName => NameDisplayMode::PlayerName,
+            NameDisplayMode::PlayerName => NameDisplayMode::Both,
+            NameDisplayMode::Both => NameDisplayMode::ChampionName,
+        }
+    }
+
+    fn as_u8(self) -> u8 {
+        match self {
+            NameDisplayMode::ChampionName => 0,
+            NameDisplayMode::PlayerName => 1,
+            NameDisplayMode::Both => 2,
+        }
+    }
+
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => NameDisplayMode::PlayerName,
+            2 => NameDisplayMode::Both,
+            _ => NameDisplayMode::ChampionName,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BindAction {
+    SpellQ,
+    SpellW,
+    SpellE,
+    SpellR,
+    AttackMove,
+    AttackMoveClick,
+    TargetChampionsOnly,
+    ShowRange,
+    Stop,
+    PingWheel,
+    CenterCamera,
+    ToggleCameraLock,
+}
+
+impl BindAction {
+    pub const ALL: [BindAction; 12] = [
+        BindAction::SpellQ,
+        BindAction::SpellW,
+        BindAction::SpellE,
+        BindAction::SpellR,
+        BindAction::AttackMove,
+        BindAction::AttackMoveClick,
+        BindAction::TargetChampionsOnly,
+        BindAction::ShowRange,
+        BindAction::Stop,
+        BindAction::PingWheel,
+        BindAction::CenterCamera,
+        BindAction::ToggleCameraLock,
+    ];
+
+    pub fn label(self, loc: &Locale) -> &'static str {
+        match self {
+            BindAction::SpellQ => loc.bind_spell_q,
+            BindAction::SpellW => loc.bind_spell_w,
+            BindAction::SpellE => loc.bind_spell_e,
+            BindAction::SpellR => loc.bind_spell_r,
+            BindAction::AttackMove => loc.bind_attack_move,
+            BindAction::AttackMoveClick => loc.bind_attack_move_click,
+            BindAction::TargetChampionsOnly => loc.bind_target_champs_only,
+            BindAction::ShowRange => loc.bind_show_range,
+            BindAction::Stop => loc.bind_stop,
+            BindAction::PingWheel => loc.bind_ping_wheel,
+            BindAction::CenterCamera => loc.bind_center_cam,
+            BindAction::ToggleCameraLock => loc.bind_lock_cam,
+        }
+    }
+}
+
+/// Rebindable Raylib keycodes (`0` means unbound).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyBindings {
+    pub spell_q: i32,
+    pub spell_w: i32,
+    pub spell_e: i32,
+    pub spell_r: i32,
+    pub attack_move: i32,
+    /// Instant Attack-Move without clicking (unbound by default!).
+    pub attack_move_click: i32,
+    /// Target Champions Only (default backtick / grave).
+    pub target_champions_only: i32,
+    pub show_range: i32,
+    pub stop: i32,
+    pub ping_wheel: i32,
+    pub center_camera: i32,
+    pub toggle_camera_lock: i32,
+}
+
+impl Default for KeyBindings {
+    fn default() -> Self {
+        Self {
+            spell_q: KEY_Q,
+            spell_w: KEY_W,
+            spell_e: KEY_E,
+            spell_r: KEY_R,
+            attack_move: KEY_A,
+            attack_move_click: 0, // Unbound by default as requested
+            target_champions_only: KEY_X, // Toggle switch on X by default!
+            show_range: KEY_C,            // Hold C to inspect attack range (LoL standard)
+            stop: KEY_S,
+            ping_wheel: KEY_G,
+            center_camera: KEY_SPACE,
+            toggle_camera_lock: KEY_Y,
+        }
+    }
+}
+
+impl KeyBindings {
+    pub fn get(&self, action: BindAction) -> i32 {
+        match action {
+            BindAction::SpellQ => self.spell_q,
+            BindAction::SpellW => self.spell_w,
+            BindAction::SpellE => self.spell_e,
+            BindAction::SpellR => self.spell_r,
+            BindAction::AttackMove => self.attack_move,
+            BindAction::AttackMoveClick => self.attack_move_click,
+            BindAction::TargetChampionsOnly => self.target_champions_only,
+            BindAction::ShowRange => self.show_range,
+            BindAction::Stop => self.stop,
+            BindAction::PingWheel => self.ping_wheel,
+            BindAction::CenterCamera => self.center_camera,
+            BindAction::ToggleCameraLock => self.toggle_camera_lock,
+        }
+    }
+
+    pub fn set(&mut self, action: BindAction, key: i32) {
+        if key != 0 {
+            for other in BindAction::ALL {
+                if other != action && self.get(other) == key {
+                    *self.get_mut(other) = 0;
+                }
+            }
+        }
+        *self.get_mut(action) = key;
+    }
+
+    fn get_mut(&mut self, action: BindAction) -> &mut i32 {
+        match action {
+            BindAction::SpellQ => &mut self.spell_q,
+            BindAction::SpellW => &mut self.spell_w,
+            BindAction::SpellE => &mut self.spell_e,
+            BindAction::SpellR => &mut self.spell_r,
+            BindAction::AttackMove => &mut self.attack_move,
+            BindAction::AttackMoveClick => &mut self.attack_move_click,
+            BindAction::TargetChampionsOnly => &mut self.target_champions_only,
+            BindAction::ShowRange => &mut self.show_range,
+            BindAction::Stop => &mut self.stop,
+            BindAction::PingWheel => &mut self.ping_wheel,
+            BindAction::CenterCamera => &mut self.center_camera,
+            BindAction::ToggleCameraLock => &mut self.toggle_camera_lock,
+        }
+    }
+
+    pub fn spell_key(&self, idx: usize) -> i32 {
+        match idx {
+            0 => self.spell_q,
+            1 => self.spell_w,
+            2 => self.spell_e,
+            _ => self.spell_r,
+        }
+    }
+}
+
+pub fn key_name(code: i32, unbound_label: &str) -> String {
+    match code {
+        0 => unbound_label.to_string(),
+        32 => "SPACE".to_string(),
+        39 => "'".to_string(),
+        44 => ",".to_string(),
+        45 => "-".to_string(),
+        46 => ".".to_string(),
+        47 => "/".to_string(),
+        48..=57 => ((code as u8) as char).to_string(),
+        59 => ";".to_string(),
+        61 => "=".to_string(),
+        65..=90 => ((code as u8) as char).to_string(),
+        91 => "[".to_string(),
+        92 => "\\".to_string(),
+        93 => "]".to_string(),
+        96 => "`".to_string(),
+        258 => "TAB".to_string(),
+        262 => "RIGHT".to_string(),
+        263 => "LEFT".to_string(),
+        264 => "DOWN".to_string(),
+        265 => "UP".to_string(),
+        290..=301 => format!("F{}", code - 289),
+        340 => "L-SHIFT".to_string(),
+        341 => "L-CTRL".to_string(),
+        342 => "L-ALT".to_string(),
+        344 => "R-SHIFT".to_string(),
+        345 => "R-CTRL".to_string(),
+        346 => "R-ALT".to_string(),
+        _ => format!("K{code}"),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct GameSettings {
+    pub language: Language,
+    pub fps_limit: u16,
+    pub fps_unlimited: bool,
+    pub vsync: bool,
+    pub borderless: bool,
+    pub ui_scale_pct: u16,
+    /// Cursor size multiplier in percent (65, 80, 100, 120, 140), default 80 (compact & agile).
+    pub cursor_scale_pct: u16,
+    pub shadows: ShadowQuality,
+    pub animated_env: bool,
+    pub eco_unfocused: bool,
+    /// Per-slot Q/W/E/R cast mode (so e.g. Q/W/E can be Smart Cast while R uses Indicator!).
+    pub cast_modes: [CastMode; 4],
+    pub attack_move_on_cursor: bool,
+    pub target_champs_only_toggle: bool,
+    pub minimap_right_click_move: bool,
+    pub name_display: NameDisplayMode,
+    pub keys: KeyBindings,
+    pub recent_servers: Vec<String>,
+}
+
+impl Default for GameSettings {
+    fn default() -> Self {
+        Self {
+            language: Language::En, // English default, switchable live!
+            fps_limit: 120,
+            fps_unlimited: false,
+            vsync: false,
+            borderless: false,
+            ui_scale_pct: 100,
+            cursor_scale_pct: 80,
+            shadows: ShadowQuality::PlanarStencil,
+            animated_env: true,
+            eco_unfocused: true,
+            cast_modes: [CastMode::QuickWithIndicator; 4],
+            attack_move_on_cursor: true,
+            target_champs_only_toggle: true,
+            minimap_right_click_move: true,
+            name_display: NameDisplayMode::ChampionName,
+            keys: KeyBindings::default(),
+            recent_servers: Vec::new(),
+        }
+    }
+}
+
+impl GameSettings {
+    pub const FPS_MIN: u16 = 30;
+    pub const FPS_MAX: u16 = 300;
+    pub const FPS_CHECKPOINTS: [u16; 6] = [30, 60, 120, 144, 240, 300];
+
+    #[inline]
+    pub fn loc(&self) -> &'static Locale {
+        self.language.locale()
+    }
+
+    pub fn target_fps(&self) -> i32 {
+        if self.fps_unlimited {
+            0
+        } else {
+            self.fps_limit.clamp(Self::FPS_MIN, Self::FPS_MAX) as i32
+        }
+    }
+
+    pub fn record_recent_server(&mut self, addr: &str) {
+        let clean = addr.trim();
+        if clean.is_empty() {
+            return;
+        }
+        self.recent_servers.retain(|x| x != clean);
+        self.recent_servers.insert(0, clean.to_string());
+        self.recent_servers.truncate(4);
+        self.save();
+    }
+
+    fn config_path() -> PathBuf {
+        PathBuf::from("boba_settings.cfg")
+    }
+
+    pub fn load() -> Self {
+        let mut s = Self::default();
+        let Ok(txt) = fs::read_to_string(Self::config_path()) else {
+            return s;
+        };
+        for line in txt.lines() {
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
+            let k = k.trim();
+            let v = v.trim();
+            match k {
+                "lang" => s.language = Language::from_code(v),
+                "fps_cap" => {
+                    if let Ok(n) = v.parse::<i32>() {
+                        if n <= 0 {
+                            s.fps_unlimited = true;
+                        } else {
+                            s.fps_unlimited = false;
+                            s.fps_limit = (n as u16).clamp(Self::FPS_MIN, Self::FPS_MAX);
+                        }
+                    }
+                }
+                "fps_limit" => {
+                    if let Ok(n) = v.parse::<u16>() {
+                        s.fps_limit = n.clamp(Self::FPS_MIN, Self::FPS_MAX);
+                    }
+                }
+                "fps_unlimited" => s.fps_unlimited = v == "1" || v == "true",
+                "vsync" => s.vsync = v == "1" || v == "true",
+                "borderless" => s.borderless = v == "1" || v == "true",
+                "ui_scale_pct" => {
+                    if let Ok(p) = v.parse::<u16>() {
+                        s.ui_scale_pct = p.clamp(75, 160);
+                    }
+                }
+                "cursor_scale_pct" => {
+                    if let Ok(p) = v.parse::<u16>() {
+                        s.cursor_scale_pct = p.clamp(55, 160);
+                    }
+                }
+                "shadows" => {
+                    if let Ok(n) = v.parse::<u8>() {
+                        s.shadows = ShadowQuality::from_u8(n);
+                    }
+                }
+                "animated_env" => s.animated_env = v == "1" || v == "true",
+                "eco_unfocused" => s.eco_unfocused = v == "1" || v == "true",
+                "cast_mode" => {
+                    if let Ok(n) = v.parse::<u8>() {
+                        s.cast_modes = [CastMode::from_u8(n); 4];
+                    }
+                }
+                "cast_q" => if let Ok(n) = v.parse::<u8>() { s.cast_modes[0] = CastMode::from_u8(n); },
+                "cast_w" => if let Ok(n) = v.parse::<u8>() { s.cast_modes[1] = CastMode::from_u8(n); },
+                "cast_e" => if let Ok(n) = v.parse::<u8>() { s.cast_modes[2] = CastMode::from_u8(n); },
+                "cast_r" => if let Ok(n) = v.parse::<u8>() { s.cast_modes[3] = CastMode::from_u8(n); },
+                "attack_move_cursor" => s.attack_move_on_cursor = v == "1" || v == "true",
+                "tco_toggle" => s.target_champs_only_toggle = v == "1" || v == "true",
+                "minimap_move" => s.minimap_right_click_move = v == "1" || v == "true",
+                "name_display" => {
+                    if let Ok(n) = v.parse::<u8>() {
+                        s.name_display = NameDisplayMode::from_u8(n);
+                    }
+                }
+                "key_q" => if let Ok(n) = v.parse::<i32>() { s.keys.spell_q = n.max(0); },
+                "key_w" => if let Ok(n) = v.parse::<i32>() { s.keys.spell_w = n.max(0); },
+                "key_e" => if let Ok(n) = v.parse::<i32>() { s.keys.spell_e = n.max(0); },
+                "key_r" => if let Ok(n) = v.parse::<i32>() { s.keys.spell_r = n.max(0); },
+                "key_attack_move" => if let Ok(n) = v.parse::<i32>() { s.keys.attack_move = n.max(0); },
+                "key_attack_move_click" => if let Ok(n) = v.parse::<i32>() { s.keys.attack_move_click = n.max(0); },
+                "key_tco" => if let Ok(n) = v.parse::<i32>() { s.keys.target_champions_only = n.max(0); },
+                "key_show_range" => if let Ok(n) = v.parse::<i32>() { s.keys.show_range = n.max(0); },
+                "key_stop" => if let Ok(n) = v.parse::<i32>() { s.keys.stop = n.max(0); },
+                "key_ping_wheel" => if let Ok(n) = v.parse::<i32>() { s.keys.ping_wheel = n.max(0); },
+                "key_center_cam" => if let Ok(n) = v.parse::<i32>() { s.keys.center_camera = n.max(0); },
+                "key_lock_cam" => if let Ok(n) = v.parse::<i32>() { s.keys.toggle_camera_lock = n.max(0); },
+                "recent_servers" => {
+                    s.recent_servers = v
+                        .split(',')
+                        .map(|x| x.trim().to_string())
+                        .filter(|x| !x.is_empty())
+                        .take(4)
+                        .collect();
+                }
+                _ => {}
+            }
+        }
+        s
+    }
+
+    pub fn save(&self) {
+        let recents = self.recent_servers.join(",");
+        let body = format!(
+            "lang={}\nfps_limit={}\nfps_unlimited={}\nvsync={}\nborderless={}\nui_scale_pct={}\ncursor_scale_pct={}\nshadows={}\nanimated_env={}\neco_unfocused={}\ncast_q={}\ncast_w={}\ncast_e={}\ncast_r={}\nattack_move_cursor={}\ntco_toggle={}\nminimap_move={}\nname_display={}\nkey_q={}\nkey_w={}\nkey_e={}\nkey_r={}\nkey_attack_move={}\nkey_attack_move_click={}\nkey_tco={}\nkey_show_range={}\nkey_stop={}\nkey_ping_wheel={}\nkey_center_cam={}\nkey_lock_cam={}\nrecent_servers={}\n",
+            self.language.code(),
+            self.fps_limit.clamp(Self::FPS_MIN, Self::FPS_MAX),
+            u8::from(self.fps_unlimited),
+            u8::from(self.vsync),
+            u8::from(self.borderless),
+            self.ui_scale_pct,
+            self.cursor_scale_pct,
+            self.shadows.as_u8(),
+            u8::from(self.animated_env),
+            u8::from(self.eco_unfocused),
+            self.cast_modes[0].as_u8(),
+            self.cast_modes[1].as_u8(),
+            self.cast_modes[2].as_u8(),
+            self.cast_modes[3].as_u8(),
+            u8::from(self.attack_move_on_cursor),
+            u8::from(self.target_champs_only_toggle),
+            u8::from(self.minimap_right_click_move),
+            self.name_display.as_u8(),
+            self.keys.spell_q,
+            self.keys.spell_w,
+            self.keys.spell_e,
+            self.keys.spell_r,
+            self.keys.attack_move,
+            self.keys.attack_move_click,
+            self.keys.target_champions_only,
+            self.keys.show_range,
+            self.keys.stop,
+            self.keys.ping_wheel,
+            self.keys.center_camera,
+            self.keys.toggle_camera_lock,
+            recents,
+        );
+        let _ = fs::write(Self::config_path(), body);
+    }
+
+    pub fn cycle_ui_scale(&mut self) {
+        self.ui_scale_pct = match self.ui_scale_pct {
+            0..=90 => 100,
+            91..=108 => 115,
+            109..=122 => 130,
+            123..=140 => 150,
+            _ => 85,
+        };
+    }
+
+    pub fn cycle_cursor_scale(&mut self) {
+        self.cursor_scale_pct = match self.cursor_scale_pct {
+            0..=72 => 80,
+            73..=90 => 100,
+            91..=110 => 120,
+            111..=130 => 140,
+            _ => 65,
+        };
+    }
+
+    pub fn effective_ui_scale(&self, screen_w: i32, screen_h: i32) -> f32 {
+        let h_scale = (screen_h as f32 / 720.0).clamp(0.85, 2.25);
+        let w_scale = (screen_w as f32 / 1280.0).clamp(0.85, 2.25);
+        let base = h_scale.min(w_scale);
+        (base * (self.ui_scale_pct as f32 / 100.0)).clamp(0.75, 2.6)
+    }
+}

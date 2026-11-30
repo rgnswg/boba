@@ -3,7 +3,7 @@ pub mod sylva;
 pub mod valkor;
 
 use crate::events::ProjectileVisual;
-use crate::spells::{IndicatorShape, SpellSlot, SpellSpec};
+use crate::spells::{IndicatorShape, SpellSlot, SpellSpec, SpellTargetRule};
 use crate::stats::BaseStats;
 use crate::world::{UnitId, World};
 use glam::Vec2;
@@ -107,6 +107,8 @@ pub struct ChampionMeta {
     /// `None` for melee attacks; `Some((speed, visual))` for ranged basic attacks.
     pub attack_projectile: Option<(f32, ProjectileVisual)>,
     pub radius: f32,
+    /// When true, this champion permanently ignores unit-unit collision / minion block (like Fizz/Kassadin).
+    pub ghosted_passive: bool,
     pub height_scale: f32,
     pub body_width: f32,
     pub primary_rgb: [u8; 3],
@@ -133,10 +135,10 @@ impl ChampionMeta {
 }
 
 pub const PLACEHOLDER_SPELLS: [SpellSpec; 4] = [
-    SpellSpec { name: "Q (Etapa 5)", mana_cost: 40.0, base_cd: 6.0, cast_time: 0.12, range: 9.0, is_movement: false, indicator: IndicatorShape::Line { range: 9, width_cm: 60 } },
-    SpellSpec { name: "W (Etapa 5)", mana_cost: 50.0, base_cd: 10.0, cast_time: 0.0, range: 6.0, is_movement: false, indicator: IndicatorShape::SelfCircle { radius_cm: 320 } },
-    SpellSpec { name: "E (Etapa 5)", mana_cost: 50.0, base_cd: 12.0, cast_time: 0.12, range: 8.0, is_movement: false, indicator: IndicatorShape::Line { range: 8, width_cm: 70 } },
-    SpellSpec { name: "R (Etapa 5)", mana_cost: 100.0, base_cd: 45.0, cast_time: 0.2, range: 10.0, is_movement: false, indicator: IndicatorShape::CircleAoe { range: 10, radius_cm: 300 } },
+    SpellSpec { name: "Q (Etapa 5)", mana_cost: 40.0, base_cd: 6.0, cast_time: 0.12, range: 9.0, is_movement: false, target_rule: SpellTargetRule::Free, indicator: IndicatorShape::Line { range: 9, width_cm: 60 } },
+    SpellSpec { name: "W (Etapa 5)", mana_cost: 50.0, base_cd: 10.0, cast_time: 0.0, range: 6.0, is_movement: false, target_rule: SpellTargetRule::Free, indicator: IndicatorShape::SelfCircle { radius_cm: 320 } },
+    SpellSpec { name: "E (Etapa 5)", mana_cost: 50.0, base_cd: 12.0, cast_time: 0.12, range: 8.0, is_movement: false, target_rule: SpellTargetRule::Free, indicator: IndicatorShape::Line { range: 8, width_cm: 70 } },
+    SpellSpec { name: "R (Etapa 5)", mana_cost: 100.0, base_cd: 45.0, cast_time: 0.2, range: 10.0, is_movement: false, target_rule: SpellTargetRule::Free, indicator: IndicatorShape::CircleAoe { range: 10, radius_cm: 300 } },
 ];
 
 /// Executes a completed spell cast on the authoritative world.
@@ -197,12 +199,13 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
             mr: 32.0,
             attack_speed: 0.85,
             attack_windup: 0.22,
-            attack_range: 1.8,
+            attack_range: 1.15,
             move_speed: 6.4,
             crit_chance: 0.0,
         },
         attack_projectile: None,
         radius: 0.65,
+        ghosted_passive: false,
         height_scale: 1.0,
         body_width: 1.0,
         primary_rgb: [195, 58, 48],
@@ -225,12 +228,13 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
             mr: 38.0,
             attack_speed: 0.72,
             attack_windup: 0.25,
-            attack_range: 1.9,
+            attack_range: 1.10,
             move_speed: 6.0,
             crit_chance: 0.0,
         },
         attack_projectile: None,
         radius: 0.74,
+        ghosted_passive: false,
         height_scale: 1.08,
         body_width: 1.08,
         primary_rgb: [82, 118, 168],
@@ -253,12 +257,13 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
             mr: 34.0,
             attack_speed: 0.70,
             attack_windup: 0.26,
-            attack_range: 2.0,
+            attack_range: 1.25,
             move_speed: 5.9,
             crit_chance: 0.0,
         },
         attack_projectile: None,
         radius: 0.76,
+        ghosted_passive: false,
         height_scale: 1.12,
         body_width: 1.14,
         primary_rgb: [88, 112, 74],
@@ -287,6 +292,7 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
         },
         attack_projectile: Some((26.0, ProjectileVisual::FrostArrow)),
         radius: 0.58,
+        ghosted_passive: false,
         height_scale: 0.98,
         body_width: 0.90,
         primary_rgb: [64, 152, 212],
@@ -315,6 +321,7 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
         },
         attack_projectile: Some((30.0, ProjectileVisual::Bullet)),
         radius: 0.60,
+        ghosted_passive: false,
         height_scale: 0.86,
         body_width: 1.08,
         primary_rgb: [176, 110, 56],
@@ -343,6 +350,7 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
         },
         attack_projectile: Some((22.0, ProjectileVisual::FireBolt)),
         radius: 0.56,
+        ghosted_passive: false,
         height_scale: 0.96,
         body_width: 0.90,
         primary_rgb: [224, 88, 36],
@@ -371,6 +379,7 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
         },
         attack_projectile: Some((22.0, ProjectileVisual::StormOrb)),
         radius: 0.58,
+        ghosted_passive: false,
         height_scale: 1.02,
         body_width: 0.94,
         primary_rgb: [92, 82, 198],
@@ -393,12 +402,13 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
             mr: 32.0,
             attack_speed: 0.90,
             attack_windup: 0.18,
-            attack_range: 1.8,
+            attack_range: 1.00,
             move_speed: 6.6,
             crit_chance: 0.10,
         },
         attack_projectile: None,
         radius: 0.56,
+        ghosted_passive: false,
         height_scale: 0.97,
         body_width: 0.88,
         primary_rgb: [112, 34, 72],
@@ -427,6 +437,7 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
         },
         attack_projectile: Some((22.0, ProjectileVisual::SunBolt)),
         radius: 0.58,
+        ghosted_passive: false,
         height_scale: 1.00,
         body_width: 0.90,
         primary_rgb: [226, 184, 76],
@@ -449,12 +460,13 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
             mr: 34.0,
             attack_speed: 0.72,
             attack_windup: 0.26,
-            attack_range: 2.1,
+            attack_range: 1.40,
             move_speed: 6.0,
             crit_chance: 0.0,
         },
         attack_projectile: None,
         radius: 0.74,
+        ghosted_passive: false,
         height_scale: 1.12,
         body_width: 1.12,
         primary_rgb: [46, 118, 98],

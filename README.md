@@ -31,6 +31,13 @@ sudo apt update && sudo apt install -y build-essential pkg-config libenet-dev li
 brew install raylib enet pkg-config
 ```
 
+### Windows (compilar `.exe` standalone desde macOS o Linux)
+```bash
+# 1 sola vez: instalar mingw-w64 (brew install mingw-w64 / sudo apt install mingw-w64)
+./scripts/build-windows.sh
+```
+Genera **`dist/boba-windows-x64.zip`** con `boba.exe` y `boba-server.exe` 100% autocontenidos (sin `.dll` sueltas ni instaladores: doble click y a jugar). También se generan automáticamente como artifacts en **GitHub Actions** (`.github/workflows/build.yml`).
+
 ---
 
 ## Cómo jugar con amigos ahora mismo

@@ -1,39 +1,60 @@
+use std::env;
 use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=BOBA_WIN_DEPS_DIR");
     println!("cargo:rustc-check-cfg=cfg(raylib_mesh_v6)");
     println!("cargo:rustc-check-cfg=cfg(raylib_mesh_v55)");
     println!("cargo:rustc-check-cfg=cfg(raylib_legacy_mouse_ray)");
 
-    if cfg!(target_os = "macos") {
-        println!("cargo:rustc-link-lib=framework=OpenGL");
-    } else if cfg!(target_os = "linux") {
-        println!("cargo:rustc-link-lib=GL");
-    }
-
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let mut include_paths: Vec<PathBuf> = Vec::new();
     let mut version_hint = String::new();
 
-    if let Ok(lib) = pkg_config::Config::new().probe("raylib") {
-        version_hint = lib.version;
-        include_paths = lib.include_paths;
+    if target_os == "windows" {
+        let deps_dir = env::var("BOBA_WIN_DEPS_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("target/win64-deps"));
+        println!(
+            "cargo:rustc-link-search=native={}",
+            deps_dir.join("lib").display()
+        );
+        // Link static raylib BEFORE Win32 user32/gdi32 so Raylib's CloseWindow/ShowCursor win!
+        println!("cargo:rustc-link-lib=static=raylib");
+        println!("cargo:rustc-link-lib=opengl32");
+        println!("cargo:rustc-link-lib=gdi32");
+        println!("cargo:rustc-link-lib=winmm");
+        println!("cargo:rustc-link-lib=shell32");
+        println!("cargo:rustc-link-lib=user32");
+        include_paths.push(deps_dir.join("include"));
     } else {
-        if cfg!(target_os = "macos") {
-            println!("cargo:rustc-link-search=native=/opt/homebrew/lib");
-            println!("cargo:rustc-link-search=native=/usr/local/lib");
-            include_paths.push(PathBuf::from("/opt/homebrew/include"));
-            include_paths.push(PathBuf::from("/usr/local/include"));
-        } else if cfg!(target_os = "linux") {
-            include_paths.push(PathBuf::from("/usr/include"));
-            include_paths.push(PathBuf::from("/usr/local/include"));
-            println!("cargo:rustc-link-lib=m");
-            println!("cargo:rustc-link-lib=pthread");
-            println!("cargo:rustc-link-lib=dl");
-            println!("cargo:rustc-link-lib=rt");
-            println!("cargo:rustc-link-lib=X11");
+        if target_os == "macos" {
+            println!("cargo:rustc-link-lib=framework=OpenGL");
+        } else if target_os == "linux" {
+            println!("cargo:rustc-link-lib=GL");
         }
-        println!("cargo:rustc-link-lib=raylib");
+
+        if let Ok(lib) = pkg_config::Config::new().probe("raylib") {
+            version_hint = lib.version;
+            include_paths = lib.include_paths;
+        } else {
+            if target_os == "macos" {
+                println!("cargo:rustc-link-search=native=/opt/homebrew/lib");
+                println!("cargo:rustc-link-search=native=/usr/local/lib");
+                include_paths.push(PathBuf::from("/opt/homebrew/include"));
+                include_paths.push(PathBuf::from("/usr/local/include"));
+            } else if target_os == "linux" {
+                include_paths.push(PathBuf::from("/usr/include"));
+                include_paths.push(PathBuf::from("/usr/local/include"));
+                println!("cargo:rustc-link-lib=m");
+                println!("cargo:rustc-link-lib=pthread");
+                println!("cargo:rustc-link-lib=dl");
+                println!("cargo:rustc-link-lib=rt");
+                println!("cargo:rustc-link-lib=X11");
+            }
+            println!("cargo:rustc-link-lib=raylib");
+        }
     }
 
     // Detect exact Raylib Mesh ABI (5.0 vs 5.5 vs 6.0+) & GetScreenToWorldRay availability
@@ -48,7 +69,6 @@ fn main() {
                 is_v6 = true;
                 is_v55 = false;
             } else if src.contains("Matrix *boneMatrices;") {
-                // Raylib 5.5 added `Matrix *boneMatrices` + `int boneCount` inside `struct Mesh`
                 is_v6 = false;
                 is_v55 = true;
             } else {

@@ -3,9 +3,13 @@ use crate::events::{DamageRequest, DamageType, ProjectileVisual, SimEvent, ZoneV
 use crate::projectiles::{ProjectileEffect, ProjectileHitFilter};
 use crate::spells::{
     ForcedMove, ForcedMoveArrival, ForcedMoveKind, IndicatorShape, SpellSlot, SpellSpec,
+    SpellTargetRule,
 };
-use crate::world::{UnitId, World};
+use crate::world::{UnitId, UnitKind, World};
 use glam::Vec2;
+
+/// Maximum recast dash range for Mongo Q2 (Resonating Strike style, slightly wider than Q1's 11.5m).
+pub const Q2_RECAST_RANGE: f32 = 14.0;
 
 pub const SPELLS: [SpellSpec; 4] = [
     SpellSpec {
@@ -15,6 +19,7 @@ pub const SPELLS: [SpellSpec; 4] = [
         cast_time: 0.14,
         range: 11.5,
         is_movement: false,
+        target_rule: SpellTargetRule::Free,
         indicator: IndicatorShape::Line { range: 12, width_cm: 110 },
     },
     SpellSpec {
@@ -24,6 +29,7 @@ pub const SPELLS: [SpellSpec; 4] = [
         cast_time: 0.0,
         range: 8.5,
         is_movement: true,
+        target_rule: SpellTargetRule::AllyUnitOrSelf,
         indicator: IndicatorShape::Targeted { range: 9 },
     },
     SpellSpec {
@@ -33,6 +39,7 @@ pub const SPELLS: [SpellSpec; 4] = [
         cast_time: 0.08,
         range: 3.8,
         is_movement: false,
+        target_rule: SpellTargetRule::Free,
         indicator: IndicatorShape::SelfCircle { radius_cm: 380 },
     },
     SpellSpec {
@@ -42,6 +49,7 @@ pub const SPELLS: [SpellSpec; 4] = [
         cast_time: 0.16,
         range: 3.4,
         is_movement: false,
+        target_rule: SpellTargetRule::EnemyChampion,
         indicator: IndicatorShape::Targeted { range: 4 },
     },
 ];
@@ -81,16 +89,17 @@ fn cast_q(world: &mut World, caster: UnitId, target_pos: Vec2) {
     let Some(u) = world.units.get(caster) else { return };
     let origin = u.pos;
     let ad = u.stats.ad;
+    let q_slot = u.spells.slots[SpellSlot::Q.index()];
+    let was_recast_window = q_slot.recast_timer > 0.0;
 
-    // Check if Q2 recast is active and marked target is still alive!
-    let recast_target = u.spells.slots[SpellSlot::Q.index()]
-        .recast_target
-        .filter(|&tid| {
-            world
-                .units
-                .get(tid)
-                .is_some_and(|t| t.alive && t.buffs.find_by_source(BuffKind::MongoQMark, caster))
-        });
+    // Check if Q2 recast is active, marked target is still alive, and within Q2 max range!
+    let recast_target = q_slot.recast_target.filter(|&tid| {
+        world.units.get(tid).is_some_and(|t| {
+            t.alive
+                && t.buffs.find_by_source(BuffKind::MongoQMark, caster)
+                && origin.distance(t.pos) <= Q2_RECAST_RANGE
+        })
+    });
 
     if let Some(tid) = recast_target {
         let dest = world.units[tid].pos;
@@ -119,6 +128,16 @@ fn cast_q(world: &mut World, caster: UnitId, target_pos: Vec2) {
         return;
     }
 
+    // Defense-in-depth: if Q was invoked as a recast but the marked target already died,
+    // clear the stale recast window and NEVER fall through into firing a free Q1!
+    if was_recast_window {
+        if let Some(me) = world.units.get_mut(caster) {
+            me.spells.slots[SpellSlot::Q.index()].recast_timer = 0.0;
+            me.spells.slots[SpellSlot::Q.index()].recast_target = None;
+        }
+        return;
+    }
+
     // Q1: Sonic Wave linear skillshot
     let dir = (target_pos - origin).normalize_or_zero();
     let dir = if dir.length_squared() > 0.0 {
@@ -143,66 +162,58 @@ fn cast_q(world: &mut World, caster: UnitId, target_pos: Vec2) {
     );
 }
 
-fn cast_w(world: &mut World, caster: UnitId, target_pos: Vec2, target_unit: Option<UnitId>) {
+fn cast_w(world: &mut World, caster: UnitId, _target_pos: Vec2, target_unit: Option<UnitId>) {
     let Some(u) = world.units.get(caster) else { return };
     let origin = u.pos;
     let my_team = u.team;
+    let my_radius = u.radius;
     let shield_amount = 105.0 + u.stats.ap * 0.5 + u.stats.max_hp * 0.06;
 
-    // Pick targeted ally or closest ally near cursor within range
-    let ally = target_unit
-        .filter(|&id| {
-            id != caster
-                && world
-                    .units
-                    .get(id)
-                    .is_some_and(|a| a.alive && a.team == my_team && a.pos.distance(origin) <= SPELLS[1].range + 0.5)
-        })
-        .or_else(|| {
-            world
-                .units
-                .iter()
-                .filter(|&(id, a)| {
-                    id != caster
-                        && a.alive
-                        && a.team == my_team
-                        && a.pos.distance(origin) <= SPELLS[1].range
-                        && a.pos.distance(target_pos) <= 2.6
-                })
-                .min_by(|(_, a), (_, b)| {
-                    a.pos
-                        .distance_squared(target_pos)
-                        .total_cmp(&b.pos.distance_squared(target_pos))
-                })
-                .map(|(id, _)| id)
-        });
-
-    if let Some(ally_id) = ally {
-        let dest = world.units[ally_id].pos;
-        let dist = origin.distance(dest).max(0.1);
-        let speed = 24.0;
-        let dur = (dist / speed).clamp(0.08, 0.55);
+    // Must explicitly target self (hover self / Alt+W) or a living allied champion/minion in range!
+    let Some(tid) = target_unit else { return };
+    if tid == caster {
         if let Some(me) = world.units.get_mut(caster) {
             me.shields.add(ShieldKind::All, shield_amount, 2.5);
-            me.path.clear();
-            me.path_index = 0;
-            me.forced_move = Some(ForcedMove {
-                kind: ForcedMoveKind::Dash,
-                start: origin,
-                dest,
-                speed,
-                elapsed: 0.0,
-                duration: dur,
-                arc_height: 0.35,
-                can_cross_walls: true,
-                follow_target: Some(ally_id),
-                source: Some(caster),
-                on_complete: ForcedMoveArrival::MongoWShield { ally: Some(ally_id) },
-            });
         }
-    } else if let Some(me) = world.units.get_mut(caster) {
-        // Self-cast safeguard shield
+        return;
+    }
+
+    let valid_ally = world.units.get(tid).is_some_and(|a| {
+        a.alive
+            && a.team == my_team
+            && !a.kind.is_structure()
+            && a.pos.distance(origin) <= SPELLS[1].range + my_radius + a.radius
+    });
+    if !valid_ally {
+        return;
+    }
+
+    let dest = world.units[tid].pos;
+    let dist = origin.distance(dest).max(0.1);
+    let speed = 24.0;
+    let dur = (dist / speed).clamp(0.08, 0.55);
+    if let Some(me) = world.units.get_mut(caster) {
         me.shields.add(ShieldKind::All, shield_amount, 2.5);
+        me.path.clear();
+        me.path_index = 0;
+        // Dashing to an ally via W releases any previous enemy auto-attack lock so Mongo doesn't turn back!
+        me.attack_target = None;
+        me.attack_move_dest = None;
+        me.windup_remaining = 0.0;
+        me.windup_target = None;
+        me.forced_move = Some(ForcedMove {
+            kind: ForcedMoveKind::Dash,
+            start: origin,
+            dest,
+            speed,
+            elapsed: 0.0,
+            duration: dur,
+            arc_height: 0.35,
+            can_cross_walls: true,
+            follow_target: Some(tid),
+            source: Some(caster),
+            on_complete: ForcedMoveArrival::MongoWShield { ally: Some(tid) },
+        });
     }
 }
 
@@ -233,37 +244,25 @@ fn cast_e(world: &mut World, caster: UnitId) {
     });
 }
 
-fn cast_r(world: &mut World, caster: UnitId, target_pos: Vec2, target_unit: Option<UnitId>) {
+fn cast_r(world: &mut World, caster: UnitId, _target_pos: Vec2, target_unit: Option<UnitId>) {
     let Some(u) = world.units.get(caster) else { return };
     let origin = u.pos;
     let team = u.team;
     let ad = u.stats.ad;
     let max_range = SPELLS[3].range + u.radius;
 
-    // Select hovered enemy or nearest enemy to cursor within kick range
-    let victim = target_unit
-        .filter(|&id| {
-            world.units.get(id).is_some_and(|e| {
-                e.alive && e.team != team && e.pos.distance(origin) <= max_range + e.radius
-            })
+    // Strictly target enemy champions (or Practice Dummy in Sandbox) — NEVER minions or structures!
+    let victim = target_unit.filter(|&id| {
+        world.units.get(id).is_some_and(|e| {
+            e.alive
+                && e.team != team
+                && (e.kind.is_champion() || e.kind == UnitKind::Dummy)
+                && e.pos.distance(origin) <= max_range + e.radius + 0.5
         })
-        .or_else(|| {
-            world
-                .units
-                .iter()
-                .filter(|&(_, e)| {
-                    e.alive && e.team != team && e.pos.distance(origin) <= max_range + e.radius
-                })
-                .min_by(|(_, a), (_, b)| {
-                    a.pos
-                        .distance_squared(target_pos)
-                        .total_cmp(&b.pos.distance_squared(target_pos))
-                })
-                .map(|(id, _)| id)
-        });
+    });
 
     let Some(vid) = victim else {
-        // Refund cooldown if no enemy in range
+        // Refund cooldown if enemy blinked out of range during 0.16s cast windup
         if let Some(me) = world.units.get_mut(caster) {
             me.spells.slots[SpellSlot::R.index()].cooldown = 0.0;
         }

@@ -1,11 +1,11 @@
 use crate::ffi::{
     Color, DrawMesh, Material, Matrix, Mesh, RL_TRIANGLES, UnloadMesh, begin_outline_exterior_draw,
-    begin_outline_mask_write, end_outline_stencil, rlBegin, rlColor4ub, rlDisableBackfaceCulling,
-    rlDisableDepthMask, rlEnableBackfaceCulling, rlEnableDepthMask, rlEnd, rlVertex3f,
+    begin_outline_mask_write, end_outline_stencil, rlBegin, rlColor4ub, rlDisableDepthMask,
+    rlEnableDepthMask, rlEnd, rlVertex3f,
 };
 use crate::mesh_builder::{LoftRing, MeshBuilder, shade_rgb};
 use crate::shader::{PASS_NORMAL, PASS_OUTLINE, PASS_SHADOW, SUN_DIR, WorldShader};
-use boba_sim::{AnimState, ChampionId, StatusFlags, Team};
+use boba_sim::{AnimState, ChampionId, StatusFlags, Team, UnitKind};
 use glam::{Mat4, Vec2, Vec3};
 
 /// Authentic Old School RuneScape 7-part articulated character rig:
@@ -16,13 +16,9 @@ use glam::{Mat4, Vec2, Vec3};
 /// - Iconic OSRS idle stance (slight V-stride & signature weapon hold) + smooth running cycle
 /// - Real planar projected silhouette shadow cast onto the bridge
 pub struct ChampionRigMeshes {
-    torso: Mesh,
-    head: Mesh,
-    cape: Mesh,
-    left_leg: Mesh,
-    right_leg: Mesh,
-    left_arm: Mesh,
-    right_arm: Mesh,
+    /// Unified single-VAO hero mesh containing all 7 articulated parts tagged by bone index (0..6).
+    /// Renders an entire articulated champion (body, shadow or outline) in 1 single draw call!
+    unified_mesh: Mesh,
     hip_y: f32,
     shoulder_y: f32,
     shoulder_z: f32,
@@ -37,13 +33,7 @@ pub struct ChampionRigMeshes {
 impl Drop for ChampionRigMeshes {
     fn drop(&mut self) {
         unsafe {
-            UnloadMesh(self.torso);
-            UnloadMesh(self.head);
-            UnloadMesh(self.cape);
-            UnloadMesh(self.left_leg);
-            UnloadMesh(self.right_leg);
-            UnloadMesh(self.left_arm);
-            UnloadMesh(self.right_arm);
+            UnloadMesh(self.unified_mesh);
         }
     }
 }
@@ -52,6 +42,9 @@ pub struct ChampionMeshLibrary {
     blue: [ChampionRigMeshes; 10],
     red: [ChampionRigMeshes; 10],
     dummy: Mesh,
+    // 4 OSRS minion archetypes per team: [Melee, Caster, Cannon, Super]
+    minions_blue: [Mesh; 4],
+    minions_red: [Mesh; 4],
 }
 
 impl ChampionMeshLibrary {
@@ -59,7 +52,123 @@ impl ChampionMeshLibrary {
         let blue = std::array::from_fn(|i| build_osrs_rig(ChampionId::ALL[i], Team::Blue));
         let red = std::array::from_fn(|i| build_osrs_rig(ChampionId::ALL[i], Team::Red));
         let dummy = build_osrs_dummy();
-        Self { blue, red, dummy }
+        let kinds = [
+            UnitKind::MinionMelee,
+            UnitKind::MinionCaster,
+            UnitKind::MinionCannon,
+            UnitKind::MinionSuper,
+        ];
+        let minions_blue = std::array::from_fn(|i| build_osrs_minion(kinds[i], Team::Blue));
+        let minions_red = std::array::from_fn(|i| build_osrs_minion(kinds[i], Team::Red));
+        Self {
+            blue,
+            red,
+            dummy,
+            minions_blue,
+            minions_red,
+        }
+    }
+
+    fn minion_mesh(&self, kind: UnitKind, team: Team) -> Mesh {
+        let idx = match kind {
+            UnitKind::MinionMelee => 0,
+            UnitKind::MinionCaster => 1,
+            UnitKind::MinionCannon => 2,
+            UnitKind::MinionSuper => 3,
+            _ => 0,
+        };
+        match team {
+            Team::Red => self.minions_red[idx],
+            _ => self.minions_blue[idx],
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_minion_shadow(
+        &self,
+        kind: UnitKind,
+        team: Team,
+        pos: Vec2,
+        ground_y: f32,
+        height: f32,
+        facing: f32,
+        anim_time: f32,
+        anim_state: AnimState,
+        shader: &WorldShader,
+        mat: Material,
+    ) {
+        let bob = if anim_state == AnimState::Run {
+            (anim_time * 12.0).sin().abs() * 0.08
+        } else {
+            0.0
+        };
+        let m = Mat4::from_translation(Vec3::new(pos.x, ground_y + height + bob, pos.y))
+            * Mat4::from_rotation_y(-facing);
+        let shadow_proj = Matrix::planar_shadow_glam(ground_y + 0.04, SUN_DIR.normalize());
+        shader.set_pass_mode(PASS_SHADOW);
+        shader.set_tint([1.0, 1.0, 1.0, 1.0]);
+        unsafe {
+            DrawMesh(self.minion_mesh(kind, team), mat, Matrix::from_glam(shadow_proj * m));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_minion_body(
+        &self,
+        kind: UnitKind,
+        team: Team,
+        pos: Vec2,
+        ground_y: f32,
+        height: f32,
+        facing: f32,
+        anim_time: f32,
+        anim_state: AnimState,
+        hit_flash: bool,
+        status: StatusFlags,
+        outline: Option<([f32; 4], f32)>,
+        shader: &WorldShader,
+        mat: Material,
+    ) {
+        let (bob, lean) = match anim_state {
+            AnimState::Run => ((anim_time * 12.0).sin().abs() * 0.08, -0.10),
+            AnimState::AttackSwing => (0.04, -0.24),
+            AnimState::AttackWindup => (0.02, 0.14),
+            _ => (0.0, 0.0),
+        };
+        let m = Mat4::from_translation(Vec3::new(pos.x, ground_y + height + bob, pos.y))
+            * Mat4::from_rotation_y(-facing)
+            * Mat4::from_rotation_z(lean);
+        let mesh = self.minion_mesh(kind, team);
+
+        let outline_ref = if outline.is_some() {
+            Some(begin_outline_mask_write())
+        } else {
+            None
+        };
+        shader.set_pass_mode(PASS_NORMAL);
+        shader.set_hit_flash(if hit_flash { 0.72 } else { 0.0 });
+        shader.set_tint(if status.contains(StatusFlags::SLOWED) {
+            [0.82, 1.02, 1.24, 1.0]
+        } else {
+            [1.12, 1.12, 1.12, 1.0]
+        });
+        unsafe {
+            DrawMesh(mesh, mat, Matrix::from_glam(m));
+        }
+        shader.set_hit_flash(0.0);
+
+        if let (Some((ocol, ow)), Some(ref_id)) = (outline, outline_ref) {
+            begin_outline_exterior_draw(ref_id);
+            shader.set_pass_mode(PASS_OUTLINE);
+            shader.set_outline_width(ow);
+            shader.set_tint(ocol);
+            unsafe {
+                DrawMesh(mesh, mat, Matrix::from_glam(m));
+            }
+            end_outline_stencil();
+            shader.set_pass_mode(PASS_NORMAL);
+        }
+        shader.set_tint([1.0, 1.0, 1.0, 1.0]);
     }
 
     pub fn draw_dummy_shadow(
@@ -99,9 +208,11 @@ impl ChampionMeshLibrary {
             * Mat4::from_rotation_y(-facing)
             * Mat4::from_rotation_z(wobble);
 
-        if outline.is_some() {
-            begin_outline_mask_write();
-        }
+        let outline_ref = if outline.is_some() {
+            Some(begin_outline_mask_write())
+        } else {
+            None
+        };
 
         shader.set_pass_mode(PASS_NORMAL);
         shader.set_hit_flash(if hit_flash { 0.72 } else { 0.0 });
@@ -115,8 +226,8 @@ impl ChampionMeshLibrary {
         }
         shader.set_hit_flash(0.0);
 
-        if let Some((ocol, ow)) = outline {
-            begin_outline_exterior_draw();
+        if let (Some((ocol, ow)), Some(ref_id)) = (outline, outline_ref) {
+            begin_outline_exterior_draw(ref_id);
             shader.set_pass_mode(PASS_OUTLINE);
             shader.set_outline_width(ow);
             shader.set_tint(ocol);
@@ -130,8 +241,9 @@ impl ChampionMeshLibrary {
         shader.set_tint([1.0, 1.0, 1.0, 1.0]);
     }
 
+    /// Computes local-space 7-bone Matrix Palette + world root matrix for 1-draw-call GPU skinning!
     #[allow(clippy::too_many_arguments)]
-    fn compute_parts(
+    fn compute_rig_pose(
         &self,
         champ: ChampionId,
         team: Team,
@@ -141,7 +253,7 @@ impl ChampionMeshLibrary {
         facing: f32,
         anim_time: f32,
         anim_state: AnimState,
-    ) -> [(Mesh, Mat4); 7] {
+    ) -> (Mesh, Mat4, [Matrix; 7]) {
         let rig = match team {
             Team::Red => &self.red[champ as usize],
             Team::Blue | Team::Neutral => &self.blue[champ as usize],
@@ -166,22 +278,22 @@ impl ChampionMeshLibrary {
             AnimState::AttackWindup => (
                 0.22,
                 -0.24,
-                rig.idle_right_arm_pitch + 1.15, // Raise weapon / draw bow back
-                rig.idle_left_arm_pitch + 0.48,
+                rig.idle_right_arm_pitch + 1.45,
+                rig.idle_left_arm_pitch + 0.42,
                 0.02,
-                -0.08,
-                -0.36, // Coil torso back
+                -0.10,
+                -0.40,
                 0.18,
             ),
             AnimState::AttackSwing => (
-                0.28,
-                -0.26,
-                rig.idle_right_arm_pitch - 0.85, // Explosive forward strike!
-                rig.idle_left_arm_pitch - 0.15,
+                0.32,
+                -0.30,
+                rig.idle_right_arm_pitch - 0.22,
+                rig.idle_left_arm_pitch - 0.10,
                 0.01,
-                0.18,
-                0.42, // Follow-through twist
-                0.38,
+                0.24,
+                0.48,
+                0.42,
             ),
             AnimState::SpellCast => (
                 0.16,
@@ -199,9 +311,9 @@ impl ChampionMeshLibrary {
                 rig.idle_right_arm_pitch - 0.45,
                 rig.idle_left_arm_pitch - 0.45,
                 0.04,
-                0.34, // Aggressive forward lunge
+                0.34,
                 0.10,
-                0.78, // Cape streams horizontally behind!
+                0.78,
             ),
             AnimState::Stunned => {
                 let daze = (anim_time * 9.0).sin();
@@ -231,51 +343,60 @@ impl ChampionMeshLibrary {
             }
         };
 
-        let root = Mat4::from_translation(Vec3::new(pos.x, ground_y + height + bob, pos.y))
-            * Mat4::from_rotation_y(-facing);
+        let melee_lunge = if anim_state == AnimState::AttackSwing
+            && champ.meta().attack_projectile.is_none()
+        {
+            0.24
+        } else {
+            0.0
+        };
 
-        let torso_mat = root
-            * Mat4::from_translation(Vec3::new(0.0, rig.hip_y, 0.0))
+        let root = Mat4::from_translation(Vec3::new(pos.x, ground_y + height + bob, pos.y))
+            * Mat4::from_rotation_y(-facing)
+            * Mat4::from_translation(Vec3::new(melee_lunge, 0.0, 0.0));
+
+        // Local bone hierarchy relative to hero root (so 1 single DrawMesh renders all 7 parts!)
+        let torso_m = Mat4::from_translation(Vec3::new(0.0, rig.hip_y, 0.0))
             * Mat4::from_rotation_z(-torso_lean)
             * Mat4::from_rotation_y(torso_twist);
 
-        let head_mat = torso_mat
+        let head_m = torso_m
             * Mat4::from_translation(Vec3::new(0.01, rig.neck_y - rig.hip_y, 0.0))
             * Mat4::from_rotation_z(torso_lean * 0.55)
             * Mat4::from_rotation_y(-torso_twist * 0.6);
 
-        let cape_mat = torso_mat
+        let cape_m = torso_m
             * Mat4::from_translation(Vec3::new(rig.cape_x, rig.cape_y - rig.hip_y, 0.0))
             * Mat4::from_rotation_z(-cape_lift);
 
-        let left_leg_mat = root
-            * Mat4::from_translation(Vec3::new(0.0, rig.hip_y, -rig.leg_z))
+        let left_leg_m = Mat4::from_translation(Vec3::new(0.0, rig.hip_y, -rig.leg_z))
             * Mat4::from_rotation_z(l_leg);
 
-        let right_leg_mat = root
-            * Mat4::from_translation(Vec3::new(0.0, rig.hip_y, rig.leg_z))
+        let right_leg_m = Mat4::from_translation(Vec3::new(0.0, rig.hip_y, rig.leg_z))
             * Mat4::from_rotation_z(r_leg);
 
-        let right_arm_mat = torso_mat
-            * Mat4::from_translation(Vec3::new(0.0, rig.shoulder_y - rig.hip_y, rig.shoulder_z))
-            * Mat4::from_rotation_z(r_arm);
-
-        let left_arm_mat = torso_mat
+        let left_arm_m = torso_m
             * Mat4::from_translation(Vec3::new(0.0, rig.shoulder_y - rig.hip_y, -rig.shoulder_z))
             * Mat4::from_rotation_z(l_arm);
 
-        [
-            (rig.torso, torso_mat),
-            (rig.head, head_mat),
-            (rig.cape, cape_mat),
-            (rig.left_leg, left_leg_mat),
-            (rig.right_leg, right_leg_mat),
-            (rig.left_arm, left_arm_mat),
-            (rig.right_arm, right_arm_mat),
-        ]
+        let right_arm_m = torso_m
+            * Mat4::from_translation(Vec3::new(0.0, rig.shoulder_y - rig.hip_y, rig.shoulder_z))
+            * Mat4::from_rotation_z(r_arm);
+
+        let bones = [
+            Matrix::from_glam(torso_m),
+            Matrix::from_glam(head_m),
+            Matrix::from_glam(cape_m),
+            Matrix::from_glam(left_leg_m),
+            Matrix::from_glam(right_leg_m),
+            Matrix::from_glam(left_arm_m),
+            Matrix::from_glam(right_arm_m),
+        ];
+
+        (rig.unified_mesh, root, bones)
     }
 
-    /// Draws the projected planar shadow inside an active `begin_flat_shadow_pass()` stencil block.
+    /// Draws the projected planar shadow of an entire hero in 1 SINGLE DrawMesh call!
     #[allow(clippy::too_many_arguments)]
     pub fn draw_champion_shadow(
         &self,
@@ -290,21 +411,21 @@ impl ChampionMeshLibrary {
         shader: &WorldShader,
         mat: Material,
     ) {
-        let parts = self.compute_parts(
+        let (mesh, root, bones) = self.compute_rig_pose(
             champ, team, pos, ground_y, height, facing, anim_time, anim_state,
         );
         let shadow_proj = Matrix::planar_shadow_glam(ground_y + 0.04, SUN_DIR.normalize());
         shader.set_pass_mode(PASS_SHADOW);
+        shader.set_skinned(true);
+        shader.set_bone_matrices(&bones);
         shader.set_tint([1.0, 1.0, 1.0, 1.0]);
         unsafe {
-            for &(mesh, m) in &parts {
-                DrawMesh(mesh, mat, Matrix::from_glam(shadow_proj * m));
-            }
+            DrawMesh(mesh, mat, Matrix::from_glam(shadow_proj * root));
         }
+        shader.set_skinned(false);
     }
 
-    /// Draws the OSRS Gouraud champion body with combat hit-flash, CC tint, and optional
-    /// stencil-masked exterior-only LoL silhouette outline (zero internal part seams!).
+    /// Draws the OSRS Gouraud champion body (all 7 parts in 1 SINGLE DrawMesh!) with zero-clear stencil outline.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_champion_body(
         &self,
@@ -324,23 +445,27 @@ impl ChampionMeshLibrary {
         shader: &WorldShader,
         mat: Material,
     ) {
-        let parts = self.compute_parts(
+        let (mesh, root, bones) = self.compute_rig_pose(
             champ, team, pos, ground_y, height, facing, anim_time, anim_state,
         );
 
-        if outline.is_some() {
-            begin_outline_mask_write();
-        }
+        let outline_ref = if outline.is_some() {
+            Some(begin_outline_mask_write())
+        } else {
+            None
+        };
 
         shader.set_pass_mode(PASS_NORMAL);
+        shader.set_skinned(true);
+        shader.set_bone_matrices(&bones);
         shader.set_hit_flash(if hit_flash { 0.72 } else { 0.0 });
 
         let tint = if status.contains(StatusFlags::STUNNED | StatusFlags::AIRBORNE) {
             [1.18, 1.12, 0.92, 1.0]
         } else if status.contains(StatusFlags::SLOWED) {
-            [0.84, 1.04, 1.28, 1.0] // Crisp frost-blue slow tint
+            [0.84, 1.04, 1.28, 1.0]
         } else if has_shield {
-            [1.22, 1.18, 1.02, 1.0] // Warm golden shield sheen
+            [1.22, 1.18, 1.02, 1.0]
         } else if in_bush {
             [0.82, 0.96, 0.84, 1.0]
         } else {
@@ -348,35 +473,186 @@ impl ChampionMeshLibrary {
         };
         shader.set_tint(tint);
 
+        let root_rl = Matrix::from_glam(root);
         unsafe {
-            for &(mesh, m) in &parts {
-                DrawMesh(mesh, mat, Matrix::from_glam(m));
-            }
+            DrawMesh(mesh, mat, root_rl);
         }
         shader.set_hit_flash(0.0);
 
-        if let Some((ocol, ow)) = outline {
-            begin_outline_exterior_draw();
+        if let (Some((ocol, ow)), Some(ref_id)) = (outline, outline_ref) {
+            begin_outline_exterior_draw(ref_id);
             shader.set_pass_mode(PASS_OUTLINE);
             shader.set_outline_width(ow);
             shader.set_tint(ocol);
             unsafe {
-                for &(mesh, m) in &parts {
-                    DrawMesh(mesh, mat, Matrix::from_glam(m));
-                }
+                DrawMesh(mesh, mat, root_rl);
             }
             end_outline_stencil();
             shader.set_pass_mode(PASS_NORMAL);
         }
 
+        shader.set_skinned(false);
         shader.set_tint([1.0, 1.0, 1.0, 1.0]);
     }
 }
 
 impl Drop for ChampionMeshLibrary {
     fn drop(&mut self) {
-        unsafe { UnloadMesh(self.dummy) };
+        unsafe {
+            UnloadMesh(self.dummy);
+            for m in self.minions_blue {
+                UnloadMesh(m);
+            }
+            for m in self.minions_red {
+                UnloadMesh(m);
+            }
+        }
     }
+}
+
+/// Compact OSRS-styled low-poly lane minions (Melee soldier, Hooded caster, Siege cannon, Super brute).
+fn build_osrs_minion(kind: UnitKind, team: Team) -> Mesh {
+    let mut b = MeshBuilder::with_capacity(96);
+    let (team_col, team_dark, trim) = match team {
+        Team::Blue => (
+            Color::rgb(48, 114, 206),
+            Color::rgb(32, 74, 138),
+            Color::rgb(212, 182, 78),
+        ),
+        _ => (
+            Color::rgb(184, 44, 38),
+            Color::rgb(118, 28, 26),
+            Color::rgb(212, 152, 62),
+        ),
+    };
+    let steel = Color::rgb(122, 128, 136);
+    let wood = Color::rgb(104, 72, 42);
+    let dark = Color::rgb(46, 44, 42);
+
+    match kind {
+        UnitKind::MinionCannon => {
+            // Medieval wooden siege cannon cart with iron barrel & team pennant!
+            b.push_oriented_box_solid(
+                Mat4::from_translation(Vec3::new(0.0, 0.34, 0.0)),
+                Vec3::new(0.56, 0.16, 0.40),
+                Vec3::new(0.50, 0.16, 0.36),
+                wood,
+            );
+            for sign in [-1.0_f32, 1.0] {
+                b.push_loft_solid_transformed(
+                    Mat4::from_translation(Vec3::new(0.0, 0.28, sign * 0.44))
+                        * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2),
+                    &[
+                        LoftRing { center: Vec3::new(0.0, -0.06, 0.0), rx: 0.28, rz: 0.28, color: dark },
+                        LoftRing { center: Vec3::new(0.0, 0.06, 0.0), rx: 0.28, rz: 0.28, color: dark },
+                    ],
+                    8,
+                    0.0,
+                    true,
+                    true,
+                );
+            }
+            // Iron cannon barrel angled slightly upward (+X)
+            let bm = Mat4::from_translation(Vec3::new(0.18, 0.68, 0.0))
+                * Mat4::from_rotation_z(-1.32);
+            b.push_loft_solid_transformed(
+                bm,
+                &[
+                    LoftRing { center: Vec3::new(0.0, -0.42, 0.0), rx: 0.22, rz: 0.22, color: dark },
+                    LoftRing { center: Vec3::new(0.0, 0.46, 0.0), rx: 0.16, rz: 0.16, color: steel },
+                    LoftRing { center: Vec3::new(0.0, 0.56, 0.0), rx: 0.20, rz: 0.20, color: trim },
+                ],
+                7,
+                0.0,
+                true,
+                true,
+            );
+            // Team banner shield plate
+            b.push_oriented_box_solid(
+                Mat4::from_translation(Vec3::new(-0.34, 0.72, 0.0)),
+                Vec3::new(0.06, 0.34, 0.30),
+                Vec3::new(0.06, 0.34, 0.30),
+                team_col,
+            );
+        }
+        _ => {
+            let scale = match kind {
+                UnitKind::MinionSuper => 1.38,
+                UnitKind::MinionMelee => 0.86,
+                _ => 0.80,
+            };
+            // Cloak/Body cone + steel/hooded head (classic crisp MOBA/OSRS minion silhouette!)
+            b.push_loft_solid(
+                &[
+                    LoftRing { center: Vec3::new(0.0, 0.0, 0.0), rx: 0.34 * scale, rz: 0.34 * scale, color: team_dark },
+                    LoftRing { center: Vec3::new(0.0, 0.52 * scale, 0.0), rx: 0.28 * scale, rz: 0.30 * scale, color: team_col },
+                    LoftRing { center: Vec3::new(0.0, 0.92 * scale, 0.0), rx: 0.22 * scale, rz: 0.26 * scale, color: team_col },
+                ],
+                7,
+                0.0,
+                true,
+                true,
+            );
+            if kind == UnitKind::MinionCaster {
+                // Pointed mage hood + staff
+                b.push_loft_solid(
+                    &[
+                        LoftRing { center: Vec3::new(0.0, 0.90 * scale, 0.0), rx: 0.24 * scale, rz: 0.24 * scale, color: team_col },
+                        LoftRing { center: Vec3::new(-0.08 * scale, 1.36 * scale, 0.0), rx: 0.12 * scale, rz: 0.12 * scale, color: team_col },
+                        LoftRing { center: Vec3::new(-0.22 * scale, 1.54 * scale, 0.0), rx: 0.02, rz: 0.02, color: trim },
+                    ],
+                    6,
+                    0.0,
+                    false,
+                    false,
+                );
+                b.push_oriented_box_solid(
+                    Mat4::from_translation(Vec3::new(0.28 * scale, 0.82 * scale, 0.26 * scale))
+                        * Mat4::from_rotation_z(-0.22),
+                    Vec3::new(0.035, 0.65 * scale, 0.035),
+                    Vec3::new(0.035, 0.65 * scale, 0.035),
+                    wood,
+                );
+            } else {
+                // Armored helmet + glowing visor + shield & melee weapon
+                b.push_loft_solid(
+                    &[
+                        LoftRing { center: Vec3::new(0.0, 0.92 * scale, 0.0), rx: 0.20 * scale, rz: 0.20 * scale, color: steel },
+                        LoftRing { center: Vec3::new(0.0, 1.24 * scale, 0.0), rx: 0.21 * scale, rz: 0.21 * scale, color: steel },
+                        LoftRing { center: Vec3::new(0.0, 1.36 * scale, 0.0), rx: 0.10 * scale, rz: 0.10 * scale, color: trim },
+                    ],
+                    6,
+                    0.0,
+                    true,
+                    true,
+                );
+                // Visor slit
+                b.push_oriented_box_solid(
+                    Mat4::from_translation(Vec3::new(0.20 * scale, 1.12 * scale, 0.0)),
+                    Vec3::new(0.03, 0.05 * scale, 0.14 * scale),
+                    Vec3::new(0.03, 0.05 * scale, 0.14 * scale),
+                    Color::rgb(255, 224, 92),
+                );
+                // Shield on left + sword/mace on right
+                b.push_oriented_box_solid(
+                    Mat4::from_translation(Vec3::new(0.20 * scale, 0.65 * scale, -0.34 * scale)),
+                    Vec3::new(0.06, 0.30 * scale, 0.24 * scale),
+                    Vec3::new(0.06, 0.28 * scale, 0.22 * scale),
+                    trim,
+                );
+                b.push_oriented_box_solid(
+                    Mat4::from_translation(Vec3::new(0.38 * scale, 0.72 * scale, 0.32 * scale))
+                        * Mat4::from_rotation_z(-0.75),
+                    Vec3::new(0.05 * scale, 0.48 * scale, 0.04 * scale),
+                    Vec3::new(0.09 * scale, 0.48 * scale, 0.06 * scale),
+                    if kind == UnitKind::MinionSuper { trim } else { steel },
+                );
+            }
+        }
+    }
+
+    b.compute_osrs_normals(58.0);
+    b.upload()
 }
 
 /// Classic OSRS Lumbridge / POH wooden & straw Combat Dummy!
@@ -1296,7 +1572,7 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
             );
         }
         lb.compute_osrs_normals(64.0);
-        lb.upload()
+        lb
     };
 
     // =========================================================================
@@ -1408,14 +1684,18 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
     }
     rab.compute_osrs_normals(55.0);
 
+    // Pack all 7 articulated body parts into ONE unified Matrix-Palette VAO (7x fewer draw calls!)
+    let mut unified = MeshBuilder::with_capacity(920);
+    unified.append_with_bone(tb, 0);
+    unified.append_with_bone(hb, 1);
+    unified.append_with_bone(cb, 2);
+    unified.append_with_bone(build_osrs_leg(), 3);
+    unified.append_with_bone(build_osrs_leg(), 4);
+    unified.append_with_bone(lab, 5);
+    unified.append_with_bone(rab, 6);
+
     ChampionRigMeshes {
-        torso: tb.upload(),
-        head: hb.upload(),
-        cape: cb.upload(),
-        left_leg: build_osrs_leg(),
-        right_leg: build_osrs_leg(),
-        left_arm: lab.upload(),
-        right_arm: rab.upload(),
+        unified_mesh: unified.upload(),
         hip_y,
         shoulder_y,
         shoulder_z,
@@ -1667,7 +1947,30 @@ fn push_tri_badge(b: &mut MeshBuilder, mat: Mat4, hw: f32, hh: f32, col: Color) 
     b.push_beveled_plate(mat, &pts, Vec2::ZERO, 0.022, 0.004, col, col);
 }
 
-/// Clean tactical ground selection ring (crisp OSRS/MOBA readability).
+/// Ultra-cheap eco shadow disc (zero stencil pass, CCW upward-facing +Y normal!).
+pub fn draw_simple_disc_shadow(pos: Vec2, ground_y: f32, radius: f32) {
+    let segs = 14;
+    let step = std::f32::consts::TAU / segs as f32;
+    let y = ground_y + 0.035;
+    let r = radius * 1.15;
+    unsafe {
+        rlDisableDepthMask();
+        rlBegin(RL_TRIANGLES);
+        for i in 0..segs {
+            let a0 = i as f32 * step;
+            let a1 = (i + 1) as f32 * step;
+            rlColor4ub(10, 12, 18, 105);
+            rlVertex3f(pos.x, y, pos.y);
+            rlColor4ub(10, 12, 18, 30);
+            rlVertex3f(pos.x + a1.cos() * r, y, pos.y + a1.sin() * r);
+            rlVertex3f(pos.x + a0.cos() * r, y, pos.y + a0.sin() * r);
+        }
+        rlEnd();
+        rlEnableDepthMask();
+    }
+}
+
+/// Clean tactical ground selection ring (crisp OSRS/MOBA readability, CCW upward-facing +Y!).
 pub fn draw_unit_ground_ring(
     pos: Vec2,
     ground_y: f32,
@@ -1680,7 +1983,6 @@ pub fn draw_unit_ground_ring(
     let y_ring = ground_y + 0.045;
 
     unsafe {
-        rlDisableBackfaceCulling();
         rlDisableDepthMask();
         rlBegin(RL_TRIANGLES);
 
@@ -1703,17 +2005,16 @@ pub fn draw_unit_ground_ring(
             let o1z = pos.y + s1 * outer;
 
             rlVertex3f(i0x, y_ring, i0z);
-            rlVertex3f(o0x, y_ring, o0z);
             rlVertex3f(o1x, y_ring, o1z);
+            rlVertex3f(o0x, y_ring, o0z);
 
             rlVertex3f(i0x, y_ring, i0z);
-            rlVertex3f(o1x, y_ring, o1z);
             rlVertex3f(i1x, y_ring, i1z);
+            rlVertex3f(o1x, y_ring, o1z);
         }
 
         rlEnd();
         rlEnableDepthMask();
-        rlEnableBackfaceCulling();
     }
 }
 
@@ -1727,7 +2028,6 @@ pub fn draw_move_click_indicator(pos: Vec2, ground_y: f32, progress: f32, is_att
     let (r, g, b) = if is_attack { (245, 76, 66) } else { (242, 224, 68) };
 
     unsafe {
-        rlDisableBackfaceCulling();
         rlDisableDepthMask();
         rlBegin(RL_TRIANGLES);
         rlColor4ub(r, g, b, alpha);
@@ -1749,6 +2049,5 @@ pub fn draw_move_click_indicator(pos: Vec2, ground_y: f32, progress: f32, is_att
 
         rlEnd();
         rlEnableDepthMask();
-        rlEnableBackfaceCulling();
     }
 }

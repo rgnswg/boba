@@ -1,10 +1,11 @@
 use crate::ffi::{
-    Color, DrawMesh, Material, Matrix, Mesh, UnloadMesh, Vector3, rlDisableBackfaceCulling,
-    rlDisableDepthMask, rlEnableBackfaceCulling, rlEnableDepthMask,
+    Color, DrawMesh, Material, Matrix, Mesh, UnloadMesh, Vector3, begin_outline_exterior_draw,
+    begin_outline_mask_write, end_outline_stencil, rlDisableBackfaceCulling, rlDisableDepthMask,
+    rlEnableBackfaceCulling, rlEnableDepthMask,
 };
 use crate::mesh_builder::{LoftRing, MeshBuilder, lerp_color, shade_rgb};
-use crate::shader::{PASS_BUSH, PASS_FLAME, PASS_NORMAL, PASS_WATER, WorldShader};
-use boba_sim::{GameMap, StructureType, Team};
+use crate::shader::{PASS_BUSH, PASS_FLAME, PASS_NORMAL, PASS_OUTLINE, PASS_WATER, WorldShader};
+use boba_sim::{GameMap, StructureType, Team, UnitKind};
 use glam::{Mat4, Vec2, Vec3};
 
 pub struct FlameEmitter {
@@ -20,6 +21,14 @@ pub struct MapRenderData {
     pub bush_mesh: Mesh,
     pub water_mesh: Mesh,
     pub flame_mesh: Mesh,
+    // Destructible dynamic structure meshes (drawn only while alive; ruins stay on bridge_mesh!)
+    pub turret_blue: Mesh,
+    pub turret_red: Mesh,
+    pub turret_rubble: Mesh,
+    pub inhib_blue: Mesh,
+    pub inhib_red: Mesh,
+    pub nexus_blue: Mesh,
+    pub nexus_red: Mesh,
     pub flames: Vec<FlameEmitter>,
     pub torch_lights: Vec<Vec3>,
     pub total_triangles: usize,
@@ -29,7 +38,7 @@ impl MapRenderData {
     pub fn build(map: &GameMap) -> Self {
         let mut landscape = MeshBuilder::with_capacity(28_000);
         let mut bridge = MeshBuilder::with_capacity(24_000);
-        let mut bushes = MeshBuilder::with_capacity(4_500);
+        let mut bushes = MeshBuilder::with_capacity(6_500);
         let mut water = MeshBuilder::with_capacity(3_000);
         let mut flames = Vec::with_capacity(32);
         let mut torch_lights = Vec::with_capacity(12);
@@ -115,37 +124,82 @@ impl MapRenderData {
         build_bridge_walls_and_arches(&mut bridge, diag, perp, to_world, &mut flames, &mut torch_lights);
 
         // =====================================================================
-        // 3. PLAYABLE FLANK BUSHES (League of Legends tall swaying grass patches!)
+        // 3. PLAYABLE FLANK BUSHES (1:1 single source of truth from `map.bush_zones`!)
         // =====================================================================
-        let bush_defs: [(f32, f32, f32, f32); 4] = [
-            (-7.0, 6.4, 5.2, 1.9),
-            (7.0, 6.4, 5.2, 1.9),
-            (-24.5, -6.4, 4.2, 1.8),
-            (24.5, -6.4, 4.2, 1.8),
-        ];
-        for (bi, &(bu, bv, hu, hv)) in bush_defs.iter().enumerate() {
-            build_lol_bush(&mut bridge, &mut bushes, diag, perp, bu, bv, hu, hv, bi as u32);
+        for (bi, bz) in map.bush_zones.iter().enumerate() {
+            build_lol_bush(
+                &mut bridge,
+                &mut bushes,
+                diag,
+                perp,
+                bz.bu,
+                bz.bv,
+                bz.half_u,
+                bz.half_v,
+                bi as u32,
+            );
         }
 
         // =====================================================================
-        // 4. MEDIEVAL OSRS STRUCTURES (Towers, Runic Altars, Nexus, Prayer Relics)
+        // 4. STONE RUIN PEDESTALS + DESTRUCTIBLE MEDIEVAL OSRS STRUCTURES
         // =====================================================================
-        for (idx, st) in map.structures.iter().enumerate() {
+        for st in &map.structures {
             match st.kind {
-                StructureType::OuterTurret | StructureType::NexusTurret => {
-                    build_medieval_turret(&mut bridge, st.pos, st.radius, st.team, idx, &mut flames, &mut torch_lights);
-                }
-                StructureType::Inhibitor => {
-                    build_runic_inhibitor(&mut bridge, st.pos, st.radius, st.team, &mut flames);
-                }
-                StructureType::Nexus => {
-                    build_nexus_citadel(&mut bridge, st.pos, st.radius, st.team, &mut flames, &mut torch_lights);
-                }
                 StructureType::HealthRelic => {
-                    build_prayer_relic(&mut bridge, st.pos, st.radius, &mut flames);
+                    build_prayer_relic_base(&mut bridge, st.pos, st.radius);
+                }
+                _ => {
+                    // Low stone ruin plinth stays on bridge even after structure is destroyed!
+                    let ruin_col = if st.team == Team::Blue {
+                        Color::rgb(96, 94, 88)
+                    } else {
+                        Color::rgb(68, 62, 60)
+                    };
+                    bridge.push_loft_solid(
+                        &[
+                            LoftRing { center: Vec3::new(st.pos.x, 0.0, st.pos.y), rx: st.radius * 1.18, rz: st.radius * 1.18, color: Color::rgb(52, 50, 48) },
+                            LoftRing { center: Vec3::new(st.pos.x, 0.24, st.pos.y), rx: st.radius * 1.05, rz: st.radius * 1.05, color: ruin_col },
+                        ],
+                        8,
+                        std::f32::consts::FRAC_PI_8,
+                        false,
+                        true,
+                    );
+                    if matches!(st.kind, StructureType::OuterTurret | StructureType::Nexus)
+                        && torch_lights.len() < 12
+                    {
+                        torch_lights.push(Vec3::new(st.pos.x, 4.2, st.pos.y));
+                    }
                 }
             }
         }
+
+        let build_unit_struct = |kind: StructureType, team: Team, radius: f32| -> Mesh {
+            let mut sb = MeshBuilder::with_capacity(400);
+            let mut dummy_flames = Vec::new();
+            let mut dummy_lights = Vec::new();
+            match kind {
+                StructureType::OuterTurret | StructureType::NexusTurret => {
+                    build_medieval_turret(&mut sb, Vec2::ZERO, radius, team, 0, &mut dummy_flames, &mut dummy_lights);
+                }
+                StructureType::Inhibitor => {
+                    build_runic_inhibitor(&mut sb, Vec2::ZERO, radius, team, &mut dummy_flames);
+                }
+                StructureType::Nexus => {
+                    build_nexus_citadel(&mut sb, Vec2::ZERO, radius, team, &mut dummy_flames, &mut dummy_lights);
+                }
+                StructureType::HealthRelic => {}
+            }
+            sb.compute_osrs_normals(55.0);
+            sb.upload()
+        };
+
+        let turret_blue = build_unit_struct(StructureType::OuterTurret, Team::Blue, 1.5);
+        let turret_red = build_unit_struct(StructureType::OuterTurret, Team::Red, 1.5);
+        let inhib_blue = build_unit_struct(StructureType::Inhibitor, Team::Blue, 1.6);
+        let inhib_red = build_unit_struct(StructureType::Inhibitor, Team::Red, 1.6);
+        let nexus_blue = build_unit_struct(StructureType::Nexus, Team::Blue, 2.3);
+        let nexus_red = build_unit_struct(StructureType::Nexus, Team::Red, 2.3);
 
         // =====================================================================
         // 5. SCENIC OSRS TREES & MINING ROCKS ON SURROUNDING HILLS
@@ -179,10 +233,130 @@ impl MapRenderData {
             bush_mesh: bushes.upload(),
             water_mesh: water.upload(),
             flame_mesh: fm.upload(),
+            turret_blue,
+            turret_red,
+            turret_rubble: build_turret_rubble_mesh(),
+            inhib_blue,
+            inhib_red,
+            nexus_blue,
+            nexus_red,
             flames,
             torch_lights,
             total_triangles,
         }
+    }
+
+    /// Draws an alive interactive structure (Turret, Inhibitor or Nexus) with hit-flash,
+    /// stencil outline when hovered/targeted, and its rooftop brazier flame.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_structure(
+        &self,
+        kind: UnitKind,
+        team: Team,
+        pos: Vec2,
+        hit_flash: bool,
+        invulnerable: bool,
+        turret_heat: u8,
+        outline: Option<([f32; 4], f32)>,
+        time: f32,
+        shader: &WorldShader,
+        mat: Material,
+    ) {
+        let (mesh, flame_y, mut flame_scale, mut flame_col) = match (kind, team) {
+            (UnitKind::Turret { .. }, Team::Blue) => (self.turret_blue, 4.92, 1.45, [0.55, 0.86, 1.0, 1.0]),
+            (UnitKind::Turret { .. }, _) => (self.turret_red, 4.92, 1.45, [1.0, 0.52, 0.26, 1.0]),
+            (UnitKind::Inhibitor, Team::Blue) => (self.inhib_blue, 1.15, 1.25, [0.46, 0.82, 1.0, 1.0]),
+            (UnitKind::Inhibitor, _) => (self.inhib_red, 1.15, 1.25, [1.0, 0.42, 0.28, 1.0]),
+            (UnitKind::Nexus, Team::Blue) => (self.nexus_blue, 5.45, 1.55, [0.52, 0.88, 1.0, 1.0]),
+            (UnitKind::Nexus, _) => (self.nexus_red, 5.45, 1.55, [1.0, 0.42, 0.24, 1.0]),
+            _ => return,
+        };
+        if matches!(kind, UnitKind::Turret { .. }) && turret_heat > 0 {
+            let h = turret_heat.min(3) as f32;
+            flame_scale *= 1.0 + h * 0.22;
+            flame_col = match turret_heat {
+                1 => [1.0, 0.72, 0.24, 1.0],
+                2 => [1.0, 0.42, 0.16, 1.0],
+                _ => [1.0, 0.18, 0.14, 1.0],
+            };
+        }
+
+        let m = Matrix::from_glam(Mat4::from_translation(Vec3::new(pos.x, 0.0, pos.y)));
+
+        let outline_ref = if outline.is_some() {
+            Some(begin_outline_mask_write())
+        } else {
+            None
+        };
+        shader.set_pass_mode(PASS_NORMAL);
+        shader.set_hit_flash(if hit_flash { 0.65 } else { 0.0 });
+        shader.set_tint(if invulnerable {
+            [0.92, 0.94, 0.98, 1.0]
+        } else {
+            [1.06, 1.06, 1.06, 1.0]
+        });
+        unsafe {
+            DrawMesh(mesh, mat, m);
+        }
+        shader.set_hit_flash(0.0);
+
+        if let (Some((ocol, ow)), Some(ref_id)) = (outline, outline_ref) {
+            begin_outline_exterior_draw(ref_id);
+            shader.set_pass_mode(PASS_OUTLINE);
+            shader.set_outline_width(ow);
+            shader.set_tint(ocol);
+            unsafe {
+                DrawMesh(mesh, mat, m);
+            }
+            end_outline_stencil();
+        }
+
+        // Rooftop brazier flame (alive structures burn brightly!)
+        shader.set_pass_mode(PASS_FLAME);
+        shader.set_tint(flame_col);
+        let flicker = 1.0 + (time * 12.0 + pos.x).sin() * 0.14;
+        let fm = Matrix::from_srt(
+            Vector3::new(pos.x, flame_y, pos.y),
+            time * 2.0 + pos.y,
+            Vector3::new(flame_scale, flame_scale * flicker, flame_scale),
+        );
+        unsafe {
+            rlDisableDepthMask();
+            DrawMesh(self.flame_mesh, mat, fm);
+            rlEnableDepthMask();
+        }
+        shader.set_pass_mode(PASS_NORMAL);
+        shader.set_tint([1.0, 1.0, 1.0, 1.0]);
+    }
+
+    /// Draws low-poly OSRS collapsed stone rubble where a turret has been destroyed!
+    pub fn draw_turret_rubble(&self, pos: Vec2, shader: &WorldShader, mat: Material) {
+        let m = Matrix::from_glam(Mat4::from_translation(Vec3::new(pos.x, 0.0, pos.y)));
+        shader.set_pass_mode(PASS_NORMAL);
+        shader.set_tint([0.92, 0.90, 0.88, 1.0]);
+        unsafe {
+            DrawMesh(self.turret_rubble, mat, m);
+        }
+        shader.set_tint([1.0, 1.0, 1.0, 1.0]);
+    }
+
+    /// Draws the glowing emerald prayer flame on an available Health Relic shrine.
+    pub fn draw_relic_flame(&self, pos: Vec2, time: f32, shader: &WorldShader, mat: Material) {
+        let bob = (time * 3.2).sin() * 0.12;
+        shader.set_pass_mode(PASS_FLAME);
+        shader.set_tint([0.46, 0.98, 0.62, 1.0]);
+        let fm = Matrix::from_srt(
+            Vector3::new(pos.x, 0.98 + bob, pos.y),
+            time * 2.4,
+            Vector3::new(0.85, 0.95, 0.85),
+        );
+        unsafe {
+            rlDisableDepthMask();
+            DrawMesh(self.flame_mesh, mat, fm);
+            rlEnableDepthMask();
+        }
+        shader.set_pass_mode(PASS_NORMAL);
+        shader.set_tint([1.0, 1.0, 1.0, 1.0]);
     }
 
     pub fn draw(&self, shader: &WorldShader, mat: Material, time: f32) {
@@ -232,6 +406,13 @@ impl Drop for MapRenderData {
             UnloadMesh(self.bush_mesh);
             UnloadMesh(self.water_mesh);
             UnloadMesh(self.flame_mesh);
+            UnloadMesh(self.turret_blue);
+            UnloadMesh(self.turret_red);
+            UnloadMesh(self.turret_rubble);
+            UnloadMesh(self.inhib_blue);
+            UnloadMesh(self.inhib_red);
+            UnloadMesh(self.nexus_blue);
+            UnloadMesh(self.nexus_red);
         }
     }
 }
@@ -896,26 +1077,61 @@ fn build_nexus_citadel(
     }
 }
 
-/// Small mossy stone Prayer Shrine for Health Relics.
-fn build_prayer_relic(b: &mut MeshBuilder, pos: Vec2, radius: f32, flames: &mut Vec<FlameEmitter>) {
-    b.push_loft(
+/// Small mossy stone Prayer Shrine base for Health Relics (flame is drawn dynamically when available).
+fn build_prayer_relic_base(b: &mut MeshBuilder, pos: Vec2, radius: f32) {
+    b.push_loft_solid(
         &[
-            LoftRing { center: Vec3::new(pos.x, 0.0, pos.y), rx: radius * 0.95, rz: radius * 0.95, color: Color::rgb(98, 108, 92) },
-            LoftRing { center: Vec3::new(pos.x, 0.42, pos.y), rx: radius * 0.72, rz: radius * 0.72, color: Color::rgb(144, 152, 134) },
-            LoftRing { center: Vec3::new(pos.x, 0.92, pos.y), rx: radius * 0.45, rz: radius * 0.45, color: Color::rgb(166, 170, 156) },
+            LoftRing { center: Vec3::new(pos.x, 0.0, pos.y), rx: radius * 0.95, rz: radius * 0.95, color: Color::rgb(78, 86, 72) },
+            LoftRing { center: Vec3::new(pos.x, 0.42, pos.y), rx: radius * 0.72, rz: radius * 0.72, color: Color::rgb(112, 118, 104) },
+            LoftRing { center: Vec3::new(pos.x, 0.92, pos.y), rx: radius * 0.45, rz: radius * 0.45, color: Color::rgb(134, 138, 126) },
         ],
         6,
         0.0,
         false,
         true,
-        false,
     );
-    flames.push(FlameEmitter {
-        pos: Vec3::new(pos.x, 0.98, pos.y),
-        scale: 0.78,
-        phase: pos.x * 0.3,
-        color: [0.46, 0.98, 0.62, 1.0],
-    });
+}
+
+/// Low-poly OSRS collapsed stone masonry plinth & scattered blocks rendered where a turret fell!
+fn build_turret_rubble_mesh() -> Mesh {
+    let mut b = MeshBuilder::with_capacity(140);
+    let stone_hi = Color::rgb(122, 114, 102);
+    let stone_mid = Color::rgb(92, 86, 78);
+    let stone_lo = Color::rgb(64, 60, 56);
+
+    // Cracked octagonal stone stump
+    b.push_loft_solid(
+        &[
+            LoftRing { center: Vec3::new(0.0, 0.0, 0.0), rx: 1.58, rz: 1.58, color: stone_lo },
+            LoftRing { center: Vec3::new(0.0, 0.34, 0.0), rx: 1.38, rz: 1.38, color: stone_mid },
+            LoftRing { center: Vec3::new(0.0, 0.56, 0.0), rx: 1.05, rz: 1.05, color: stone_hi },
+        ],
+        8,
+        std::f32::consts::FRAC_PI_8,
+        false,
+        true,
+    );
+
+    // Scattered tumbled parapet stones around the stump
+    for k in 0..6 {
+        let ang = k as f32 * (std::f32::consts::TAU / 6.0) + 0.35;
+        let dist = 0.72 + (k % 2) as f32 * 0.48;
+        let px = ang.cos() * dist;
+        let pz = ang.sin() * dist;
+        let py = 0.24 + (k % 3) as f32 * 0.10;
+        let m = Mat4::from_translation(Vec3::new(px, py, pz))
+            * Mat4::from_rotation_y(ang * 1.7)
+            * Mat4::from_rotation_x(0.32 * if k % 2 == 0 { 1.0 } else { -1.0 });
+        b.push_oriented_box_solid(
+            m,
+            Vec3::new(0.34, 0.22, 0.28),
+            Vec3::new(0.28, 0.20, 0.24),
+            if k % 2 == 0 { stone_hi } else { stone_mid },
+        );
+    }
+
+    b.compute_osrs_normals(58.0);
+    b.upload()
 }
 
 /// Populates surrounding valley banks with authentic OSRS Oaks, Pines, Dead Trees & Mining Rocks.

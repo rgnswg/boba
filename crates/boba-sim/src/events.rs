@@ -1,6 +1,51 @@
+use crate::champions::ChampionId;
 use crate::world::UnitId;
 use glam::Vec2;
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeathSourceKind {
+    Champion(ChampionId),
+    Turret,
+    Minions,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct DeathRecapSource {
+    pub source_net_id: u32,
+    pub kind: DeathSourceKind,
+    pub physical: f32,
+    pub magic: f32,
+    pub true_dmg: f32,
+    pub is_killer: bool,
+}
+
+impl DeathRecapSource {
+    #[inline]
+    pub fn total(&self) -> f32 {
+        self.physical + self.magic + self.true_dmg
+    }
+}
+
+/// Accurate 12-second combat breakdown captured at the instant a champion dies.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DeathRecapData {
+    pub combat_duration: f32,
+    pub cc_duration: f32,
+    pub total_physical: f32,
+    pub total_magic: f32,
+    pub total_true: f32,
+    pub killer_kind: Option<DeathSourceKind>,
+    pub sources: Vec<DeathRecapSource>,
+}
+
+impl DeathRecapData {
+    #[inline]
+    pub fn total_damage(&self) -> f32 {
+        self.total_physical + self.total_magic + self.total_true
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
@@ -35,6 +80,8 @@ pub enum ProjectileVisual {
     StormOrb = 6,
     SunBolt = 7,
     Bullet = 8,
+    TurretShot = 9,
+    MinionBolt = 10,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +90,7 @@ pub enum ZoneVisual {
     ValkorSlam = 0,
     MongoTempest = 1,
     FrostBurst = 2,
+    RelicHeal = 3,
 }
 
 /// Simulation events emitted during a tick for VFX, floating combat text, hit-flashes & network.
@@ -80,6 +128,13 @@ pub enum SimEvent {
         victim_net_id: u32,
         killer_net_id: u32,
         pos: Vec2,
+    },
+    StructureDestroyed {
+        team: crate::world::Team,
+        pos: Vec2,
+    },
+    MatchEnded {
+        winner: crate::world::Team,
     },
 }
 

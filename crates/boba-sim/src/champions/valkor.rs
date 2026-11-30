@@ -2,7 +2,7 @@ use crate::buffs::BuffKind;
 use crate::events::ZoneVisual;
 use crate::spells::{
     AreaZone, ForcedMove, ForcedMoveArrival, ForcedMoveKind, IndicatorShape, SpellSlot, SpellSpec,
-    ZoneEffect,
+    SpellTargetRule, ZoneEffect,
 };
 use crate::world::{UnitId, World};
 use glam::Vec2;
@@ -15,6 +15,7 @@ pub const SPELLS: [SpellSpec; 4] = [
         cast_time: 0.0,
         range: 2.5,
         is_movement: false,
+        target_rule: SpellTargetRule::Free,
         indicator: IndicatorShape::None,
     },
     SpellSpec {
@@ -24,6 +25,7 @@ pub const SPELLS: [SpellSpec; 4] = [
         cast_time: 0.0,
         range: 0.0,
         is_movement: false,
+        target_rule: SpellTargetRule::Free,
         indicator: IndicatorShape::SelfCircle { radius_cm: 180 },
     },
     SpellSpec {
@@ -33,6 +35,7 @@ pub const SPELLS: [SpellSpec; 4] = [
         cast_time: 0.08,
         range: 7.5,
         is_movement: true,
+        target_rule: SpellTargetRule::Free,
         indicator: IndicatorShape::Line { range: 8, width_cm: 140 },
     },
     SpellSpec {
@@ -42,6 +45,7 @@ pub const SPELLS: [SpellSpec; 4] = [
         cast_time: 0.12,
         range: 9.5,
         is_movement: true,
+        target_rule: SpellTargetRule::Free,
         indicator: IndicatorShape::CircleAoe { range: 10, radius_cm: 340 },
     },
 ];

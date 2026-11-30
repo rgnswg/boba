@@ -11,6 +11,7 @@ pub struct MeshBuilder {
     positions: Vec<f32>,
     normals: Vec<f32>,
     colors: Vec<u8>,
+    texcoords: Vec<f32>,
 }
 
 /// Cross-section ring for lofted shapes (limbs, torsos, robes, helms, trunks, towers).
@@ -29,6 +30,22 @@ impl MeshBuilder {
             positions: Vec::with_capacity(verts * 3),
             normals: Vec::with_capacity(verts * 3),
             colors: Vec::with_capacity(verts * 4),
+            texcoords: Vec::new(),
+        }
+    }
+
+    /// Merges a sculpted sub-part into a unified Matrix-Palette VAO, tagging every vertex's
+    /// `texcoord.x` with `bone_id` so the GPU transforms all 7 hero parts in 1 single draw call!
+    pub fn append_with_bone(&mut self, part: MeshBuilder, bone_id: u8) {
+        let vcount = part.positions.len() / 3;
+        self.positions.extend_from_slice(&part.positions);
+        self.normals.extend_from_slice(&part.normals);
+        self.colors.extend_from_slice(&part.colors);
+        self.texcoords.reserve(vcount * 2);
+        let b = bone_id as f32;
+        for _ in 0..vcount {
+            self.texcoords.push(b);
+            self.texcoords.push(0.0);
         }
     }
 
@@ -549,6 +566,13 @@ impl MeshBuilder {
             mesh.vertices = v_ptr;
             mesh.normals = n_ptr;
             mesh.colors = c_ptr;
+
+            if !self.texcoords.is_empty() {
+                let t_bytes = self.texcoords.len() * std::mem::size_of::<f32>();
+                let t_ptr = MemAlloc(t_bytes as u32) as *mut f32;
+                ptr::copy_nonoverlapping(self.texcoords.as_ptr(), t_ptr, self.texcoords.len());
+                mesh.texcoords = t_ptr;
+            }
 
             UploadMesh(&mut mesh, false);
         }

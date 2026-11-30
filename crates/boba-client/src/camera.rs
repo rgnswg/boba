@@ -1,8 +1,9 @@
 use crate::ffi::{
     CAMERA_PERSPECTIVE, Camera3D, GetMousePosition, GetMouseWheelMove, GetScreenHeight,
     GetScreenToWorldRay, GetScreenWidth, IsKeyDown, IsKeyPressed, IsMouseButtonDown, KEY_DOWN,
-    KEY_LEFT, KEY_RIGHT, KEY_SPACE, KEY_UP, KEY_Y, MOUSE_BUTTON_MIDDLE, Vector2, Vector3,
+    KEY_LEFT, KEY_RIGHT, KEY_UP, MOUSE_BUTTON_MIDDLE, Vector2, Vector3,
 };
+use crate::settings::KeyBindings;
 use glam::Vec2;
 
 pub struct MobaCamera {
@@ -26,9 +27,9 @@ impl MobaCamera {
         }
     }
 
-    pub fn update(&mut self, dt: f32, follow_target: Vec2) {
+    pub fn update(&mut self, dt: f32, follow_target: Vec2, keys: &KeyBindings, force_free: bool) {
         unsafe {
-            if IsKeyPressed(KEY_Y) {
+            if keys.toggle_camera_lock != 0 && IsKeyPressed(keys.toggle_camera_lock) {
                 self.locked = !self.locked;
             }
 
@@ -86,7 +87,8 @@ impl MobaCamera {
             let screen_up = Vec2::new(1.0, 0.0);
             let screen_right = Vec2::new(0.0, 1.0);
 
-            if self.locked || IsKeyDown(KEY_SPACE) {
+            let center_held = keys.center_camera != 0 && IsKeyDown(keys.center_camera);
+            if (!force_free && self.locked) || center_held {
                 let blend = (1.0 - (-16.0 * dt).exp()).clamp(0.0, 1.0);
                 self.target = self.target.lerp(follow_target, blend);
             } else {

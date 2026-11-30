@@ -1,10 +1,21 @@
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
 mod camera;
 mod ffi;
+mod fog;
+mod i18n;
+mod lan_browser;
 mod map_render;
 mod mesh_builder;
+mod minimap;
 mod net_client;
+mod portraits;
 mod rig;
 mod screens;
+mod settings;
 mod shader;
 mod ui;
 mod vfx;
@@ -13,39 +24,52 @@ use boba_protocol::{DEFAULT_PORT, PlayerCommand};
 use boba_server::EmbeddedServer;
 use boba_sim::{
     AnimState, BuffKind, ChampionId, FIXED_DT, GameMap, ProjectileKind, SpellSlot, StatusFlags,
-    Team, UnitId, UnitKind, World,
+    StructureType, Team, UnitId, UnitKind, World,
 };
 use camera::MobaCamera;
 use ffi::{
     BeginDrawing, BeginMode3D, CAMERA_PERSPECTIVE, Camera3D, ClearBackground, ClearWindowState,
     CloseWindow, Color, DrawLine3D, EndDrawing, EndMode3D, FLAG_MSAA_4X_HINT, FLAG_VSYNC_HINT,
-    FLAG_WINDOW_RESIZABLE, GetFrameTime, GetMousePosition, GetScreenToWorldRay, GetTime,
-    HideCursor, InitWindow, IsCursorOnScreen, IsKeyDown, IsKeyPressed, IsKeyReleased,
-    IsMouseButtonDown, IsMouseButtonPressed, IsWindowState, KEY_A, KEY_E, KEY_EIGHT, KEY_ESCAPE,
-    KEY_F2, KEY_F3, KEY_F4, KEY_FIVE, KEY_FOUR, KEY_NINE, KEY_NULL, KEY_ONE, KEY_Q, KEY_R, KEY_S,
-    KEY_SEVEN, KEY_SIX, KEY_TAB, KEY_THREE, KEY_TWO, KEY_W, KEY_ZERO, LOG_WARNING,
-    LoadMaterialDefault, MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, SetConfigFlags, SetExitKey,
-    SetTraceLogLevel, SetWindowState, ShowCursor, TakeScreenshot, UiFonts, UnloadMaterial, Vector3,
-    WindowShouldClose, begin_flat_shadow_pass, end_flat_shadow_pass, rlDrawRenderBatchActive,
+    FLAG_WINDOW_RESIZABLE, GetFrameTime, GetMousePosition, GetScreenHeight, GetScreenToWorldRay,
+    GetScreenWidth, GetTime, HideCursor, InitWindow, IsCursorOnScreen, IsKeyDown, IsKeyPressed,
+    IsKeyReleased, IsMouseButtonDown, IsMouseButtonPressed, IsWindowFocused, IsWindowState,
+    KEY_EIGHT, KEY_ESCAPE, KEY_F2, KEY_F3, KEY_F4, KEY_F11, KEY_FIVE, KEY_FOUR, KEY_LEFT_ALT,
+    KEY_LEFT_CONTROL, KEY_LEFT_SHIFT, KEY_NINE, KEY_NULL, KEY_ONE, KEY_RIGHT_ALT, KEY_RIGHT_SHIFT,
+    KEY_SEVEN, KEY_SIX, KEY_TAB, KEY_THREE, KEY_TWO, KEY_ZERO, LOG_WARNING, LoadMaterialDefault,
+    MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, SetConfigFlags, SetExitKey, SetTargetFPS,
+    SetTraceLogLevel, SetWindowState, ShowCursor, TakeScreenshot, ToggleBorderlessWindowed,
+    UiFonts, UnloadMaterial, Vector2, Vector3, WindowShouldClose, begin_flat_shadow_pass,
+    end_flat_shadow_pass, reset_frame_stencil_ids, rlDrawRenderBatchActive,
 };
+use fog::FogOfWarRenderer;
 use glam::{Vec2, Vec3};
+use i18n::Locale;
+use lan_browser::LanBrowser;
 use map_render::MapRenderData;
+use minimap::{MinimapRenderer, MinimapUnit};
 use net_client::NetClient;
-use rig::{ChampionMeshLibrary, draw_move_click_indicator, draw_unit_ground_ring};
+use portraits::PortraitLibrary;
+use rig::{
+    ChampionMeshLibrary, draw_move_click_indicator, draw_simple_disc_shadow, draw_unit_ground_ring,
+};
 use screens::{
-    LobbyAction, MainMenuAction, MainMenuState, PauseAction, ScoreboardRow,
-    build_online_scoreboard, draw_lobby_screen, draw_main_menu, draw_pause_menu, draw_scoreboard,
+    LobbyAction, MainMenuAction, MainMenuState, MenuSubView, PauseAction, ScoreboardRow,
+    SettingsAction, SettingsTab, SettingsUiState, build_online_scoreboard, draw_lobby_screen,
+    draw_main_menu, draw_match_outcome, draw_pause_menu, draw_scoreboard, draw_settings_modal,
     draw_top_match_banner,
 };
+use settings::{CastMode, GameSettings, NameDisplayMode, ShadowQuality};
 use shader::WorldShader;
 use std::collections::HashMap;
 use std::ffi::CString;
 use ui::{
-    CursorKind, HudState, PlayerHudSnapshot, UnitHudData, draw_combat_hud, draw_custom_cursor,
+    CursorKind, HealthBarStyle, HudState, PlayerHudSnapshot, TargetFrameData, TeamPortraitData,
+    UnitHudData, draw_combat_hud, draw_custom_cursor, draw_ping_wheel, draw_target_frame,
+    draw_team_portraits, pick_ping_wheel_selection,
 };
 use vfx::{
-    CombatVfx, ProjectileMeshes, draw_ground_ring, draw_ground_zone, draw_mark_indicator,
-    draw_spell_indicator,
+    CombatVfx, ProjectileMeshes, draw_ground_disc, draw_ground_ring, draw_ground_zone,
+    draw_mark_indicator, draw_spell_indicator, draw_turret_laser,
 };
 
 enum AppScreen {
@@ -94,6 +118,10 @@ struct CliArgs {
     screenshot: Option<String>,
     showcase: bool,
     sandbox: bool,
+    open_settings: bool,
+    open_controls: bool,
+    open_browser: bool,
+    show_range: bool,
     name: Option<String>,
 }
 
@@ -103,6 +131,10 @@ fn parse_cli_args() -> CliArgs {
         screenshot: None,
         showcase: false,
         sandbox: false,
+        open_settings: false,
+        open_controls: false,
+        open_browser: false,
+        show_range: false,
         name: None,
     };
     let mut args = std::env::args().skip(1);
@@ -122,6 +154,19 @@ fn parse_cli_args() -> CliArgs {
             }
             "--sandbox" | "--offline" => {
                 out.sandbox = true;
+            }
+            "--settings" => {
+                out.open_settings = true;
+            }
+            "--controls" => {
+                out.open_settings = true;
+                out.open_controls = true;
+            }
+            "--browser" => {
+                out.open_browser = true;
+            }
+            "--show-range" => {
+                out.show_range = true;
             }
             "--name" => {
                 out.name = args.next();
@@ -148,8 +193,13 @@ fn parse_host_port(s: &str) -> (String, u16) {
 fn main() {
     let cli = parse_cli_args();
     let shared_map = GameMap::aram_bridge();
+    let mut settings = GameSettings::load();
 
-    let mut menu_state = MainMenuState::new();
+    let mut menu_state = MainMenuState::new(settings.loc());
+    menu_state.settings_open = cli.open_settings;
+    if cli.open_browser {
+        menu_state.view = MenuSubView::ServerBrowser;
+    }
     if let Some(name) = cli.name {
         menu_state.player_name = name;
     }
@@ -212,12 +262,36 @@ fn main() {
 
     unsafe {
         SetTraceLogLevel(LOG_WARNING);
-        SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT);
-        let title = CString::new("BOBA - El Puente de Gielinor (OSRS HD + MOBA 3v3)").unwrap();
+        let mut flags = FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT;
+        if settings.vsync {
+            flags |= FLAG_VSYNC_HINT;
+        }
+        SetConfigFlags(flags);
+        let title = CString::new("BOBA - The Bridge of Gielinor (OSRS HD + MOBA 3v3)").unwrap();
         InitWindow(1280, 720, title.as_ptr());
         SetExitKey(KEY_NULL);
         HideCursor();
+        if settings.borderless {
+            ToggleBorderlessWindowed();
+            HideCursor();
+        }
     }
+    let mut applied_fps_cap: i32 = -1;
+    let mut applied_borderless = settings.borderless;
+    let mut visual_facing: HashMap<u32, f32> = HashMap::with_capacity(64);
+    let mut pause_settings_open = false;
+    let mut settings_ui = SettingsUiState::new();
+    if cli.open_controls {
+        settings_ui.tab = SettingsTab::Controls;
+    }
+    let mut lan_browser = LanBrowser::new();
+    let mut minimap = MinimapRenderer::new(&shared_map);
+    let mut tco_toggled = false;
+    let mut selected_target_net_id: Option<u32> = None;
+    let mut ping_wheel: Option<(Vector2, Vec2, bool)> = None; // (center_screen, world_pos, via_ctrl_lmb)
+    let mut mouse_over_hud_prev = false;
+    let mut mouse_over_minimap_prev = false;
+    let mut recap_expanded = true;
 
     let world_shader = WorldShader::load();
     let fonts = UiFonts::load();
@@ -226,9 +300,22 @@ fn main() {
 
     let map_render = MapRenderData::build(&shared_map);
     world_shader.set_torches(&map_render.torch_lights);
+    world_shader.set_map_bounds([
+        shared_map.origin.x,
+        shared_map.origin.y,
+        1.0 / (shared_map.width as f32 * shared_map.cell_size),
+        1.0 / (shared_map.height as f32 * shared_map.cell_size),
+    ]);
 
+    let mut fog_renderer = FogOfWarRenderer::new(shared_map.width, shared_map.height);
+    // Attach Fog of War texture to Material slot 0 (texture0) so every DrawMesh binds it automatically!
+    let default_albedo_tex = unsafe { (*world_material.maps).texture };
+    unsafe {
+        (*world_material.maps).texture = fog_renderer.texture();
+    }
     let champ_meshes = ChampionMeshLibrary::build_all();
     let proj_meshes = ProjectileMeshes::build_all();
+    let portraits_lib = PortraitLibrary::bake_all(&champ_meshes, &map_render, &world_shader, world_material);
     let mut vfx = CombatVfx::new();
     let mut hud_state = HudState::new();
 
@@ -254,14 +341,64 @@ fn main() {
         let dt = unsafe { GetFrameTime() }.min(0.05);
         let now = unsafe { GetTime() } as f32;
 
+        // Compute responsive UI scale for current window resolution (720p / 1080p / 1440p / 4K)
+        let ui_scale = unsafe { settings.effective_ui_scale(GetScreenWidth(), GetScreenHeight()) };
+
+        // Global display hotkeys (F4 VSync, F11 Borderless Fullscreen)
         unsafe {
             if IsKeyPressed(KEY_F4) {
-                if IsWindowState(FLAG_VSYNC_HINT) {
-                    ClearWindowState(FLAG_VSYNC_HINT);
-                } else {
+                settings.vsync = !settings.vsync;
+                if settings.vsync {
                     SetWindowState(FLAG_VSYNC_HINT);
+                } else {
+                    ClearWindowState(FLAG_VSYNC_HINT);
+                }
+                settings.save();
+            }
+            if IsKeyPressed(KEY_F11) {
+                settings.borderless = !settings.borderless;
+                ToggleBorderlessWindowed();
+                HideCursor();
+                applied_borderless = settings.borderless;
+                settings.save();
+            }
+        }
+
+        // Sync display settings toggled via Settings Modal
+        if settings.borderless != applied_borderless {
+            unsafe {
+                ToggleBorderlessWindowed();
+                HideCursor();
+            }
+            applied_borderless = settings.borderless;
+        }
+        unsafe {
+            let currently_vsync = IsWindowState(FLAG_VSYNC_HINT);
+            if settings.vsync != currently_vsync {
+                if settings.vsync {
+                    SetWindowState(FLAG_VSYNC_HINT);
+                } else {
+                    ClearWindowState(FLAG_VSYNC_HINT);
                 }
             }
+        }
+
+        // Eco-Pacing (keeps Apple Silicon M1 & laptops cool!):
+        // - 30 FPS when window is unfocused (if eco_unfocused enabled)
+        // - 60 FPS in Main Menu / Lobby
+        // - User FPS cap (default 120 FPS) during active matches
+        let desired_fps = if cli.screenshot.is_some() {
+            0
+        } else if settings.eco_unfocused && unsafe { !IsWindowFocused() } {
+            30
+        } else if !matches!(screen, AppScreen::InGame { .. }) {
+            60
+        } else {
+            settings.target_fps()
+        };
+        if desired_fps != applied_fps_cap {
+            unsafe { SetTargetFPS(desired_fps) };
+            applied_fps_cap = desired_fps;
         }
 
         // Screen transitions requested inside match arms
@@ -269,7 +406,10 @@ fn main() {
 
         match &mut screen {
             AppScreen::MainMenu => {
-                // Orbiting 3D showcase camera over the live bridge behind the menu
+                if menu_state.view == MenuSubView::ServerBrowser {
+                    lan_browser.poll();
+                }
+
                 let ang = now * 0.14;
                 let cam_pos = Vector3::new(ang.cos() * 24.0, 14.5, ang.sin() * 24.0);
                 let menu_cam = Camera3D {
@@ -279,22 +419,40 @@ fn main() {
                     fovy: 34.0,
                     projection: CAMERA_PERSPECTIVE,
                 };
-                world_shader.set_frame_uniforms(cam_pos, now);
+                world_shader.set_fog_of_war_enabled(false);
+                world_shader.set_frame_uniforms(cam_pos, now, settings.animated_env);
 
                 unsafe {
                     BeginDrawing();
                     ClearBackground(Color::rgb(82, 102, 125));
+                    reset_frame_stencil_ids();
                     BeginMode3D(menu_cam);
                 }
                 map_render.draw(&world_shader, world_material, now);
+                draw_decorative_structures(&map_render, &shared_map, now, &world_shader, world_material);
                 unsafe { EndMode3D() };
 
-                match draw_main_menu(&fonts, &mut menu_state) {
+                match draw_main_menu(
+                    &fonts,
+                    &mut menu_state,
+                    &mut settings,
+                    &lan_browser.servers,
+                    ui_scale,
+                ) {
                     MainMenuAction::None => {}
-                    MainMenuAction::HostMatch => {
+                    MainMenuAction::ScanLan => {
+                        lan_browser.scan_now();
+                    }
+                    MainMenuAction::OpenSettings => {
+                        menu_state.settings_open = true;
+                    }
+                    MainMenuAction::HostMatch {
+                        server_name,
+                        port,
+                        fill_bots,
+                    } => {
                         menu_state.status_error = None;
-                        let (_, port) = parse_host_port(&menu_state.server_addr);
-                        match EmbeddedServer::spawn(port) {
+                        match EmbeddedServer::spawn(port, server_name) {
                             Ok(srv) => {
                                 match NetClient::connect(
                                     "127.0.0.1",
@@ -302,7 +460,8 @@ fn main() {
                                     &menu_state.player_name,
                                     &shared_map,
                                 ) {
-                                    Ok(net) => {
+                                    Ok(mut net) => {
+                                        net.lobby_set_fill_bots(fill_bots);
                                         next_screen = Some(AppScreen::Lobby {
                                             net,
                                             hosted_server: Some(srv),
@@ -318,9 +477,9 @@ fn main() {
                             }
                         }
                     }
-                    MainMenuAction::JoinMatch => {
+                    MainMenuAction::JoinAddr(addr) => {
                         menu_state.status_error = None;
-                        let (host, port) = parse_host_port(&menu_state.server_addr);
+                        let (host, port) = parse_host_port(&addr);
                         match NetClient::connect(
                             &host,
                             port,
@@ -328,6 +487,7 @@ fn main() {
                             &shared_map,
                         ) {
                             Ok(net) => {
+                                settings.record_recent_server(&format!("{host}:{port}"));
                                 next_screen = Some(AppScreen::Lobby {
                                     net,
                                     hosted_server: None,
@@ -357,21 +517,39 @@ fn main() {
                     MainMenuAction::Quit => should_quit = true,
                 }
 
-                if unsafe { IsCursorOnScreen() } {
-                    draw_custom_cursor(unsafe { GetMousePosition() }, CursorKind::Default);
+                if menu_state.settings_open {
+                    let close_via_esc =
+                        !settings_ui.is_capturing_key() && unsafe { IsKeyPressed(KEY_ESCAPE) };
+                    if close_via_esc
+                        || draw_settings_modal(&fonts, &mut settings, &mut settings_ui, ui_scale)
+                            == SettingsAction::Closed
+                    {
+                        settings_ui.reset_transient();
+                        menu_state.settings_open = false;
+                    }
+                }
+
+                if should_draw_custom_cursor() {
+                    draw_custom_cursor(
+                        unsafe { GetMousePosition() },
+                        CursorKind::Default,
+                        false,
+                        ui_scale,
+                        settings.cursor_scale_pct,
+                    );
                 }
                 unsafe { EndDrawing() };
             }
 
             AppScreen::Lobby { net, hosted_server } => {
                 net.poll(dt, &shared_map);
+                let loc = settings.loc();
 
                 if net.disconnected {
-                    menu_state.status_error = Some("Desconectado del servidor.".to_string());
+                    menu_state.status_error = Some(loc.err_disconnected.to_string());
                     next_screen = Some(AppScreen::MainMenu);
                 }
 
-                // Live 3D champion preview pedestal in the center of the bridge!
                 let (preview_champ, preview_team) = net
                     .lobby
                     .as_ref()
@@ -389,30 +567,37 @@ fn main() {
                     fovy: 32.0,
                     projection: CAMERA_PERSPECTIVE,
                 };
-                world_shader.set_frame_uniforms(cam_pos, now);
+                world_shader.set_fog_of_war_enabled(false);
+                world_shader.set_frame_uniforms(cam_pos, now, settings.animated_env);
 
                 unsafe {
                     BeginDrawing();
                     ClearBackground(Color::rgb(82, 102, 125));
+                    reset_frame_stencil_ids();
                     BeginMode3D(lobby_cam);
                 }
                 map_render.draw(&world_shader, world_material, now);
+                draw_decorative_structures(&map_render, &shared_map, now, &world_shader, world_material);
 
                 let spin_facing = std::f32::consts::PI + (now * 0.55).sin() * 0.65;
-                begin_flat_shadow_pass();
-                champ_meshes.draw_champion_shadow(
-                    preview_champ,
-                    preview_team,
-                    Vec2::ZERO,
-                    0.02,
-                    0.0,
-                    spin_facing,
-                    now,
-                    AnimState::Idle,
-                    &world_shader,
-                    world_material,
-                );
-                end_flat_shadow_pass();
+                if settings.shadows == ShadowQuality::PlanarStencil {
+                    begin_flat_shadow_pass();
+                    champ_meshes.draw_champion_shadow(
+                        preview_champ,
+                        preview_team,
+                        Vec2::ZERO,
+                        0.02,
+                        0.0,
+                        spin_facing,
+                        now,
+                        AnimState::Idle,
+                        &world_shader,
+                        world_material,
+                    );
+                    end_flat_shadow_pass();
+                } else if settings.shadows == ShadowQuality::SimpleDisc {
+                    draw_simple_disc_shadow(Vec2::ZERO, 0.02, 0.72);
+                }
 
                 champ_meshes.draw_champion_body(
                     preview_champ,
@@ -436,11 +621,13 @@ fn main() {
                 let host_port = hosted_server.as_ref().map_or(DEFAULT_PORT, |s| s.port);
                 match draw_lobby_screen(
                     &fonts,
+                    loc,
                     net.lobby.as_ref(),
                     net.player_slot_id,
                     hosted_server.is_some(),
                     host_port,
                     net.ping_ms,
+                    ui_scale,
                 ) {
                     LobbyAction::None => {}
                     LobbyAction::SelectChampion(c) => net.lobby_select_champion(c),
@@ -455,8 +642,14 @@ fn main() {
                     }
                 }
 
-                if unsafe { IsCursorOnScreen() } {
-                    draw_custom_cursor(unsafe { GetMousePosition() }, CursorKind::Default);
+                if should_draw_custom_cursor() {
+                    draw_custom_cursor(
+                        unsafe { GetMousePosition() },
+                        CursorKind::Default,
+                        false,
+                        ui_scale,
+                        settings.cursor_scale_pct,
+                    );
                 }
                 unsafe { EndDrawing() };
             }
@@ -466,6 +659,7 @@ fn main() {
                 _hosted_server: _,
                 paused,
             } => {
+                let loc = settings.loc();
                 unsafe {
                     if IsKeyPressed(KEY_F3) {
                         debug_hud = !debug_hud;
@@ -476,66 +670,202 @@ fn main() {
                         }
                     }
                     if IsKeyPressed(KEY_ESCAPE) {
-                        if aiming_slot.is_some() || attack_move_mode {
+                        if ping_wheel.is_some() {
+                            ping_wheel = None;
+                        } else if aiming_slot.is_some() || attack_move_mode {
                             aiming_slot = None;
                             attack_move_mode = false;
+                        } else if pause_settings_open {
+                            if !settings_ui.is_capturing_key() {
+                                settings_ui.reset_transient();
+                                pause_settings_open = false;
+                            }
                         } else {
                             *paused = !*paused;
                         }
                     }
                 }
 
+                // Target Champions Only (Toggle or Hold mode)
+                let tco_active = if *paused || settings.keys.target_champions_only == 0 {
+                    false
+                } else if settings.target_champs_only_toggle {
+                    if unsafe { IsKeyPressed(settings.keys.target_champions_only) } {
+                        tco_toggled = !tco_toggled;
+                    }
+                    tco_toggled
+                } else {
+                    unsafe { IsKeyDown(settings.keys.target_champions_only) }
+                };
+
                 let rl_cam_input = camera.to_raylib();
                 let ground_cursor = camera.mouse_to_ground().unwrap_or(camera.target);
-                let hovered_net_id = if *paused {
+                let mouse_pos = unsafe { GetMousePosition() };
+                let over_ui = mouse_over_minimap_prev || mouse_over_hud_prev;
+
+                let hovered_net_id = if *paused || over_ui || ping_wheel.is_some() {
                     None
                 } else {
-                    pick_hovered_unit(mode, rl_cam_input)
+                    pick_hovered_unit(mode, rl_cam_input, tco_active)
                 };
-                let cursor_kind = if *paused {
+                let hovering_self = !*paused
+                    && !over_ui
+                    && ping_wheel.is_none()
+                    && hovered_net_id.is_none()
+                    && is_cursor_over_self(mode, rl_cam_input);
+                let cursor_kind = if *paused || over_ui || ping_wheel.is_some() {
                     CursorKind::Default
+                } else if hovering_self && aiming_slot.is_some() {
+                    CursorKind::AllyShield
                 } else {
                     resolve_cursor_kind(mode, hovered_net_id, attack_move_mode)
                 };
 
                 // Gameplay input (disabled while Pause Menu is open)
                 let mut fired_spell: Option<SpellSlot> = None;
+                let mut self_cast_spell = false;
                 let mut selected_champ: Option<ChampionId> = None;
                 let mut cancel_consumed_rmb = false;
-                let (mut rmb_pressed, mut rmb_held, mut lmb_pressed, mut stop_pressed) =
-                    (false, false, false, false);
+                let mut submitted_ping: Option<(boba_protocol::PingKind, Vec2)> = None;
+                let (
+                    mut rmb_pressed,
+                    mut rmb_held,
+                    mut lmb_pressed,
+                    mut stop_pressed,
+                    mut instant_attack_move_pressed,
+                ) = (false, false, false, false, false);
 
                 if !*paused {
+                    let keys = &settings.keys;
                     unsafe {
-                        if IsKeyPressed(KEY_A) {
+                        let raw_rmb_pressed = IsMouseButtonPressed(MOUSE_BUTTON_RIGHT);
+                        let raw_rmb_held = IsMouseButtonDown(MOUSE_BUTTON_RIGHT);
+                        let raw_lmb_pressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
+                        let raw_lmb_down = IsMouseButtonDown(MOUSE_BUTTON_LEFT);
+                        let ctrl_held = IsKeyDown(KEY_LEFT_CONTROL);
+                        let shift_held = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
+                        let alt_held = IsKeyDown(KEY_LEFT_ALT) || IsKeyDown(KEY_RIGHT_ALT);
+
+                        // 4-Way Radial Ping Wheel (hold Ping key OR Ctrl + Left-Click drag)
+                        if let Some((wheel_center, world_pos, via_ctrl)) = ping_wheel {
+                            let released = if via_ctrl {
+                                !raw_lmb_down
+                            } else {
+                                keys.ping_wheel == 0 || !IsKeyDown(keys.ping_wheel)
+                            };
+                            if raw_rmb_pressed {
+                                ping_wheel = None;
+                                cancel_consumed_rmb = true;
+                            } else if released {
+                                if let Some(kind) =
+                                    pick_ping_wheel_selection(wheel_center, mouse_pos, ui_scale)
+                                {
+                                    submitted_ping = Some((kind, world_pos));
+                                }
+                                ping_wheel = None;
+                            }
+                        } else if !over_ui {
+                            if keys.ping_wheel != 0 && IsKeyPressed(keys.ping_wheel) {
+                                ping_wheel = Some((mouse_pos, ground_cursor, false));
+                            } else if ctrl_held && raw_lmb_pressed {
+                                ping_wheel = Some((mouse_pos, ground_cursor, true));
+                            }
+                        }
+
+                        // Gate world mouse clicks when hovering minimap / bottom HUD / ping wheel
+                        if ping_wheel.is_none() && !mouse_over_minimap_prev {
+                            rmb_pressed = raw_rmb_pressed && !mouse_over_hud_prev;
+                            rmb_held = raw_rmb_held && !mouse_over_hud_prev;
+                            lmb_pressed = raw_lmb_pressed && !mouse_over_hud_prev;
+                        }
+
+                        stop_pressed = keys.stop != 0 && IsKeyPressed(keys.stop);
+                        instant_attack_move_pressed = keys.attack_move_click != 0
+                            && IsKeyPressed(keys.attack_move_click);
+
+                        if keys.attack_move != 0 && IsKeyPressed(keys.attack_move) {
                             attack_move_mode = !attack_move_mode;
                             aiming_slot = None;
                         }
+                        if instant_attack_move_pressed {
+                            attack_move_mode = false;
+                            aiming_slot = None;
+                        }
+
                         for (key, slot) in [
-                            (KEY_Q, SpellSlot::Q),
-                            (KEY_W, SpellSlot::W),
-                            (KEY_E, SpellSlot::E),
-                            (KEY_R, SpellSlot::R),
+                            (keys.spell_q, SpellSlot::Q),
+                            (keys.spell_w, SpellSlot::W),
+                            (keys.spell_e, SpellSlot::E),
+                            (keys.spell_r, SpellSlot::R),
                         ] {
+                            if key == 0 {
+                                continue;
+                            }
+                            let base_mode = settings.cast_modes[slot.index()];
+                            // Shift + Spell temporarily shows indicator even if slot is Smart Cast!
+                            let eff_mode = if shift_held && base_mode == CastMode::SmartCast {
+                                CastMode::QuickWithIndicator
+                            } else {
+                                base_mode
+                            };
                             if IsKeyPressed(key) {
                                 attack_move_mode = false;
-                                if is_instant_self_spell(mode, slot) {
+                                if alt_held {
                                     fired_spell = Some(slot);
+                                    self_cast_spell = true;
                                     aiming_slot = None;
                                 } else {
-                                    aiming_slot = Some(slot);
+                                    match eff_mode {
+                                        CastMode::SmartCast => {
+                                            fired_spell = Some(slot);
+                                            aiming_slot = None;
+                                        }
+                                        CastMode::QuickWithIndicator => {
+                                            if is_instant_self_spell(mode, slot) {
+                                                fired_spell = Some(slot);
+                                                aiming_slot = None;
+                                            } else {
+                                                aiming_slot = Some(slot);
+                                            }
+                                        }
+                                        CastMode::NormalClick => {
+                                            if is_instant_self_spell(mode, slot) {
+                                                fired_spell = Some(slot);
+                                                aiming_slot = None;
+                                            } else if aiming_slot == Some(slot) {
+                                                aiming_slot = None;
+                                            } else {
+                                                aiming_slot = Some(slot);
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            if IsKeyReleased(key) && aiming_slot == Some(slot) {
+                            if IsKeyReleased(key)
+                                && aiming_slot == Some(slot)
+                                && eff_mode != CastMode::NormalClick
+                            {
                                 fired_spell = Some(slot);
                                 aiming_slot = None;
                             }
                         }
-                        rmb_pressed = IsMouseButtonPressed(MOUSE_BUTTON_RIGHT);
-                        rmb_held = IsMouseButtonDown(MOUSE_BUTTON_RIGHT);
-                        lmb_pressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT);
-                        stop_pressed = IsKeyPressed(KEY_S);
+
+                        // Normal Cast confirmation via Left Click
+                        if lmb_pressed {
+                            if let Some(slot) = aiming_slot {
+                                if settings.cast_modes[slot.index()] == CastMode::NormalClick {
+                                    fired_spell = aiming_slot.take();
+                                    lmb_pressed = false;
+                                }
+                            }
+                        }
                     }
+
+                    // Plain Left-Click on a unit selects it in the Target Frame (top-left)
+                    if lmb_pressed && !attack_move_mode && aiming_slot.is_none() && ping_wheel.is_none() {
+                        selected_target_net_id = hovered_net_id;
+                    }
+
                     selected_champ = check_champion_hotkey();
                     if rmb_pressed && (aiming_slot.is_some() || attack_move_mode) {
                         aiming_slot = None;
@@ -566,17 +896,31 @@ fn main() {
                             aiming_slot = None;
                         }
                         if let Some(slot) = fired_spell {
-                            let target_uid =
-                                hovered_net_id.and_then(|nid| world.find_by_net_id(nid));
-                            world.order_cast_spell(*player_id, slot, ground_cursor, target_uid);
+                            let target_uid = if self_cast_spell {
+                                Some(*player_id)
+                            } else {
+                                hovered_net_id
+                                    .and_then(|nid| world.find_by_net_id(nid))
+                                    .or_else(|| if hovering_self { Some(*player_id) } else { None })
+                            };
+                            let cast_pos = if self_cast_spell {
+                                world.units[*player_id].pos
+                            } else {
+                                ground_cursor
+                            };
+                            world.order_cast_spell(*player_id, slot, cast_pos, target_uid);
                         }
-                        if attack_move_mode && lmb_pressed {
+                        if let Some((kind, ppos)) = submitted_ping {
+                            vfx.push_ping(ppos, kind, menu_state.player_name.clone());
+                        }
+                        if (attack_move_mode && lmb_pressed) || instant_attack_move_pressed {
                             attack_move_mode = false;
                             if let Some(tid) = hovered_net_id
                                 .and_then(|nid| world.find_by_net_id(nid))
                                 .filter(|&id| world.units[id].team != world.units[*player_id].team)
                             {
                                 let tpos = world.units[tid].pos;
+                                selected_target_net_id = Some(world.units[tid].net_id);
                                 world.order_attack_unit(*player_id, tid);
                                 click_fx = Some(ClickIndicator {
                                     pos: tpos,
@@ -585,7 +929,11 @@ fn main() {
                                     is_attack: true,
                                 });
                             } else {
-                                world.order_attack_move(*player_id, ground_cursor);
+                                world.order_attack_move_with_mode(
+                                    *player_id,
+                                    ground_cursor,
+                                    settings.attack_move_on_cursor,
+                                );
                                 click_fx = Some(ClickIndicator {
                                     pos: ground_cursor,
                                     timer: 0.0,
@@ -602,6 +950,7 @@ fn main() {
                                 .filter(|&id| world.units[id].team != world.units[*player_id].team);
                             if let Some(enemy_id) = clicked_enemy {
                                 rmb_drag_mode = RmbDragMode::Attacking;
+                                selected_target_net_id = Some(world.units[enemy_id].net_id);
                                 let epos = world.units[enemy_id].pos;
                                 world.order_attack_unit(*player_id, enemy_id);
                                 click_fx = Some(ClickIndicator {
@@ -625,7 +974,7 @@ fn main() {
                             && rmb_drag_mode == RmbDragMode::Moving
                             && hold_move_cd <= 0.0
                         {
-                            hold_move_cd = 0.12;
+                            hold_move_cd = 0.045;
                             world.order_move(*player_id, ground_cursor);
                         }
 
@@ -638,7 +987,7 @@ fn main() {
                                 }
                             }
                             world.step(FIXED_DT);
-                            vfx.ingest_events(&world.events);
+                            vfx.ingest_events(&world.events, loc);
                             *accumulator -= FIXED_DT;
                         }
 
@@ -651,21 +1000,59 @@ fn main() {
                     GameMode::Online { net, anim_time } => {
                         *anim_time += dt;
                         if let Some(slot) = fired_spell {
+                            let target_net_id = if self_cast_spell {
+                                net.player_net_id
+                            } else {
+                                hovered_net_id.or_else(|| {
+                                    if hovering_self {
+                                        net.player_net_id
+                                    } else {
+                                        None
+                                    }
+                                })
+                            };
+                            let cast_pos = if self_cast_spell {
+                                focus_pos
+                            } else {
+                                ground_cursor
+                            };
                             net.send_command(
                                 PlayerCommand::CastSpell {
                                     slot,
-                                    target_pos: ground_cursor,
-                                    target_net_id: hovered_net_id,
+                                    target_pos: cast_pos,
+                                    target_net_id,
                                 },
                                 &shared_map,
                             );
                         }
-                        if attack_move_mode && lmb_pressed {
+                        if let Some((kind, ppos)) = submitted_ping {
+                            net.send_ping(kind, ppos);
+                        }
+                        if (attack_move_mode && lmb_pressed) || instant_attack_move_pressed {
                             attack_move_mode = false;
-                            net.send_command(
-                                PlayerCommand::AttackMove(ground_cursor),
-                                &shared_map,
-                            );
+                            let clicked_enemy = hovered_net_id.filter(|&nid| {
+                                net.latest_snapshot().is_some_and(|s| {
+                                    s.units
+                                        .iter()
+                                        .find(|u| u.net_id == nid)
+                                        .is_some_and(|u| u.team != net.player_team)
+                                })
+                            });
+                            if let Some(eid) = clicked_enemy {
+                                selected_target_net_id = Some(eid);
+                                net.send_command(
+                                    PlayerCommand::AttackUnit { target_net_id: eid },
+                                    &shared_map,
+                                );
+                            } else {
+                                net.send_command(
+                                    PlayerCommand::AttackMove {
+                                        dest: ground_cursor,
+                                        on_cursor: settings.attack_move_on_cursor,
+                                    },
+                                    &shared_map,
+                                );
+                            }
                             click_fx = Some(ClickIndicator {
                                 pos: ground_cursor,
                                 timer: 0.0,
@@ -711,7 +1098,7 @@ fn main() {
                             && rmb_drag_mode == RmbDragMode::Moving
                             && hold_move_cd <= 0.0
                         {
-                            hold_move_cd = 0.12;
+                            hold_move_cd = 0.045;
                             net.send_command(PlayerCommand::MoveTo(ground_cursor), &shared_map);
                         }
 
@@ -721,7 +1108,14 @@ fn main() {
                         }
                         if !net.pending_events.is_empty() {
                             let evs: Vec<_> = net.pending_events.drain(..).collect();
-                            vfx.ingest_events(&evs);
+                            vfx.ingest_events(&evs, loc);
+                        }
+                        if !net.pending_pings.is_empty() {
+                            let pings: Vec<_> = net.pending_pings.drain(..).collect();
+                            for p in pings {
+                                let sender = net.display_name_for(p.sender_net_id, "Ally");
+                                vfx.push_ping(p.pos, p.kind, sender);
+                            }
                         }
 
                         if let (Some(pid), Some(snap)) = (net.player_net_id, net.render_snapshot())
@@ -729,13 +1123,16 @@ fn main() {
                             if let Some(me) = snap.units.iter().find(|u| u.net_id == pid) {
                                 let (pos, _, _) = net.sample_unit(me);
                                 focus_pos = pos;
+                                if me.alive {
+                                    net.last_death_recap = None;
+                                }
                             }
                         }
                     }
                 }
 
                 if disconnected_now {
-                    menu_state.status_error = Some("Conexión con el servidor perdida.".to_string());
+                    menu_state.status_error = Some(loc.err_connection_lost.to_string());
                     next_screen = Some(AppScreen::MainMenu);
                 }
 
@@ -747,25 +1144,83 @@ fn main() {
                 }
                 vfx.update(dt);
 
+                let player_alive_now = match mode {
+                    GameMode::Local {
+                        world, player_id, ..
+                    } => world.units[*player_id].alive,
+                    GameMode::Online { net, .. } => net
+                        .player_net_id
+                        .and_then(|pid| {
+                            net.latest_snapshot()
+                                .and_then(|s| s.units.iter().find(|u| u.net_id == pid).map(|u| u.alive))
+                        })
+                        .unwrap_or(true),
+                };
+
                 if !*paused {
-                    camera.update(dt, focus_pos);
+                    camera.update(dt, focus_pos, &settings.keys, !player_alive_now);
                 }
                 let rl_cam = camera.to_raylib();
-                world_shader.set_frame_uniforms(rl_cam.position, now);
+                world_shader.set_frame_uniforms(rl_cam.position, now, settings.animated_env);
+                let cam_center = camera.target;
+                let cull_r_sq = (camera.distance * 1.18 + 9.0).powi(2);
 
-                let player_hud = build_player_hud(mode, attack_move_mode);
+                // Update GPU Fog of War texture (disabled only in --showcase mode)
+                if cli.showcase {
+                    world_shader.set_fog_of_war_enabled(false);
+                    minimap.update_fog(None, dt);
+                } else {
+                    match mode {
+                        GameMode::Local {
+                            world, player_id, ..
+                        } => {
+                            let my_team = world.units[*player_id].team;
+                            let grid = world.vision.grid_for(my_team);
+                            fog_renderer.update_from_grid(grid, dt);
+                            minimap.update_fog(Some(grid), dt);
+                        }
+                        GameMode::Online { net, .. } => {
+                            if let Some(snap) = net.render_snapshot() {
+                                fog_renderer.update_from_online_units(
+                                    &shared_map,
+                                    &snap.units,
+                                    net.player_team,
+                                    dt,
+                                );
+                                minimap.update_fog(Some(fog_renderer.grid_slice()), dt);
+                            }
+                        }
+                    }
+                    world_shader.set_fog_of_war_enabled(true);
+                }
+
+                let player_hud = build_player_hud(mode, attack_move_mode, tco_active);
+                let show_attack_range = !*paused
+                    && (cli.show_range
+                        || (settings.keys.show_range != 0
+                            && unsafe { IsKeyDown(settings.keys.show_range) }));
                 let (blue_kills, red_kills, match_time_secs) = match_banner_stats(mode);
+                let (match_winner, my_team_val) = match mode {
+                    GameMode::Local {
+                        world, player_id, ..
+                    } => (world.winner, world.units[*player_id].team),
+                    GameMode::Online { net, .. } => (
+                        net.latest_snapshot().and_then(|s| s.winner),
+                        net.player_team,
+                    ),
+                };
 
                 // ---- RENDER IN-GAME ----
                 unsafe {
                     BeginDrawing();
                     ClearBackground(Color::rgb(82, 102, 125));
+                    reset_frame_stencil_ids();
                     BeginMode3D(rl_cam);
                 }
 
                 map_render.draw(&world_shader, world_material, now);
 
-                let mut draw_labels: Vec<UnitHudData> = Vec::with_capacity(16);
+                let mut draw_labels: Vec<UnitHudData> = Vec::with_capacity(48);
 
                 match mode {
                     GameMode::Local {
@@ -776,6 +1231,15 @@ fn main() {
                         ..
                     } => {
                         let alpha = (*accumulator / FIXED_DT).clamp(0.0, 1.0);
+                        let player_team = world.units[*player_id].team;
+                        let fog_active = !cli.showcase;
+
+                        // Available Health Relic flames
+                        for r in &world.relics {
+                            if r.available() {
+                                map_render.draw_relic_flame(r.pos, now, &world_shader, world_material);
+                            }
+                        }
 
                         for z in world.zones.values() {
                             let prog = (z.elapsed / z.duration.max(0.01)).clamp(0.0, 1.0);
@@ -785,20 +1249,27 @@ fn main() {
 
                         if let Some(me) = world.units.get(*player_id) {
                             if me.alive {
-                                if attack_move_mode {
-                                    let r = me.stats.attack_range + me.radius;
-                                    draw_ground_ring(
+                                let gy = world.map.height_at_world(focus_pos);
+                                let r = me.stats.attack_range + me.radius;
+                                // Subtle transparent Q2 recast range circle (Lee Sin style) when Mongo has an active mark!
+                                if matches!(me.kind, UnitKind::Champion(ChampionId::Mongo))
+                                    && me.spells.slots[SpellSlot::Q.index()].recast_timer > 0.0
+                                {
+                                    draw_recast_range_circle(
                                         focus_pos,
-                                        0.065,
-                                        r - 0.12,
-                                        r,
-                                        Color::rgba(245, 92, 82, 195),
+                                        gy,
+                                        boba_sim::champions::mongo::Q2_RECAST_RANGE,
                                     );
+                                }
+                                if attack_move_mode {
+                                    draw_attack_range_circle(focus_pos, gy, r, true);
+                                } else if show_attack_range {
+                                    draw_attack_range_circle(focus_pos, gy, r, false);
                                 }
                                 if let Some(slot) = aiming_slot {
                                     if let UnitKind::Champion(c) = me.kind {
                                         let shape = c.spell_specs()[slot.index()].indicator;
-                                        draw_spell_indicator(focus_pos, ground_cursor, shape);
+                                        draw_spell_indicator(focus_pos, gy, ground_cursor, shape);
                                     }
                                 }
                             }
@@ -833,70 +1304,175 @@ fn main() {
                             }
                         }
 
-                        begin_flat_shadow_pass();
-                        for (id, u) in &world.units {
-                            if !u.alive {
+                        // Turret danger range rings (when player nears enemy turret) & active targeting lasers!
+                        for (_, u) in &world.units {
+                            if !u.alive || !matches!(u.kind, UnitKind::Turret { .. }) {
                                 continue;
                             }
-                            let pos = safe_lerp_pos(prev_pos.get(&id).copied(), u.pos, alpha);
-                            let gy = world.map.height_at_world(pos);
-                            match u.kind {
-                                UnitKind::Champion(champ) => champ_meshes.draw_champion_shadow(
-                                    champ,
-                                    u.team,
-                                    pos,
-                                    gy,
-                                    u.height,
-                                    u.facing,
-                                    u.anim_time,
-                                    u.anim_state,
-                                    &world_shader,
-                                    world_material,
-                                ),
-                                UnitKind::Dummy => champ_meshes.draw_dummy_shadow(
-                                    pos,
-                                    gy,
-                                    u.height,
-                                    u.facing,
-                                    &world_shader,
-                                    world_material,
-                                ),
-                                _ => {}
+                            if u.team != player_team && u.pos.distance(focus_pos) <= 16.0 {
+                                let col = if u.attack_target == Some(*player_id) {
+                                    Color::rgba(255, 62, 54, 195)
+                                } else {
+                                    Color::rgba(232, 152, 68, 95)
+                                };
+                                let ty = world.map.height_at_world(u.pos) + 0.06;
+                                let tr = boba_sim::world::TURRET_RANGE;
+                                draw_ground_ring(u.pos, ty, tr - 0.14, tr, col);
+                            }
+                            if let Some(tid) = u.attack_target {
+                                if let Some(t) = world.units.get(tid) {
+                                    if t.alive
+                                        && (!fog_active
+                                            || world.vision.is_unit_visible_to(
+                                                &world.map,
+                                                player_team,
+                                                t,
+                                            ))
+                                    {
+                                        let tpos = safe_lerp_pos(
+                                            prev_pos.get(&tid).copied(),
+                                            t.pos,
+                                            alpha,
+                                        );
+                                        draw_turret_laser(
+                                            u.pos,
+                                            tpos,
+                                            tid == *player_id,
+                                            u.turret_ramp,
+                                            now,
+                                        );
+                                    }
+                                }
                             }
                         }
-                        end_flat_shadow_pass();
+
+                        // Single unified Stencil shadow pass (or eco SimpleDisc / Off) with 2D frustum culling!
+                        match settings.shadows {
+                            ShadowQuality::PlanarStencil => {
+                                begin_flat_shadow_pass();
+                                for (id, u) in &world.units {
+                                    if !u.alive || u.kind.is_structure() {
+                                        continue;
+                                    }
+                                    if fog_active
+                                        && !world.vision.is_unit_visible_to(&world.map, player_team, u)
+                                    {
+                                        continue;
+                                    }
+                                    let pos = safe_lerp_pos(prev_pos.get(&id).copied(), u.pos, alpha);
+                                    if pos.distance_squared(cam_center) > cull_r_sq {
+                                        continue;
+                                    }
+                                    let facing = visual_facing.get(&u.net_id).copied().unwrap_or(u.facing);
+                                    let gy = world.map.height_at_world(pos);
+                                    match u.kind {
+                                        UnitKind::Champion(champ) => champ_meshes.draw_champion_shadow(
+                                            champ,
+                                            u.team,
+                                            pos,
+                                            gy,
+                                            u.height,
+                                            facing,
+                                            u.anim_time,
+                                            u.anim_state,
+                                            &world_shader,
+                                            world_material,
+                                        ),
+                                        UnitKind::Dummy => champ_meshes.draw_dummy_shadow(
+                                            pos,
+                                            gy,
+                                            u.height,
+                                            facing,
+                                            &world_shader,
+                                            world_material,
+                                        ),
+                                        k if k.is_minion() => champ_meshes.draw_minion_shadow(
+                                            k,
+                                            u.team,
+                                            pos,
+                                            gy,
+                                            u.height,
+                                            facing,
+                                            u.anim_time,
+                                            u.anim_state,
+                                            &world_shader,
+                                            world_material,
+                                        ),
+                                        _ => {}
+                                    }
+                                }
+                                end_flat_shadow_pass();
+                            }
+                            ShadowQuality::SimpleDisc => {
+                                for (id, u) in &world.units {
+                                    if !u.alive || u.kind.is_structure() {
+                                        continue;
+                                    }
+                                    if fog_active
+                                        && !world.vision.is_unit_visible_to(&world.map, player_team, u)
+                                    {
+                                        continue;
+                                    }
+                                    let pos = safe_lerp_pos(prev_pos.get(&id).copied(), u.pos, alpha);
+                                    if pos.distance_squared(cam_center) <= cull_r_sq {
+                                        draw_simple_disc_shadow(pos, world.map.height_at_world(pos), u.radius);
+                                    }
+                                }
+                            }
+                            ShadowQuality::Off => {}
+                        }
 
                         for (id, u) in &world.units {
-                            if !u.alive {
+                            if !u.alive || u.kind.is_structure() || u.kind.is_minion() {
                                 continue;
                             }
-                            let is_player = id == *player_id;
-                            let is_hovered = hovered_net_id == Some(u.net_id);
+                            if fog_active
+                                && !world.vision.is_unit_visible_to(&world.map, player_team, u)
+                            {
+                                continue;
+                            }
                             let pos = safe_lerp_pos(prev_pos.get(&id).copied(), u.pos, alpha);
                             let gy = world.map.height_at_world(pos);
-                            draw_unit_ground_ring(
-                                pos,
-                                gy,
-                                u.radius * if is_hovered { 1.12 } else { 1.0 },
-                                ring_color_for(u.team, is_player, is_hovered),
-                                is_player || is_hovered,
-                            );
+                            // Hitbox ground rings only shown in Sandbox F3 Debug mode!
+                            if debug_hud {
+                                let is_player = id == *player_id;
+                                let is_hovered = hovered_net_id == Some(u.net_id);
+                                draw_unit_ground_ring(
+                                    pos,
+                                    gy,
+                                    u.radius * if is_hovered { 1.12 } else { 1.0 },
+                                    ring_color_for(u.team, is_player, is_hovered),
+                                    is_player || is_hovered,
+                                );
+                            }
                             if u.buffs.has(BuffKind::MongoQMark) {
                                 draw_mark_indicator(pos, gy, now);
                             }
                         }
                         unsafe { rlDrawRenderBatchActive() };
 
-                        let player_team = world.units[*player_id].team;
                         let active_attack_target = world.units[*player_id].attack_target;
                         for (id, u) in &world.units {
                             if !u.alive {
+                                if matches!(u.kind, UnitKind::Turret { .. }) {
+                                    map_render.draw_turret_rubble(u.pos, &world_shader, world_material);
+                                }
+                                continue;
+                            }
+                            if fog_active
+                                && !world.vision.is_unit_visible_to(&world.map, player_team, u)
+                            {
                                 continue;
                             }
                             let is_player = id == *player_id;
                             let is_hovered = hovered_net_id == Some(u.net_id);
                             let is_attack_target = active_attack_target == Some(id);
                             let pos = safe_lerp_pos(prev_pos.get(&id).copied(), u.pos, alpha);
+                            if !u.kind.is_structure() && pos.distance_squared(cam_center) > cull_r_sq
+                            {
+                                continue;
+                            }
+                            let facing = smooth_facing(&mut visual_facing, u.net_id, u.facing, dt);
                             let gy = world.map.height_at_world(pos);
                             let shield = u.shields.total();
 
@@ -914,7 +1490,7 @@ fn main() {
                                         pos,
                                         gy,
                                         u.height,
-                                        u.facing,
+                                        facing,
                                         u.anim_time,
                                         u.anim_state,
                                         u.in_bush != 0,
@@ -943,6 +1519,7 @@ fn main() {
                                         is_player,
                                         status: u.status,
                                         primary_cc: u.primary_cc,
+                                        style: HealthBarStyle::Champion,
                                     });
                                 }
                                 UnitKind::Dummy => {
@@ -974,6 +1551,78 @@ fn main() {
                                         is_player: false,
                                         status: u.status,
                                         primary_cc: u.primary_cc,
+                                        style: HealthBarStyle::Champion,
+                                    });
+                                }
+                                k if k.is_minion() => {
+                                    champ_meshes.draw_minion_body(
+                                        k,
+                                        u.team,
+                                        pos,
+                                        gy,
+                                        u.height,
+                                        u.facing,
+                                        u.anim_time,
+                                        u.anim_state,
+                                        u.hit_flash_timer > 0.0,
+                                        u.status,
+                                        outline_spec,
+                                        &world_shader,
+                                        world_material,
+                                    );
+                                    let head_y = match k {
+                                        UnitKind::MinionSuper => 2.15,
+                                        UnitKind::MinionCannon => 1.55,
+                                        _ => 1.62,
+                                    };
+                                    draw_labels.push(UnitHudData {
+                                        net_id: u.net_id,
+                                        world_head: Vector3::new(pos.x, gy + u.height + head_y, pos.y),
+                                        name: String::new(),
+                                        hp: u.hp,
+                                        max_hp: u.max_hp(),
+                                        shield: 0.0,
+                                        mana: 0.0,
+                                        max_mana: 0.0,
+                                        team: u.team,
+                                        is_player: false,
+                                        status: u.status,
+                                        primary_cc: None,
+                                        style: HealthBarStyle::Minion,
+                                    });
+                                }
+                                k if k.is_structure() => {
+                                    map_render.draw_structure(
+                                        k,
+                                        u.team,
+                                        pos,
+                                        u.hit_flash_timer > 0.0,
+                                        u.structure_invulnerable,
+                                        u.turret_ramp,
+                                        if u.structure_invulnerable { None } else { outline_spec },
+                                        now,
+                                        &world_shader,
+                                        world_material,
+                                    );
+                                    let (label, head_y) = structure_label(k, loc);
+                                    draw_labels.push(UnitHudData {
+                                        net_id: u.net_id,
+                                        world_head: Vector3::new(pos.x, head_y, pos.y),
+                                        name: label.to_string(),
+                                        hp: u.hp,
+                                        max_hp: u.max_hp(),
+                                        shield: 0.0,
+                                        mana: 0.0,
+                                        max_mana: 0.0,
+                                        team: u.team,
+                                        is_player: false,
+                                        status: u.status,
+                                        primary_cc: None,
+                                        style: HealthBarStyle::Structure {
+                                            invulnerable: u.structure_invulnerable,
+                                            heat: u.turret_ramp,
+                                            reinforced: u.turret_reinforced,
+                                        },
                                     });
                                 }
                                 _ => {}
@@ -981,6 +1630,12 @@ fn main() {
                         }
 
                         for p in world.projectiles.values() {
+                            if fog_active
+                                && p.team != player_team
+                                && !world.vision.is_point_visible_to(&world.map, player_team, p.pos)
+                            {
+                                continue;
+                            }
                             let facing = match p.kind {
                                 ProjectileKind::Linear { dir, .. } => dir.y.atan2(dir.x),
                                 ProjectileKind::Homing { target } => world
@@ -1014,87 +1669,165 @@ fn main() {
                         vfx.draw_ground_bursts();
 
                         if let Some(snap) = net.render_snapshot() {
+                            for r in &snap.relics {
+                                if r.available {
+                                    map_render.draw_relic_flame(r.pos, now, &world_shader, world_material);
+                                }
+                            }
                             for z in &snap.zones {
                                 draw_ground_zone(z.pos, z.radius, z.progress, z.visual);
                             }
-                            if attack_move_mode && player_hud.alive {
-                                let r = snap.my_state.attack_range + 0.65;
-                                draw_ground_ring(
-                                    focus_pos,
-                                    0.065,
-                                    r - 0.12,
-                                    r,
-                                    Color::rgba(245, 92, 82, 195),
-                                );
+                            if player_hud.alive {
+                                let gy = shared_map.height_at_world(focus_pos);
+                                let r = snap.my_state.attack_range + player_hud.champ.meta().radius;
+                                // Subtle transparent Q2 recast range circle (Lee Sin style) when Mongo has an active mark!
+                                if player_hud.champ == ChampionId::Mongo
+                                    && snap.my_state.recasts[SpellSlot::Q.index()] > 0.0
+                                {
+                                    draw_recast_range_circle(
+                                        focus_pos,
+                                        gy,
+                                        boba_sim::champions::mongo::Q2_RECAST_RANGE,
+                                    );
+                                }
+                                if attack_move_mode {
+                                    draw_attack_range_circle(focus_pos, gy, r, true);
+                                } else if show_attack_range {
+                                    draw_attack_range_circle(focus_pos, gy, r, false);
+                                }
                             }
                             if let Some(slot) = aiming_slot {
+                                let gy = shared_map.height_at_world(focus_pos);
                                 let shape = player_hud.champ.spell_specs()[slot.index()].indicator;
-                                draw_spell_indicator(focus_pos, ground_cursor, shape);
+                                draw_spell_indicator(focus_pos, gy, ground_cursor, shape);
                             }
 
-                            begin_flat_shadow_pass();
+                            // Active turret targeting lasers ONLY in Online matches (no turret range rings in real matches!)
                             for u in &snap.units {
-                                if !u.alive {
+                                if !u.alive || !matches!(u.kind, UnitKind::Turret { .. }) {
                                     continue;
                                 }
-                                let (pos, h, facing) = net.sample_unit(u);
-                                let gy = shared_map.height_at_world(pos);
-                                match u.kind {
-                                    UnitKind::Champion(champ) => champ_meshes.draw_champion_shadow(
-                                        champ,
-                                        u.team,
-                                        pos,
-                                        gy,
-                                        h,
-                                        facing,
-                                        *anim_time,
-                                        u.anim_state,
-                                        &world_shader,
-                                        world_material,
-                                    ),
-                                    UnitKind::Dummy => champ_meshes.draw_dummy_shadow(
-                                        pos,
-                                        gy,
-                                        h,
-                                        facing,
-                                        &world_shader,
-                                        world_material,
-                                    ),
-                                    _ => {}
+                                if let Some(tnid) = u.laser_target_net_id {
+                                    if let Some(tu) = snap.units.iter().find(|x| x.net_id == tnid && x.alive) {
+                                        let (tpos, _, _) = net.sample_unit(tu);
+                                        draw_turret_laser(
+                                            u.pos,
+                                            tpos,
+                                            net.player_net_id == Some(tnid),
+                                            u.turret_heat,
+                                            now,
+                                        );
+                                    }
                                 }
                             }
-                            end_flat_shadow_pass();
+
+                            match settings.shadows {
+                                ShadowQuality::PlanarStencil => {
+                                    begin_flat_shadow_pass();
+                                    for u in &snap.units {
+                                        if !u.alive || u.kind.is_structure() {
+                                            continue;
+                                        }
+                                        let (pos, h, raw_facing) = net.sample_unit(u);
+                                        if pos.distance_squared(cam_center) > cull_r_sq {
+                                            continue;
+                                        }
+                                        let facing = visual_facing
+                                            .get(&u.net_id)
+                                            .copied()
+                                            .unwrap_or(raw_facing);
+                                        let anim = net.sample_unit_anim(u);
+                                        let gy = shared_map.height_at_world(pos);
+                                        match u.kind {
+                                            UnitKind::Champion(champ) => champ_meshes
+                                                .draw_champion_shadow(
+                                                    champ,
+                                                    u.team,
+                                                    pos,
+                                                    gy,
+                                                    h,
+                                                    facing,
+                                                    *anim_time,
+                                                    anim,
+                                                    &world_shader,
+                                                    world_material,
+                                                ),
+                                            UnitKind::Dummy => champ_meshes.draw_dummy_shadow(
+                                                pos,
+                                                gy,
+                                                h,
+                                                facing,
+                                                &world_shader,
+                                                world_material,
+                                            ),
+                                            k if k.is_minion() => champ_meshes.draw_minion_shadow(
+                                                k,
+                                                u.team,
+                                                pos,
+                                                gy,
+                                                h,
+                                                facing,
+                                                *anim_time,
+                                                anim,
+                                                &world_shader,
+                                                world_material,
+                                            ),
+                                            _ => {}
+                                        }
+                                    }
+                                    end_flat_shadow_pass();
+                                }
+                                ShadowQuality::SimpleDisc => {
+                                    for u in &snap.units {
+                                        if !u.alive || u.kind.is_structure() {
+                                            continue;
+                                        }
+                                        let (pos, _, _) = net.sample_unit(u);
+                                        if pos.distance_squared(cam_center) <= cull_r_sq {
+                                            draw_simple_disc_shadow(
+                                                pos,
+                                                shared_map.height_at_world(pos),
+                                                u.radius,
+                                            );
+                                        }
+                                    }
+                                }
+                                ShadowQuality::Off => {}
+                            }
 
                             for u in &snap.units {
-                                if !u.alive {
+                                if !u.alive || !u.marked {
                                     continue;
                                 }
-                                let is_player = net.player_net_id == Some(u.net_id);
-                                let is_hovered = hovered_net_id == Some(u.net_id);
                                 let (pos, _, _) = net.sample_unit(u);
-                                let gy = shared_map.height_at_world(pos);
-                                draw_unit_ground_ring(
-                                    pos,
-                                    gy,
-                                    u.radius * if is_hovered { 1.12 } else { 1.0 },
-                                    ring_color_for(u.team, is_player, is_hovered),
-                                    is_player || is_hovered,
-                                );
-                                if u.marked {
-                                    draw_mark_indicator(pos, gy, now);
+                                if pos.distance_squared(cam_center) > cull_r_sq {
+                                    continue;
                                 }
+                                let gy = shared_map.height_at_world(pos);
+                                draw_mark_indicator(pos, gy, now);
                             }
                             unsafe { rlDrawRenderBatchActive() };
 
                             let atk_target_nid = snap.my_state.attack_target_net_id;
                             for u in &snap.units {
                                 if !u.alive {
+                                    if matches!(u.kind, UnitKind::Turret { .. }) {
+                                        map_render.draw_turret_rubble(u.pos, &world_shader, world_material);
+                                    }
                                     continue;
                                 }
                                 let is_player = net.player_net_id == Some(u.net_id);
                                 let is_hovered = hovered_net_id == Some(u.net_id);
                                 let is_atk_target = atk_target_nid == Some(u.net_id);
-                                let (pos, h, facing) = net.sample_unit(u);
+                                let (pos, h, raw_facing) = net.sample_unit(u);
+                                if !u.kind.is_structure()
+                                    && pos.distance_squared(cam_center) > cull_r_sq
+                                {
+                                    continue;
+                                }
+                                let facing =
+                                    smooth_facing(&mut visual_facing, u.net_id, raw_facing, dt);
+                                let anim = net.sample_unit_anim(u);
                                 let gy = shared_map.height_at_world(pos);
                                 let outline_spec = compute_outline_spec(
                                     is_hovered,
@@ -1112,7 +1845,7 @@ fn main() {
                                             h,
                                             facing,
                                             *anim_time,
-                                            u.anim_state,
+                                            anim,
                                             u.in_bush != 0,
                                             u.hit_flash,
                                             u.status,
@@ -1129,7 +1862,11 @@ fn main() {
                                                 gy + h + 2.48 * meta.height_scale,
                                                 pos.y,
                                             ),
-                                            name: net.display_name_for(u.net_id, meta.name),
+                                            name: format_unit_label(
+                                                &net.display_name_for(u.net_id, meta.name),
+                                                meta.name,
+                                                settings.name_display,
+                                            ),
                                             hp: u.hp,
                                             max_hp: u.max_hp,
                                             shield: u.shield,
@@ -1139,6 +1876,7 @@ fn main() {
                                             is_player,
                                             status: u.status,
                                             primary_cc: u.primary_cc(),
+                                            style: HealthBarStyle::Champion,
                                         });
                                     }
                                     UnitKind::Dummy => {
@@ -1166,6 +1904,78 @@ fn main() {
                                             is_player: false,
                                             status: u.status,
                                             primary_cc: u.primary_cc(),
+                                            style: HealthBarStyle::Champion,
+                                        });
+                                    }
+                                    k if k.is_minion() => {
+                                        champ_meshes.draw_minion_body(
+                                            k,
+                                            u.team,
+                                            pos,
+                                            gy,
+                                            h,
+                                            facing,
+                                            *anim_time,
+                                            u.anim_state,
+                                            u.hit_flash,
+                                            u.status,
+                                            outline_spec,
+                                            &world_shader,
+                                            world_material,
+                                        );
+                                        let head_y = match k {
+                                            UnitKind::MinionSuper => 2.15,
+                                            UnitKind::MinionCannon => 1.55,
+                                            _ => 1.62,
+                                        };
+                                        draw_labels.push(UnitHudData {
+                                            net_id: u.net_id,
+                                            world_head: Vector3::new(pos.x, gy + h + head_y, pos.y),
+                                            name: String::new(),
+                                            hp: u.hp,
+                                            max_hp: u.max_hp,
+                                            shield: 0.0,
+                                            mana: 0.0,
+                                            max_mana: 0.0,
+                                            team: u.team,
+                                            is_player: false,
+                                            status: u.status,
+                                            primary_cc: None,
+                                            style: HealthBarStyle::Minion,
+                                        });
+                                    }
+                                    k if k.is_structure() => {
+                                        map_render.draw_structure(
+                                            k,
+                                            u.team,
+                                            pos,
+                                            u.hit_flash,
+                                            u.structure_invulnerable,
+                                            u.turret_heat,
+                                            if u.structure_invulnerable { None } else { outline_spec },
+                                            now,
+                                            &world_shader,
+                                            world_material,
+                                        );
+                                        let (label, head_y) = structure_label(k, loc);
+                                        draw_labels.push(UnitHudData {
+                                            net_id: u.net_id,
+                                            world_head: Vector3::new(pos.x, head_y, pos.y),
+                                            name: label.to_string(),
+                                            hp: u.hp,
+                                            max_hp: u.max_hp,
+                                            shield: 0.0,
+                                            mana: 0.0,
+                                            max_mana: 0.0,
+                                            team: u.team,
+                                            is_player: false,
+                                            status: u.status,
+                                            primary_cc: None,
+                                            style: HealthBarStyle::Structure {
+                                                invulnerable: u.structure_invulnerable,
+                                                heat: u.turret_heat,
+                                                reinforced: u.turret_reinforced,
+                                            },
                                         });
                                     }
                                     _ => {}
@@ -1192,13 +2002,71 @@ fn main() {
                 unsafe { EndMode3D() };
 
                 for lbl in &draw_labels {
-                    hud_state.draw_unit_healthbar(lbl, rl_cam, &fonts, dt);
+                    hud_state.draw_unit_healthbar(lbl, rl_cam, &fonts, loc, dt, ui_scale);
                 }
-                vfx.draw_floating_texts(rl_cam, &fonts);
+                vfx.draw_floating_texts(rl_cam, &fonts, loc, ui_scale);
 
-                draw_top_match_banner(&fonts, blue_kills, red_kills, match_time_secs);
-                draw_combat_hud(
+                draw_top_match_banner(&fonts, loc, blue_kills, red_kills, match_time_secs, ui_scale);
+
+                // Target Frame (top-left) when a visible unit is selected
+                if let Some(tid) = selected_target_net_id {
+                    if let Some(tf) = build_target_frame(mode, tid, loc) {
+                        if !debug_hud {
+                            draw_target_frame(&fonts, &portraits_lib, &tf, ui_scale);
+                        }
+                    } else {
+                        selected_target_net_id = None;
+                    }
+                }
+
+                // Minimap + Team Portraits (bottom-right, click-through protected!)
+                let (mm_units, mm_relics, portraits) = build_minimap_and_portraits(mode, cli.showcase);
+                let mm_rect = minimap.rect(ui_scale);
+                let mm_inter = minimap.draw_and_interact(
+                    &mm_units,
+                    &mm_relics,
+                    &vfx.active_pings,
+                    camera.target,
+                    camera.distance,
+                    settings.minimap_right_click_move,
+                    *paused || match_winner.is_some(),
+                    ui_scale,
+                );
+                mouse_over_minimap_prev = mm_inter.hovered;
+                if let Some(pan_pos) = mm_inter.pan_world {
+                    camera.locked = false;
+                    camera.target = pan_pos;
+                }
+                if let Some(mv_pos) = mm_inter.move_world {
+                    match mode {
+                        GameMode::Local {
+                            world, player_id, ..
+                        } => {
+                            world.order_move(*player_id, mv_pos);
+                        }
+                        GameMode::Online { net, .. } => {
+                            net.send_command(PlayerCommand::MoveTo(mv_pos), &shared_map);
+                        }
+                    }
+                    click_fx = Some(ClickIndicator {
+                        pos: mv_pos,
+                        timer: 0.0,
+                        duration: 0.36,
+                        is_attack: false,
+                    });
+                }
+                draw_team_portraits(&fonts, &portraits_lib, &portraits, mm_rect.1, ui_scale);
+
+                let death_recap_owned = match mode {
+                    GameMode::Local {
+                        world, player_id, ..
+                    } => world.units[*player_id].last_death_recap.clone(),
+                    GameMode::Online { net, .. } => net.last_death_recap.clone(),
+                };
+                mouse_over_hud_prev = draw_combat_hud(
                     &fonts,
+                    loc,
+                    &portraits_lib,
                     &player_hud,
                     camera.locked,
                     debug_hud,
@@ -1206,27 +2074,67 @@ fn main() {
                     focus_pos,
                     map_render.total_triangles,
                     matches!(mode, GameMode::Online { .. }),
+                    &settings.keys,
+                    death_recap_owned.as_ref(),
+                    &mut recap_expanded,
+                    ui_scale,
                 );
 
-                // Hold TAB for 3v3 Scoreboard
-                if unsafe { IsKeyDown(KEY_TAB) } && !*paused {
-                    let rows = build_scoreboard_rows(mode);
-                    draw_scoreboard(&fonts, &rows);
+                // 4-Way Radial Ping Wheel overlay
+                if let Some((wheel_center, _, _)) = ping_wheel {
+                    let sel = pick_ping_wheel_selection(wheel_center, mouse_pos, ui_scale);
+                    draw_ping_wheel(&fonts, loc, wheel_center, sel, ui_scale);
                 }
 
-                if *paused {
-                    match draw_pause_menu(&fonts) {
-                        PauseAction::None => {}
-                        PauseAction::Resume => *paused = false,
-                        PauseAction::MainMenu => {
-                            next_screen = Some(AppScreen::MainMenu);
+                // Hold TAB for 3v3 Scoreboard
+                if unsafe { IsKeyDown(KEY_TAB) } && !*paused && match_winner.is_none() {
+                    let rows = build_scoreboard_rows(mode, loc);
+                    draw_scoreboard(&fonts, loc, &rows, ui_scale);
+                }
+
+                if let Some(winner) = match_winner {
+                    if draw_match_outcome(&fonts, loc, winner, my_team_val, blue_kills, red_kills, ui_scale)
+                    {
+                        next_screen = Some(AppScreen::MainMenu);
+                    }
+                } else if *paused {
+                    if pause_settings_open {
+                        if draw_settings_modal(&fonts, &mut settings, &mut settings_ui, ui_scale)
+                            == SettingsAction::Closed
+                        {
+                            pause_settings_open = false;
                         }
-                        PauseAction::Quit => should_quit = true,
+                    } else {
+                        match draw_pause_menu(&fonts, loc, ui_scale) {
+                            PauseAction::None => {}
+                            PauseAction::Resume => {
+                                *paused = false;
+                                pause_settings_open = false;
+                            }
+                            PauseAction::OpenSettings => {
+                                pause_settings_open = true;
+                            }
+                            PauseAction::MainMenu => {
+                                pause_settings_open = false;
+                                next_screen = Some(AppScreen::MainMenu);
+                            }
+                            PauseAction::Quit => should_quit = true,
+                        }
                     }
                 }
 
-                if unsafe { IsCursorOnScreen() } {
-                    draw_custom_cursor(unsafe { GetMousePosition() }, cursor_kind);
+                if should_draw_custom_cursor() {
+                    draw_custom_cursor(
+                        unsafe { GetMousePosition() },
+                        if match_winner.is_some() || *paused {
+                            CursorKind::Default
+                        } else {
+                            cursor_kind
+                        },
+                        tco_active && !*paused && match_winner.is_none(),
+                        ui_scale,
+                        settings.cursor_scale_pct,
+                    );
                 }
 
                 unsafe { EndDrawing() };
@@ -1244,6 +2152,7 @@ fn main() {
                 };
                 camera = MobaCamera::new(spawn);
                 vfx = CombatVfx::new();
+                visual_facing.clear();
                 screen = AppScreen::InGame {
                     mode: GameMode::Online {
                         net,
@@ -1260,6 +2169,11 @@ fn main() {
             aiming_slot = None;
             attack_move_mode = false;
             rmb_drag_mode = RmbDragMode::None;
+            pause_settings_open = false;
+            ping_wheel = None;
+            selected_target_net_id = None;
+            tco_toggled = false;
+            visual_facing.clear();
         }
 
         if let Some(ref path) = cli.screenshot {
@@ -1274,6 +2188,13 @@ fn main() {
 
     unsafe { ShowCursor() };
     drop(screen);
+    unsafe {
+        // Restore default texture before UnloadMaterial so FogOfWarRenderer drops its own texture cleanly
+        (*world_material.maps).texture = default_albedo_tex;
+    }
+    drop(portraits_lib);
+    drop(minimap);
+    drop(fog_renderer);
     drop(fonts);
     drop(proj_meshes);
     drop(champ_meshes);
@@ -1288,6 +2209,298 @@ fn main() {
     unsafe { CloseWindow() };
 }
 
+fn structure_label(kind: UnitKind, loc: &Locale) -> (&'static str, f32) {
+    let head_y = match kind {
+        UnitKind::Turret { .. } => 5.55,
+        UnitKind::Inhibitor => 3.15,
+        UnitKind::Nexus => 6.05,
+        _ => 4.0,
+    };
+    (loc.structure_name(kind), head_y)
+}
+
+fn format_unit_label(player_name: &str, champ_name: &str, mode: NameDisplayMode) -> String {
+    match mode {
+        NameDisplayMode::ChampionName => champ_name.to_string(),
+        NameDisplayMode::PlayerName => player_name.to_string(),
+        NameDisplayMode::Both => {
+            if player_name == champ_name {
+                champ_name.to_string()
+            } else {
+                format!("{player_name} ({champ_name})")
+            }
+        }
+    }
+}
+
+fn build_minimap_and_portraits(
+    mode: &GameMode,
+    showcase: bool,
+) -> (Vec<MinimapUnit>, Vec<(Vec2, bool)>, Vec<TeamPortraitData>) {
+    let mut mm_units = Vec::with_capacity(64);
+    let mut mm_relics = Vec::with_capacity(4);
+    let mut portraits = Vec::with_capacity(4);
+
+    match mode {
+        GameMode::Local {
+            world, player_id, ..
+        } => {
+            let my_team = world.units[*player_id].team;
+            let fog_active = !showcase;
+            for r in &world.relics {
+                mm_relics.push((r.pos, r.available()));
+            }
+            for (id, u) in &world.units {
+                if u.alive
+                    && (!fog_active || world.vision.is_unit_visible_to(&world.map, my_team, u))
+                {
+                    mm_units.push(MinimapUnit {
+                        pos: u.pos,
+                        team: u.team,
+                        kind: u.kind,
+                        is_player: id == *player_id,
+                        invulnerable: u.structure_invulnerable,
+                    });
+                }
+                if id != *player_id && u.team == my_team {
+                    if let UnitKind::Champion(c) = u.kind {
+                        portraits.push(TeamPortraitData {
+                            name: c.meta().name.to_string(),
+                            champ: c,
+                            hp: u.hp,
+                            max_hp: u.max_hp(),
+                            mana: u.mana,
+                            max_mana: u.max_mana(),
+                            alive: u.alive,
+                            respawn_timer: u.respawn_timer,
+                            ult_cd: u.spells.slots[3].cooldown,
+                        });
+                    }
+                }
+            }
+        }
+        GameMode::Online { net, .. } => {
+            if let Some(snap) = net.render_snapshot() {
+                for r in &snap.relics {
+                    mm_relics.push((r.pos, r.available));
+                }
+                for u in &snap.units {
+                    if u.alive {
+                        let (pos, _, _) = net.sample_unit(u);
+                        mm_units.push(MinimapUnit {
+                            pos,
+                            team: u.team,
+                            kind: u.kind,
+                            is_player: net.player_net_id == Some(u.net_id),
+                            invulnerable: u.structure_invulnerable,
+                        });
+                    }
+                    if net.player_net_id != Some(u.net_id) && u.team == net.player_team {
+                        if let UnitKind::Champion(c) = u.kind {
+                            portraits.push(TeamPortraitData {
+                                name: net.display_name_for(u.net_id, c.meta().name),
+                                champ: c,
+                                hp: u.hp,
+                                max_hp: u.max_hp,
+                                mana: u.mana,
+                                max_mana: u.max_mana,
+                                alive: u.alive,
+                                respawn_timer: u.respawn_timer,
+                                ult_cd: u.ult_cd,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    (mm_units, mm_relics, portraits)
+}
+
+fn build_target_frame(mode: &GameMode, target_net_id: u32, loc: &Locale) -> Option<TargetFrameData> {
+    match mode {
+        GameMode::Local {
+            world, player_id, ..
+        } => {
+            let uid = world.find_by_net_id(target_net_id)?;
+            let u = world.units.get(uid)?;
+            let my_team = world.units[*player_id].team;
+            if !u.alive || !world.vision.is_unit_visible_to(&world.map, my_team, u) {
+                return None;
+            }
+            let name = match u.kind {
+                UnitKind::Champion(c) => c.meta().name.to_string(),
+                UnitKind::Dummy => loc.hud_target_frame_dummy.to_string(),
+                k if k.is_minion() => loc.hud_target_frame_minion.to_string(),
+                k if k.is_structure() => loc.structure_name(k).to_string(),
+                _ => loc.hud_target_frame_minion.to_string(),
+            };
+            Some(TargetFrameData {
+                name,
+                kind: u.kind,
+                team: u.team,
+                hp: u.hp,
+                max_hp: u.max_hp(),
+                shield: u.shields.total(),
+                mana: u.mana,
+                max_mana: u.max_mana(),
+                ad: u.stats.ad,
+                ap: u.stats.ap,
+                armor: u.stats.armor,
+                mr: u.stats.mr,
+                move_speed: u.stats.move_speed,
+            })
+        }
+        GameMode::Online { net, .. } => {
+            let snap = net.latest_snapshot()?;
+            let u = snap.units.iter().find(|u| u.net_id == target_net_id && u.alive)?;
+            let name = match u.kind {
+                UnitKind::Champion(c) => net.display_name_for(u.net_id, c.meta().name),
+                UnitKind::Dummy => loc.hud_target_frame_dummy.to_string(),
+                k if k.is_minion() => loc.hud_target_frame_minion.to_string(),
+                k if k.is_structure() => loc.structure_name(k).to_string(),
+                _ => loc.hud_target_frame_minion.to_string(),
+            };
+            Some(TargetFrameData {
+                name,
+                kind: u.kind,
+                team: u.team,
+                hp: u.hp,
+                max_hp: u.max_hp,
+                shield: u.shield,
+                mana: u.mana,
+                max_mana: u.max_mana,
+                ad: u.ad,
+                ap: u.ap,
+                armor: u.armor,
+                mr: u.mr,
+                move_speed: u.move_speed,
+            })
+        }
+    }
+}
+
+fn draw_decorative_structures(
+    map_render: &MapRenderData,
+    map: &GameMap,
+    time: f32,
+    shader: &WorldShader,
+    mat: ffi::Material,
+) {
+    for st in &map.structures {
+        match st.kind {
+            StructureType::HealthRelic => {
+                map_render.draw_relic_flame(st.pos, time, shader, mat);
+            }
+            StructureType::OuterTurret => {
+                map_render.draw_structure(
+                    UnitKind::Turret {
+                        is_nexus_turret: false,
+                    },
+                    st.team,
+                    st.pos,
+                    false,
+                    false,
+                    0,
+                    None,
+                    time,
+                    shader,
+                    mat,
+                );
+            }
+            StructureType::NexusTurret => {
+                map_render.draw_structure(
+                    UnitKind::Turret {
+                        is_nexus_turret: true,
+                    },
+                    st.team,
+                    st.pos,
+                    false,
+                    false,
+                    0,
+                    None,
+                    time,
+                    shader,
+                    mat,
+                );
+            }
+            StructureType::Inhibitor => {
+                map_render.draw_structure(
+                    UnitKind::Inhibitor,
+                    st.team,
+                    st.pos,
+                    false,
+                    false,
+                    0,
+                    None,
+                    time,
+                    shader,
+                    mat,
+                );
+            }
+            StructureType::Nexus => {
+                map_render.draw_structure(
+                    UnitKind::Nexus,
+                    st.team,
+                    st.pos,
+                    false,
+                    false,
+                    0,
+                    None,
+                    time,
+                    shader,
+                    mat,
+                );
+            }
+        }
+    }
+}
+
+/// Returns true whenever the custom cursor should be rendered:
+/// does NOT wait for GLFW's initial mouse-enter callback, so the cursor is immediately
+/// visible on fresh launch AND right after toggling F11/Borderless Fullscreen!
+#[inline]
+fn should_draw_custom_cursor() -> bool {
+    unsafe {
+        if IsCursorOnScreen() {
+            return true;
+        }
+        if !IsWindowFocused() {
+            return false;
+        }
+        let m = GetMousePosition();
+        let sw = GetScreenWidth() as f32;
+        let sh = GetScreenHeight() as f32;
+        m.x >= 0.0 && m.y >= 0.0 && m.x <= sw && m.y <= sh
+    }
+}
+
+/// Crisp LoL-style circular attack range indicator around the player (`X` = sky-blue, `A` = red).
+#[inline]
+fn draw_attack_range_circle(center: Vec2, ground_y: f32, radius: f32, is_attack_move: bool) {
+    let (fill, rim) = if is_attack_move {
+        (Color::rgba(245, 76, 68, 36), Color::rgba(255, 92, 82, 230))
+    } else {
+        (Color::rgba(110, 196, 255, 36), Color::rgba(154, 226, 255, 235))
+    };
+    draw_ground_disc(center, ground_y + 0.068, radius, fill);
+    draw_ground_ring(center, ground_y + 0.074, (radius - 0.13).max(0.05), radius, rim);
+}
+
+/// Ultra-subtle translucent range circle for active recast dashes (e.g. Mongo Q2 Resonating Strike).
+#[inline]
+fn draw_recast_range_circle(center: Vec2, ground_y: f32, radius: f32) {
+    draw_ground_disc(center, ground_y + 0.058, radius, Color::rgba(255, 226, 138, 12));
+    draw_ground_ring(
+        center,
+        ground_y + 0.062,
+        (radius - 0.11).max(0.05),
+        radius,
+        Color::rgba(255, 224, 128, 92),
+    );
+}
+
 #[inline]
 fn safe_lerp_pos(prev: Option<Vec2>, curr: Vec2, alpha: f32) -> Vec2 {
     match prev {
@@ -1295,6 +2508,20 @@ fn safe_lerp_pos(prev: Option<Vec2>, curr: Vec2, alpha: f32) -> Vec2 {
         Some(p0) if p0.distance_squared(curr) <= 25.0 => p0.lerp(curr, alpha),
         _ => curr,
     }
+}
+
+/// Purely visual 35 ms exponential shortest-angle rotation smoothing:
+/// zero gameplay turn-rate delay (sim stays instant 0ms), silky LoL-style visual turn!
+#[inline]
+fn smooth_facing(map: &mut HashMap<u32, f32>, net_id: u32, target: f32, dt: f32) -> f32 {
+    let entry = map.entry(net_id).or_insert(target);
+    let mut diff = (target - *entry).rem_euclid(std::f32::consts::TAU);
+    if diff > std::f32::consts::PI {
+        diff -= std::f32::consts::TAU;
+    }
+    let t = 1.0 - (-dt * 28.0).exp();
+    *entry += diff * t;
+    *entry
 }
 
 fn compute_outline_spec(
@@ -1338,7 +2565,7 @@ fn match_banner_stats(mode: &GameMode) -> (u16, u16, f32) {
     }
 }
 
-fn build_scoreboard_rows(mode: &GameMode) -> Vec<ScoreboardRow> {
+fn build_scoreboard_rows(mode: &GameMode, loc: &Locale) -> Vec<ScoreboardRow> {
     match mode {
         GameMode::Local {
             world, player_id, ..
@@ -1351,9 +2578,9 @@ fn build_scoreboard_rows(mode: &GameMode) -> Vec<ScoreboardRow> {
                 };
                 Some(ScoreboardRow {
                     name: if id == *player_id {
-                        format!("{} (Vos)", c.meta().name)
+                        format!("{} {}", c.meta().name, loc.lobby_you_tag)
                     } else {
-                        format!("{} (IA)", c.meta().name)
+                        format!("{} (AI)", c.meta().name)
                     },
                     champ_name: c.meta().name,
                     team: u.team,
@@ -1456,27 +2683,71 @@ fn ray_capsule_hit(ro: Vec3, rd: Vec3, pos: Vec2, y0: f32, y1: f32, hit_r: f32) 
     }
 }
 
-fn pick_hovered_unit(mode: &GameMode, cam: Camera3D) -> Option<u32> {
+/// Returns true if the cursor ray hits the player's own champion capsule (enables aiming self-shields!).
+fn is_cursor_over_self(mode: &GameMode, cam: Camera3D) -> bool {
+    let mouse = unsafe { GetMousePosition() };
+    let ray = unsafe { GetScreenToWorldRay(mouse, cam) };
+    let ro = Vec3::new(ray.position.x, ray.position.y, ray.position.z);
+    let rd = Vec3::new(ray.direction.x, ray.direction.y, ray.direction.z).normalize_or_zero();
+
+    let self_info = match mode {
+        GameMode::Local {
+            world, player_id, ..
+        } => world
+            .units
+            .get(*player_id)
+            .filter(|u| u.alive)
+            .map(|u| (u.pos, u.radius, u.height)),
+        GameMode::Online { net, .. } => net.player_net_id.and_then(|pid| {
+            net.render_snapshot().and_then(|snap| {
+                snap.units.iter().find(|u| u.net_id == pid && u.alive).map(|u| {
+                    let (pos, h, _) = net.sample_unit(u);
+                    (pos, u.radius, h)
+                })
+            })
+        }),
+    };
+
+    if let Some((pos, radius, height)) = self_info {
+        let hit_r = (radius * 1.42).max(0.88);
+        ray_capsule_hit(ro, rd, pos, height + 0.25, height + 2.15, hit_r).is_some()
+    } else {
+        false
+    }
+}
+
+fn pick_hovered_unit(mode: &GameMode, cam: Camera3D, tco_active: bool) -> Option<u32> {
     let mouse = unsafe { GetMousePosition() };
     let ray = unsafe { GetScreenToWorldRay(mouse, cam) };
     let ro = Vec3::new(ray.position.x, ray.position.y, ray.position.z);
     let rd = Vec3::new(ray.direction.x, ray.direction.y, ray.direction.z).normalize_or_zero();
 
     let mut best: Option<(u32, bool, f32)> = None;
-    let mut test_unit = |net_id: u32, is_enemy: bool, pos: Vec2, radius: f32, height: f32| {
-        let hit_r = (radius * 1.42).max(0.88);
-        if let Some(t) = ray_capsule_hit(ro, rd, pos, height + 0.25, height + 2.15, hit_r) {
-            let better = match best {
-                None => true,
-                Some((_, best_enemy, best_t)) => {
-                    (is_enemy && !best_enemy) || (is_enemy == best_enemy && t < best_t)
-                }
-            };
-            if better {
-                best = Some((net_id, is_enemy, t));
+    let mut test_unit =
+        |net_id: u32, is_enemy: bool, kind: UnitKind, pos: Vec2, radius: f32, height: f32| {
+            // Target Champions Only ignores minions and structures cleanly!
+            if tco_active && !(kind.is_champion() || kind == UnitKind::Dummy) {
+                return;
             }
-        }
-    };
+            let (y0, y1, hit_r) = if kind.is_structure() {
+                (0.2, 4.8, (radius * 1.15).max(1.55))
+            } else if kind.is_minion() {
+                (height + 0.15, height + 1.35, (radius * 1.55).max(0.68))
+            } else {
+                (height + 0.25, height + 2.15, (radius * 1.42).max(0.88))
+            };
+            if let Some(t) = ray_capsule_hit(ro, rd, pos, y0, y1, hit_r) {
+                let better = match best {
+                    None => true,
+                    Some((_, best_enemy, best_t)) => {
+                        (is_enemy && !best_enemy) || (is_enemy == best_enemy && t < best_t)
+                    }
+                };
+                if better {
+                    best = Some((net_id, is_enemy, t));
+                }
+            }
+        };
 
     match mode {
         GameMode::Local {
@@ -1484,20 +2755,27 @@ fn pick_hovered_unit(mode: &GameMode, cam: Camera3D) -> Option<u32> {
         } => {
             let my_team = world.units[*player_id].team;
             for (id, u) in &world.units {
-                if !u.alive || id == *player_id {
+                if !u.alive
+                    || id == *player_id
+                    || u.structure_invulnerable
+                    || !world.vision.is_unit_visible_to(&world.map, my_team, u)
+                {
                     continue;
                 }
-                test_unit(u.net_id, u.team != my_team, u.pos, u.radius, u.height);
+                test_unit(u.net_id, u.team != my_team, u.kind, u.pos, u.radius, u.height);
             }
         }
         GameMode::Online { net, .. } => {
             if let Some(snap) = net.render_snapshot() {
                 for u in &snap.units {
-                    if !u.alive || net.player_net_id == Some(u.net_id) {
+                    if !u.alive
+                        || net.player_net_id == Some(u.net_id)
+                        || u.structure_invulnerable
+                    {
                         continue;
                     }
                     let (pos, h, _) = net.sample_unit(u);
-                    test_unit(u.net_id, u.team != net.player_team, pos, u.radius, h);
+                    test_unit(u.net_id, u.team != net.player_team, u.kind, pos, u.radius, h);
                 }
             }
         }
@@ -1541,7 +2819,11 @@ fn resolve_cursor_kind(
     }
 }
 
-fn build_player_hud(mode: &GameMode, attack_move_mode: bool) -> PlayerHudSnapshot {
+fn build_player_hud(
+    mode: &GameMode,
+    attack_move_mode: bool,
+    tco_active: bool,
+) -> PlayerHudSnapshot {
     match mode {
         GameMode::Local {
             world, player_id, ..
@@ -1582,6 +2864,11 @@ fn build_player_hud(mode: &GameMode, attack_move_mode: bool) -> PlayerHudSnapsho
                     u.spells.slots[2].recast_timer,
                     u.spells.slots[3].recast_timer,
                 ],
+                buffered_slot: u.buffered_input.map(|b| b.slot),
+                cast_progress: u
+                    .cast_state
+                    .map(|c| (1.0 - c.remaining / c.duration.max(0.01)).clamp(0.0, 1.0))
+                    .unwrap_or(0.0),
                 passive_stacks: u.spells.passive_stacks,
                 passive_cd: u.spells.passive_cd,
                 in_bush: u.in_bush,
@@ -1590,6 +2877,7 @@ fn build_player_hud(mode: &GameMode, attack_move_mode: bool) -> PlayerHudSnapsho
                 kills: u.kills,
                 deaths: u.deaths,
                 attack_move_mode,
+                tco_active,
                 sparring_ai: world.sparring_ai,
                 ping_ms: None,
             }
@@ -1618,6 +2906,8 @@ fn build_player_hud(mode: &GameMode, attack_move_mode: bool) -> PlayerHudSnapsho
                         cooldowns: ms.cooldowns,
                         max_cooldowns: ms.max_cooldowns,
                         recasts: ms.recasts,
+                        buffered_slot: ms.buffered_slot,
+                        cast_progress: ms.cast_progress,
                         passive_stacks: ms.passive_stacks,
                         passive_cd: ms.passive_cd,
                         in_bush: u.in_bush,
@@ -1626,6 +2916,7 @@ fn build_player_hud(mode: &GameMode, attack_move_mode: bool) -> PlayerHudSnapsho
                         kills: ms.kills,
                         deaths: ms.deaths,
                         attack_move_mode,
+                        tco_active,
                         sparring_ai: false,
                         ping_ms: Some(net.ping_ms),
                     };
@@ -1648,6 +2939,8 @@ fn build_player_hud(mode: &GameMode, attack_move_mode: bool) -> PlayerHudSnapsho
                 cooldowns: [0.0; 4],
                 max_cooldowns: [1.0; 4],
                 recasts: [0.0; 4],
+                buffered_slot: None,
+                cast_progress: 0.0,
                 passive_stacks: 0,
                 passive_cd: 0.0,
                 in_bush: 0,
@@ -1656,6 +2949,7 @@ fn build_player_hud(mode: &GameMode, attack_move_mode: bool) -> PlayerHudSnapsho
                 kills: 0,
                 deaths: 0,
                 attack_move_mode,
+                tco_active,
                 sparring_ai: false,
                 ping_ms: Some(net.ping_ms),
             }

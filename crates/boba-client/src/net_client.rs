@@ -1,12 +1,21 @@
 use boba_net::{NetEvent, NetHost, PeerHandle};
 use boba_protocol::{
     CHANNEL_RELIABLE, CHANNEL_UNRELIABLE, ClientMessage, LobbyState, MatchPlayerInfo, NUM_CHANNELS,
-    NetProjectile, NetUnit, PlayerCommand, ServerMessage, WorldSnapshot, decode, encode,
+    NetProjectile, NetUnit, PingKind, PlayerCommand, ServerMessage, WorldSnapshot, decode, encode,
 };
-use boba_sim::{AnimState, ChampionId, GameMap, Pathfinder, SimEvent, TICK_RATE, Team};
+use boba_sim::{
+    AnimState, ChampionId, DeathRecapData, GameMap, Pathfinder, SimEvent, TICK_RATE, Team,
+};
 use glam::Vec2;
 use std::collections::VecDeque;
 use std::time::Instant;
+
+#[derive(Debug, Clone, Copy)]
+pub struct IncomingPing {
+    pub sender_net_id: u32,
+    pub kind: PingKind,
+    pub pos: Vec2,
+}
 
 const SNAPSHOT_BUFFER_CAP: usize = 16;
 const BASE_INTERP_DELAY_TICKS: f64 = 2.4;
@@ -27,8 +36,10 @@ pub struct NetClient {
     pub roster: Vec<MatchPlayerInfo>,
     pub disconnected: bool,
 
-    // Reliable combat events drained by VFX every frame
+    // Reliable combat events, team pings & death recap
     pub pending_events: Vec<SimEvent>,
+    pub pending_pings: Vec<IncomingPing>,
+    pub last_death_recap: Option<DeathRecapData>,
 
     // Snapshot ring buffer & adaptive render clock
     snapshots: VecDeque<WorldSnapshot>,
@@ -44,6 +55,7 @@ pub struct NetClient {
     // Local movement prediction & smooth reconciliation for our own champion
     pathfinder: Pathfinder,
     pred_pos: Vec2,
+    pred_facing: f32,
     pred_path: Vec<Vec2>,
     pred_path_idx: usize,
     pred_ready: bool,
@@ -63,7 +75,7 @@ impl NetClient {
             }
         }
         if !connected {
-            return Err(format!("Tiempo agotado conectando a {addr}:{port}"));
+            return Err(format!("Timed out connecting to {addr}:{port}"));
         }
 
         let mut client = Self {
@@ -77,6 +89,8 @@ impl NetClient {
             roster: Vec::new(),
             disconnected: false,
             pending_events: Vec::with_capacity(32),
+            pending_pings: Vec::with_capacity(8),
+            last_death_recap: None,
             snapshots: VecDeque::with_capacity(SNAPSHOT_BUFFER_CAP),
             render_tick: 0.0,
             clock_initialized: false,
@@ -86,6 +100,7 @@ impl NetClient {
             ping_ms: 0,
             pathfinder: Pathfinder::new(map.width, map.height),
             pred_pos: Vec2::ZERO,
+            pred_facing: std::f32::consts::FRAC_PI_4,
             pred_path: Vec::with_capacity(32),
             pred_path_idx: 0,
             pred_ready: false,
@@ -123,6 +138,10 @@ impl NetClient {
         self.send_reliable(&ClientMessage::LobbySetFillBots(enabled));
     }
 
+    pub fn send_ping(&mut self, kind: PingKind, pos: Vec2) {
+        self.send_reliable(&ClientMessage::SendPing { kind, pos });
+    }
+
     // ---- In-Game Commands + Instant Local Movement Prediction ----
 
     pub fn send_command(&mut self, cmd: PlayerCommand, map: &GameMap) {
@@ -130,15 +149,29 @@ impl NetClient {
         self.next_seq += 1;
         self.send_reliable(&ClientMessage::Command { seq, cmd });
 
-        // Kick off instant local movement prediction on ground clicks for 0ms perceived latency
+        // Kick off instant local movement + facing prediction on ground clicks (0ms latency feel!)
         if self.pred_ready {
             match cmd {
                 PlayerCommand::MoveTo(dest) => {
                     self.pathfinder
                         .find_path(map, self.pred_pos, dest, &mut self.pred_path);
                     self.pred_path_idx = 0;
+                    if let Some(&first) = self.pred_path.first() {
+                        let d = first - self.pred_pos;
+                        if d.length_squared() > 1e-5 {
+                            self.pred_facing = d.y.atan2(d.x);
+                        }
+                    }
                 }
-                PlayerCommand::Stop | PlayerCommand::CastSpell { .. } => {
+                PlayerCommand::CastSpell { target_pos, .. } => {
+                    self.pred_path.clear();
+                    self.pred_path_idx = 0;
+                    let d = target_pos - self.pred_pos;
+                    if d.length_squared() > 1e-5 {
+                        self.pred_facing = d.y.atan2(d.x);
+                    }
+                }
+                PlayerCommand::Stop => {
                     self.pred_path.clear();
                     self.pred_path_idx = 0;
                 }
@@ -197,6 +230,21 @@ impl NetClient {
                             }
                             ServerMessage::CombatEvents { events, .. } => {
                                 self.pending_events.extend_from_slice(&events);
+                            }
+                            ServerMessage::TeamPing {
+                                sender_net_id,
+                                kind,
+                                pos,
+                                ..
+                            } => {
+                                self.pending_pings.push(IncomingPing {
+                                    sender_net_id,
+                                    kind,
+                                    pos,
+                                });
+                            }
+                            ServerMessage::DeathRecap(recap) => {
+                                self.last_death_recap = Some(recap);
                             }
                             ServerMessage::Pong { client_time_ms, .. } => {
                                 let now_ms = self.start_instant.elapsed().as_millis() as u32;
@@ -315,6 +363,9 @@ impl NetClient {
             let wp = self.pred_path[self.pred_path_idx];
             let diff = wp - self.pred_pos;
             let dist = diff.length();
+            if dist > 1e-5 {
+                self.pred_facing = diff.y.atan2(diff.x);
+            }
             if dist <= remaining {
                 self.pred_pos = wp;
                 remaining -= dist;
@@ -405,9 +456,30 @@ impl NetClient {
             && unit.alive
             && self.pred_pos.distance_squared(ub.pos) <= 36.0
         {
-            (self.pred_pos + self.visual_error, interp_h, interp_facing)
+            let use_pred_facing = self.pred_path_idx < self.pred_path.len()
+                && matches!(unit.anim_state, AnimState::Idle | AnimState::Run);
+            let f = if use_pred_facing {
+                self.pred_facing
+            } else {
+                interp_facing
+            };
+            (self.pred_pos + self.visual_error, interp_h, f)
         } else {
             (interp_pos, interp_h, interp_facing)
+        }
+    }
+
+    /// Returns instantaneous predicted `Run` animation for the local player when moving locally.
+    pub fn sample_unit_anim(&self, unit: &NetUnit) -> AnimState {
+        if self.player_net_id == Some(unit.net_id)
+            && self.pred_ready
+            && unit.alive
+            && self.pred_path_idx < self.pred_path.len()
+            && unit.anim_state == AnimState::Idle
+        {
+            AnimState::Run
+        } else {
+            unit.anim_state
         }
     }
 

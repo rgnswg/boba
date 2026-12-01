@@ -1,51 +1,74 @@
 use crate::world::UnitId;
 use glam::Vec2;
 
-/// Uniform 2D spatial hash with zero per-tick heap allocations.
+#[derive(Clone, Copy)]
+struct SpatialNode {
+    id: UnitId,
+    pos: Vec2,
+    radius: f32,
+    next: i16,
+}
+
+/// Demoscene L1-cache flat intrusive 2D spatial grid:
+/// - Single contiguous `heads: Vec<i16>` table (2 KB for 32x32, cleared with a single `fill(-1)`)
+/// - Single contiguous `entries: Vec<SpatialNode>` pool (zero nested Vec pointers, zero heap allocs per tick!)
 pub struct SpatialHash {
     cell_size: f32,
     inv_cell_size: f32,
     origin: Vec2,
     cols: usize,
     rows: usize,
-    cells: Vec<Vec<(UnitId, Vec2, f32)>>,
+    heads: Vec<i16>,
+    entries: Vec<SpatialNode>,
 }
 
 impl SpatialHash {
     pub fn new(origin: Vec2, world_w: f32, world_h: f32, cell_size: f32) -> Self {
         let cols = (world_w / cell_size).ceil().max(1.0) as usize;
         let rows = (world_h / cell_size).ceil().max(1.0) as usize;
-        let cells = (0..(cols * rows)).map(|_| Vec::with_capacity(8)).collect();
         Self {
             cell_size,
             inv_cell_size: 1.0 / cell_size,
             origin,
             cols,
             rows,
-            cells,
-        }
-    }
-
-    pub fn clear(&mut self) {
-        for cell in &mut self.cells {
-            cell.clear();
+            heads: vec![-1; cols * rows],
+            entries: Vec::with_capacity(128),
         }
     }
 
     #[inline]
-    fn cell_coords(&self, pos: Vec2) -> (usize, usize) {
+    pub fn clear(&mut self) {
+        self.heads.fill(-1);
+        self.entries.clear();
+    }
+
+    #[inline]
+    fn cell_index(&self, pos: Vec2) -> usize {
         let cx = ((pos.x - self.origin.x) * self.inv_cell_size)
             .floor()
             .clamp(0.0, (self.cols - 1) as f32) as usize;
         let cy = ((pos.y - self.origin.y) * self.inv_cell_size)
             .floor()
             .clamp(0.0, (self.rows - 1) as f32) as usize;
-        (cx, cy)
+        cy * self.cols + cx
     }
 
+    #[inline]
     pub fn insert(&mut self, id: UnitId, pos: Vec2, radius: f32) {
-        let (cx, cy) = self.cell_coords(pos);
-        self.cells[cy * self.cols + cx].push((id, pos, radius));
+        let idx = self.entries.len();
+        if idx >= i16::MAX as usize {
+            return;
+        }
+        let cell = self.cell_index(pos);
+        let prev = self.heads[cell];
+        self.entries.push(SpatialNode {
+            id,
+            pos,
+            radius,
+            next: prev,
+        });
+        self.heads[cell] = idx as i16;
     }
 
     /// Queries all entries whose center is within `radius + entry.radius` of `center`.
@@ -64,11 +87,14 @@ impl SpatialHash {
         for cy in min_y..=max_y {
             let row = cy * self.cols;
             for cx in min_x..=max_x {
-                for &(id, pos, r) in &self.cells[row + cx] {
-                    let sum_r = radius + r;
-                    if pos.distance_squared(center) <= sum_r * sum_r {
-                        out.push(id);
+                let mut head = self.heads[row + cx];
+                while head >= 0 {
+                    let n = &self.entries[head as usize];
+                    let sum_r = radius + n.radius;
+                    if n.pos.distance_squared(center) <= sum_r * sum_r {
+                        out.push(n.id);
                     }
+                    head = n.next;
                 }
             }
         }

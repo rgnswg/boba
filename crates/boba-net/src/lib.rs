@@ -110,6 +110,21 @@ pub enum NetEvent {
     },
 }
 
+/// Zero-copy borrowed network event delivered via `NetHost::poll_with` (no `Vec<u8>` alloc per packet!).
+pub enum NetEventRef<'a> {
+    Connect {
+        peer: PeerHandle,
+    },
+    Disconnect {
+        peer: PeerHandle,
+    },
+    Receive {
+        peer: PeerHandle,
+        channel: u8,
+        data: &'a [u8],
+    },
+}
+
 pub struct NetHost {
     raw: *mut ENetHost,
 }
@@ -152,6 +167,59 @@ impl NetHost {
             return Err("enet_host_connect returned null".to_string());
         }
         Ok(PeerHandle(peer))
+    }
+
+    /// Zero-copy packet poll: borrows ENet's packet buffer directly into `on_event`
+    /// and destroys the packet immediately after (0 heap allocations per incoming UDP datagram).
+    /// Returns `true` if an event was delivered.
+    pub fn poll_with<F: FnMut(NetEventRef<'_>)>(&mut self, timeout_ms: u32, mut on_event: F) -> bool {
+        let mut ev = ENetEvent {
+            kind: ENetEventType::None,
+            peer: ptr::null_mut(),
+            channel_id: 0,
+            data: 0,
+            packet: ptr::null_mut(),
+        };
+        let rc = unsafe { enet_host_service(self.raw, &mut ev, timeout_ms) };
+        if rc <= 0 {
+            return false;
+        }
+        match ev.kind {
+            ENetEventType::Connect => {
+                on_event(NetEventRef::Connect {
+                    peer: PeerHandle(ev.peer),
+                });
+                true
+            }
+            ENetEventType::Disconnect => {
+                on_event(NetEventRef::Disconnect {
+                    peer: PeerHandle(ev.peer),
+                });
+                true
+            }
+            ENetEventType::Receive => {
+                if !ev.packet.is_null() {
+                    unsafe {
+                        let pkt = &*ev.packet;
+                        let slice = std::slice::from_raw_parts(pkt.data, pkt.data_length);
+                        on_event(NetEventRef::Receive {
+                            peer: PeerHandle(ev.peer),
+                            channel: ev.channel_id,
+                            data: slice,
+                        });
+                        enet_packet_destroy(ev.packet);
+                    }
+                } else {
+                    on_event(NetEventRef::Receive {
+                        peer: PeerHandle(ev.peer),
+                        channel: ev.channel_id,
+                        data: &[],
+                    });
+                }
+                true
+            }
+            ENetEventType::None => false,
+        }
     }
 
     pub fn poll(&mut self, timeout_ms: u32) -> Option<NetEvent> {

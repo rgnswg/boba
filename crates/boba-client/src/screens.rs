@@ -1581,11 +1581,11 @@ pub fn build_online_scoreboard(
                 name: r.name.clone(),
                 champ_name: r.champion.meta().name,
                 team: r.team,
-                kills: u.map_or(0, |u| u.kills),
-                deaths: u.map_or(0, |u| u.deaths),
-                alive: u.is_some_and(|u| u.alive),
-                respawn_timer: u.map_or(0.0, |u| u.respawn_timer),
-                hp_ratio: u.map_or(0.0, |u| (u.hp / u.max_hp.max(1.0)).clamp(0.0, 1.0)),
+                kills: u.map_or(0, |u| u.kills()),
+                deaths: u.map_or(0, |u| u.deaths()),
+                alive: u.is_some_and(|u| u.alive()),
+                respawn_timer: u.map_or(0.0, |u| u.respawn_timer()),
+                hp_ratio: u.map_or(0.0, |u| (u.hp() / u.max_hp().max(1.0)).clamp(0.0, 1.0)),
                 is_me: my_net_id == Some(r.net_id),
             }
         })

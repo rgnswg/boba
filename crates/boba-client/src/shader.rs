@@ -4,6 +4,7 @@ use crate::ffi::{
     UnloadShader, Vector3, rlEnableShader, rlSetUniformMatrices,
 };
 use glam::Vec3;
+use std::cell::Cell;
 use std::ffi::{CString, c_int, c_void};
 
 pub const MAX_TORCHES: usize = 12;
@@ -214,6 +215,14 @@ pub struct WorldShader {
     loc_torch_pos: c_int,
     loc_fog_enabled: c_int,
     loc_map_bounds: c_int,
+    // Uniform dirty-cache: skips redundant SetShaderValue / glUseProgram calls when state is unchanged!
+    cached_pass_mode: Cell<i32>,
+    cached_skinned: Cell<bool>,
+    cached_anim_env: Cell<bool>,
+    cached_fog_enabled: Cell<bool>,
+    cached_tint: Cell<[f32; 4]>,
+    cached_hit_flash: Cell<f32>,
+    cached_outline_width: Cell<f32>,
 }
 
 impl WorldShader {
@@ -244,6 +253,14 @@ impl WorldShader {
             loc_torch_pos: loc("uTorchPos"),
             loc_fog_enabled: loc("uFogEnabled"),
             loc_map_bounds: loc("uMapBounds"),
+            // Sentinel defaults so initial set_* calls always upload to the GPU
+            cached_pass_mode: Cell::new(-1),
+            cached_skinned: Cell::new(true),
+            cached_anim_env: Cell::new(false),
+            cached_fog_enabled: Cell::new(true),
+            cached_tint: Cell::new([-1.0; 4]),
+            cached_hit_flash: Cell::new(-1.0),
+            cached_outline_width: Cell::new(-1.0),
         };
 
         let sun = SUN_DIR.normalize();
@@ -308,7 +325,12 @@ impl WorldShader {
         }
     }
 
+    #[inline]
     pub fn set_pass_mode(&self, mode: i32) {
+        if self.cached_pass_mode.get() == mode {
+            return;
+        }
+        self.cached_pass_mode.set(mode);
         if self.loc_pass_mode >= 0 {
             unsafe {
                 SetShaderValue(
@@ -321,7 +343,12 @@ impl WorldShader {
         }
     }
 
+    #[inline]
     pub fn set_skinned(&self, enabled: bool) {
+        if self.cached_skinned.get() == enabled {
+            return;
+        }
+        self.cached_skinned.set(enabled);
         if self.loc_skinned >= 0 {
             let v: i32 = if enabled { 1 } else { 0 };
             unsafe {
@@ -335,7 +362,12 @@ impl WorldShader {
         }
     }
 
+    #[inline]
     pub fn set_anim_env(&self, enabled: bool) {
+        if self.cached_anim_env.get() == enabled {
+            return;
+        }
+        self.cached_anim_env.set(enabled);
         if self.loc_anim_env >= 0 {
             let v: i32 = if enabled { 1 } else { 0 };
             unsafe {
@@ -359,7 +391,12 @@ impl WorldShader {
         }
     }
 
+    #[inline]
     pub fn set_outline_width(&self, width: f32) {
+        if self.cached_outline_width.get().to_bits() == width.to_bits() {
+            return;
+        }
+        self.cached_outline_width.set(width);
         if self.loc_outline_width >= 0 {
             unsafe {
                 SetShaderValue(
@@ -372,7 +409,12 @@ impl WorldShader {
         }
     }
 
+    #[inline]
     pub fn set_fog_of_war_enabled(&self, enabled: bool) {
+        if self.cached_fog_enabled.get() == enabled {
+            return;
+        }
+        self.cached_fog_enabled.set(enabled);
         if self.loc_fog_enabled >= 0 {
             let v: i32 = if enabled { 1 } else { 0 };
             unsafe {
@@ -426,7 +468,12 @@ impl WorldShader {
         }
     }
 
+    #[inline]
     pub fn set_tint(&self, rgba: [f32; 4]) {
+        if self.cached_tint.get() == rgba {
+            return;
+        }
+        self.cached_tint.set(rgba);
         if self.loc_tint >= 0 {
             unsafe {
                 SetShaderValue(
@@ -439,7 +486,12 @@ impl WorldShader {
         }
     }
 
+    #[inline]
     pub fn set_hit_flash(&self, flash: f32) {
+        if self.cached_hit_flash.get().to_bits() == flash.to_bits() {
+            return;
+        }
+        self.cached_hit_flash.set(flash);
         if self.loc_hit_flash >= 0 {
             unsafe {
                 SetShaderValue(

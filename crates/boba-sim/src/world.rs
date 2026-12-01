@@ -293,6 +293,12 @@ pub struct World {
     spatial: SpatialHash,
     query_scratch: Vec<UnitId>,
     separation_scratch: Vec<(UnitId, Vec2)>,
+    unit_ids_scratch: Vec<UnitId>,
+    proj_ids_scratch: Vec<ProjectileId>,
+    proj_remove_scratch: Vec<ProjectileId>,
+    next_states_scratch: Vec<(UnitId, Vec2, Vec2, Option<f32>, usize, bool, f32)>,
+    recast_clear_scratch: Vec<(UnitId, usize)>,
+    ally_target_counts: Vec<(UnitId, u8, u8)>,
     damage_queue: Vec<DamageRequest>,
     heal_queue: Vec<HealRequest>,
     group_hits: Vec<(u32, UnitId)>,
@@ -331,6 +337,12 @@ impl World {
             spatial,
             query_scratch: Vec::with_capacity(32),
             separation_scratch: Vec::with_capacity(64),
+            unit_ids_scratch: Vec::with_capacity(128),
+            proj_ids_scratch: Vec::with_capacity(64),
+            proj_remove_scratch: Vec::with_capacity(32),
+            next_states_scratch: Vec::with_capacity(128),
+            recast_clear_scratch: Vec::with_capacity(8),
+            ally_target_counts: Vec::with_capacity(32),
             damage_queue: Vec::with_capacity(64),
             heal_queue: Vec::with_capacity(32),
             group_hits: Vec::with_capacity(64),
@@ -1366,7 +1378,7 @@ impl World {
     /// Immediately clears any targeted recast window (such as Mongo Q2) the instant the marked
     /// target dies or loses the mark, so players never see a stale RECAST or get a free Q1!
     fn prune_invalid_recasts(&mut self) {
-        let mut to_clear: Vec<(UnitId, usize)> = Vec::new();
+        self.recast_clear_scratch.clear();
         for (id, u) in &self.units {
             for (idx, st) in u.spells.slots.iter().enumerate() {
                 if st.recast_timer > 0.0 {
@@ -1375,13 +1387,14 @@ impl World {
                             t.alive && t.buffs.find_by_source(BuffKind::MongoQMark, id)
                         });
                         if !valid {
-                            to_clear.push((id, idx));
+                            self.recast_clear_scratch.push((id, idx));
                         }
                     }
                 }
             }
         }
-        for (id, idx) in to_clear {
+        for i in 0..self.recast_clear_scratch.len() {
+            let (id, idx) = self.recast_clear_scratch[i];
             if let Some(u) = self.units.get_mut(id) {
                 u.spells.slots[idx].recast_timer = 0.0;
                 u.spells.slots[idx].recast_target = None;
@@ -1399,8 +1412,10 @@ impl World {
     }
 
     fn step_units_timers_and_stats(&mut self, dt: f32) {
-        let unit_ids: Vec<UnitId> = self.units.keys().collect();
-        for id in unit_ids {
+        self.unit_ids_scratch.clear();
+        self.unit_ids_scratch.extend(self.units.keys());
+        for i in 0..self.unit_ids_scratch.len() {
+            let id = self.unit_ids_scratch[i];
             let Some(u) = self.units.get_mut(id) else { continue };
             u.anim_time += dt;
             if u.hit_flash_timer > 0.0 {
@@ -1519,8 +1534,10 @@ impl World {
     }
 
     fn step_casts_and_buffers(&mut self, dt: f32) {
-        let unit_ids: Vec<UnitId> = self.units.keys().collect();
-        for id in unit_ids {
+        self.unit_ids_scratch.clear();
+        self.unit_ids_scratch.extend(self.units.keys());
+        for i in 0..self.unit_ids_scratch.len() {
+            let id = self.unit_ids_scratch[i];
             let mut completed: Option<(ChampionId, SpellSlot, Vec2, Option<UnitId>, Option<Vec2>)> =
                 None;
             if let Some(u) = self.units.get_mut(id) {
@@ -1580,8 +1597,10 @@ impl World {
     }
 
     fn step_forced_moves(&mut self, dt: f32) {
-        let unit_ids: Vec<UnitId> = self.units.keys().collect();
-        for id in unit_ids {
+        self.unit_ids_scratch.clear();
+        self.unit_ids_scratch.extend(self.units.keys());
+        for i in 0..self.unit_ids_scratch.len() {
+            let id = self.unit_ids_scratch[i];
             let Some(mut fm) = self.units.get(id).and_then(|u| u.forced_move) else {
                 continue;
             };
@@ -1810,8 +1829,10 @@ impl World {
     }
 
     fn step_basic_attacks(&mut self, dt: f32) {
-        let unit_ids: Vec<UnitId> = self.units.keys().collect();
-        for id in unit_ids {
+        self.unit_ids_scratch.clear();
+        self.unit_ids_scratch.extend(self.units.keys());
+        for i in 0..self.unit_ids_scratch.len() {
+            let id = self.unit_ids_scratch[i];
             let Some(u) = self.units.get(id) else { continue };
             if !u.alive || u.forced_move.is_some() || u.cast_state.is_some() {
                 continue;
@@ -2158,16 +2179,18 @@ impl World {
         // 1. Solid LoL-style movement using dual-radius (`pathing_radius` for bodyblock so minions
         //    leave crisp walkable gaps while champions remain 100% solid and never get pushed!)
         self.rebuild_spatial_hash();
-        let unit_ids: Vec<UnitId> = self.units.keys().collect();
-        let mut next_states: Vec<(UnitId, Vec2, Vec2, Option<f32>, usize, bool, f32)> =
-            Vec::with_capacity(unit_ids.len());
+        self.unit_ids_scratch.clear();
+        self.unit_ids_scratch.extend(self.units.keys());
+        self.next_states_scratch.clear();
 
         let body_dist = |a: &Unit, b: &Unit| -> f32 { a.pathing_radius() + b.pathing_radius() };
 
-        for id in unit_ids {
+        for ui in 0..self.unit_ids_scratch.len() {
+            let id = self.unit_ids_scratch[ui];
             let Some(u) = self.units.get(id) else { continue };
             if !u.alive || u.kind.is_structure() {
-                next_states.push((id, u.pos, Vec2::ZERO, None, u.path_index, false, 0.0));
+                self.next_states_scratch
+                    .push((id, u.pos, Vec2::ZERO, None, u.path_index, false, 0.0));
                 continue;
             }
             if u.forced_move.is_some() {
@@ -2178,7 +2201,8 @@ impl World {
                 || u.windup_remaining > 0.0
                 || u.path_index >= u.path.len()
             {
-                next_states.push((id, u.pos, Vec2::ZERO, None, u.path_index, false, 0.0));
+                self.next_states_scratch
+                    .push((id, u.pos, Vec2::ZERO, None, u.path_index, false, 0.0));
                 continue;
             }
 
@@ -2369,10 +2393,13 @@ impl World {
                 stuck_timer = 0.0;
             }
             let vel = (pos - start_pos) / dt.max(1e-6);
-            next_states.push((id, pos, vel, new_facing, path_idx, clear_path, stuck_timer));
+            self.next_states_scratch
+                .push((id, pos, vel, new_facing, path_idx, clear_path, stuck_timer));
         }
 
-        for (id, pos, vel, facing, path_idx, clear_path, stuck_timer) in next_states {
+        for si in 0..self.next_states_scratch.len() {
+            let (id, pos, vel, facing, path_idx, clear_path, stuck_timer) =
+                self.next_states_scratch[si];
             if let Some(u) = self.units.get_mut(id) {
                 u.pos = pos;
                 u.vel = vel;
@@ -2481,10 +2508,12 @@ impl World {
     }
 
     fn step_projectiles(&mut self, dt: f32) {
-        let proj_ids: Vec<ProjectileId> = self.projectiles.keys().collect();
-        let mut to_remove: Vec<ProjectileId> = Vec::new();
+        self.proj_ids_scratch.clear();
+        self.proj_ids_scratch.extend(self.projectiles.keys());
+        self.proj_remove_scratch.clear();
 
-        for pid in proj_ids {
+        for pi in 0..self.proj_ids_scratch.len() {
+            let pid = self.proj_ids_scratch[pi];
             let Some(p) = self.projectiles.get(pid) else { continue };
             let owner = p.owner;
             let team = p.team;
@@ -2500,15 +2529,15 @@ impl World {
                     if p.visual == ProjectileVisual::TurretShot
                         && !self.units.get(owner).is_some_and(|o| o.alive)
                     {
-                        to_remove.push(pid);
+                        self.proj_remove_scratch.push(pid);
                         continue;
                     }
                     let Some(t) = self.units.get(target) else {
-                        to_remove.push(pid);
+                        self.proj_remove_scratch.push(pid);
                         continue;
                     };
                     if !t.alive || t.status.contains(StatusFlags::UNTARGETABLE) {
-                        to_remove.push(pid);
+                        self.proj_remove_scratch.push(pid);
                         continue;
                     }
                     let tpos = t.pos;
@@ -2519,7 +2548,7 @@ impl World {
                     let step = speed * dt;
                     if dist <= step + tr * 0.65 {
                         self.apply_projectile_effect(owner, target, tpos, 0.0, effect);
-                        to_remove.push(pid);
+                        self.proj_remove_scratch.push(pid);
                     } else {
                         self.projectiles[pid].pos = cur + (diff / dist) * step;
                     }
@@ -2572,7 +2601,7 @@ impl World {
                         }
                         self.apply_projectile_effect(owner, vid, next_pos, next_traveled, effect);
                         if self.projectiles[pid].pierce_left == 0 {
-                            to_remove.push(pid);
+                            self.proj_remove_scratch.push(pid);
                             continue;
                         } else {
                             self.projectiles[pid].pierce_left -= 1;
@@ -2580,7 +2609,7 @@ impl World {
                     }
 
                     if next_traveled >= max_range {
-                        to_remove.push(pid);
+                        self.proj_remove_scratch.push(pid);
                     } else {
                         let pr = &mut self.projectiles[pid];
                         pr.pos = next_pos;
@@ -2594,8 +2623,8 @@ impl World {
             }
         }
 
-        for pid in to_remove {
-            self.projectiles.remove(pid);
+        for ri in 0..self.proj_remove_scratch.len() {
+            self.projectiles.remove(self.proj_remove_scratch[ri]);
         }
 
         // Prune group_hits once no active projectile references that group_id
@@ -2866,20 +2895,20 @@ impl World {
                 && target_team != Team::Neutral
             {
                 let source_r = self.units.get(req.source).map_or(0.65, |s| s.radius);
-                let defender_ids: Vec<UnitId> = self
-                    .units
-                    .iter()
-                    .filter(|&(_, d)| {
-                        d.alive
-                            && d.team == target_team
-                            && ((matches!(d.kind, UnitKind::Turret { .. })
-                                && d.pos.distance(target_pos_now) <= TURRET_PROTECT_RANGE
-                                && d.pos.distance(source_pos) <= TURRET_RANGE + source_r)
-                                || (d.kind.is_minion() && d.pos.distance(source_pos) <= 6.5))
-                    })
-                    .map(|(id, _)| id)
-                    .collect();
-                for did in defender_ids {
+                self.query_scratch.clear();
+                for (id, d) in &self.units {
+                    if d.alive
+                        && d.team == target_team
+                        && ((matches!(d.kind, UnitKind::Turret { .. })
+                            && d.pos.distance(target_pos_now) <= TURRET_PROTECT_RANGE
+                            && d.pos.distance(source_pos) <= TURRET_RANGE + source_r)
+                            || (d.kind.is_minion() && d.pos.distance(source_pos) <= 6.5))
+                    {
+                        self.query_scratch.push(id);
+                    }
+                }
+                for di in 0..self.query_scratch.len() {
+                    let did = self.query_scratch[di];
                     let is_turret = matches!(self.units[did].kind, UnitKind::Turret { .. });
                     if is_turret {
                         let tpos = self.units[did].pos;
@@ -3154,7 +3183,8 @@ impl World {
     }
 
     fn step_health_relics(&mut self, dt: f32) {
-        let mut triggers: Vec<(usize, UnitId)> = Vec::new();
+        let mut triggers: [(usize, UnitId); 8] = [(0, UnitId::default()); 8];
+        let mut trig_count = 0usize;
         for (i, relic) in self.relics.iter_mut().enumerate() {
             if relic.cooldown > 0.0 {
                 relic.cooldown = (relic.cooldown - dt).max(0.0);
@@ -3167,11 +3197,14 @@ impl World {
                     && u.pos.distance(relic.pos) <= relic.radius + u.radius
             }) {
                 relic.cooldown = relic.max_cooldown;
-                triggers.push((i, cid));
+                if trig_count < triggers.len() {
+                    triggers[trig_count] = (i, cid);
+                    trig_count += 1;
+                }
             }
         }
 
-        for (idx, cid) in triggers {
+        for &(idx, cid) in &triggers[..trig_count] {
             let pos = self.relics[idx].pos;
             let team = self.units[cid].team;
             let (max_hp, max_mana) = (self.units[cid].stats.max_hp, self.units[cid].stats.max_mana);
@@ -3204,18 +3237,15 @@ impl World {
     fn step_minion_spawner(&mut self, dt: f32) {
         // 1. Drain staggered single-file minion spawn queue (0.68s spacing like LoL!)
         if !self.pending_spawns.is_empty() {
-            let mut ready: Vec<PendingMinionSpawn> = Vec::new();
             let mut idx = 0;
             while idx < self.pending_spawns.len() {
                 self.pending_spawns[idx].delay -= dt;
                 if self.pending_spawns[idx].delay <= 0.0 {
-                    ready.push(self.pending_spawns.swap_remove(idx));
+                    let sp = self.pending_spawns.swap_remove(idx);
+                    self.spawn_minion_in_slot(sp.kind, sp.team, sp.pos, sp.formation_slot);
                 } else {
                     idx += 1;
                 }
-            }
-            for sp in ready {
-                self.spawn_minion_in_slot(sp.kind, sp.team, sp.pos, sp.formation_slot);
             }
         }
 
@@ -3308,14 +3338,15 @@ impl World {
     /// 2. Keep current valid target in range (Warming Up heat persists across switches & decays after 5s!)
     /// 3. Priority: Super -> Cannon -> Melee -> Caster -> Champion (closest in tier)
     fn step_turrets_ai(&mut self) {
-        let turret_ids: Vec<UnitId> = self
-            .units
-            .iter()
-            .filter(|(_, u)| u.alive && matches!(u.kind, UnitKind::Turret { .. }))
-            .map(|(id, _)| id)
-            .collect();
+        self.unit_ids_scratch.clear();
+        for (id, u) in &self.units {
+            if u.alive && matches!(u.kind, UnitKind::Turret { .. }) {
+                self.unit_ids_scratch.push(id);
+            }
+        }
 
-        for tid in turret_ids {
+        for ti in 0..self.unit_ids_scratch.len() {
+            let tid = self.unit_ids_scratch[ti];
             let (tpos, tteam, cur_target, aggro_t) = {
                 let u = &self.units[tid];
                 (u.pos, u.team, u.attack_target, u.aggro_target)
@@ -3351,10 +3382,13 @@ impl World {
             }
             self.units[tid].attack_target = None;
 
-            // 3. Acquire highest-priority enemy in unified TURRET_RANGE
-            let candidates = self.query_enemies_in_radius(tpos, TURRET_RANGE, tteam);
-            let best = candidates
-                .into_iter()
+            // 3. Acquire highest-priority enemy in unified TURRET_RANGE (zero-alloc via query_scratch)
+            self.spatial
+                .query_radius(tpos, TURRET_RANGE, &mut self.query_scratch);
+            let best = self
+                .query_scratch
+                .iter()
+                .copied()
                 .filter(|&cid| self.is_valid_turret_target(tpos, tteam, cid))
                 .min_by(|&a, &b| {
                     let prio = |k: UnitKind| match k {
@@ -3385,22 +3419,41 @@ impl World {
     ///    + Formation Slot lateral alignment so waves spread into crisp front & back lines!
     fn step_minions_ai(&mut self) {
         let periodic_sweep = self.tick % 15 == 0;
-        let Some(waypoints) = self.map.lanes.first().map(|l| l.waypoints.clone()) else {
-            return;
-        };
-        if waypoints.len() < 2 {
+        let wp_len = self.map.lanes.first().map_or(0, |l| l.waypoints.len());
+        if wp_len < 2 {
             return;
         }
-        let lane_diag = (*waypoints.last().unwrap() - waypoints[0]).normalize_or_zero();
+        let lane_start = self.map.lanes[0].waypoints[0];
+        let lane_end = self.map.lanes[0].waypoints[wp_len - 1];
+        let lane_diag = (lane_end - lane_start).normalize_or_zero();
 
-        let minion_ids: Vec<UnitId> = self
-            .units
-            .iter()
-            .filter(|(_, u)| u.alive && u.kind.is_minion())
-            .map(|(id, _)| id)
-            .collect();
+        // Collect living minions and pre-count ally focus per target in O(N) (replaces O(N^2 log N) inner scan!)
+        self.unit_ids_scratch.clear();
+        self.ally_target_counts.clear();
+        for (id, u) in &self.units {
+            if u.alive && u.kind.is_minion() {
+                self.unit_ids_scratch.push(id);
+                if let Some(tid) = u.attack_target {
+                    let is_blue = u.team == Team::Blue;
+                    if let Some(entry) = self.ally_target_counts.iter_mut().find(|e| e.0 == tid) {
+                        if is_blue {
+                            entry.1 = entry.1.saturating_add(1);
+                        } else {
+                            entry.2 = entry.2.saturating_add(1);
+                        }
+                    } else {
+                        self.ally_target_counts.push((
+                            tid,
+                            if is_blue { 1 } else { 0 },
+                            if is_blue { 0 } else { 1 },
+                        ));
+                    }
+                }
+            }
+        }
 
-        for mid in minion_ids {
+        for mi in 0..self.unit_ids_scratch.len() {
+            let mid = self.unit_ids_scratch[mi];
             let (mpos, mteam, wp_idx, cur_target, aggro_t, my_slot, no_hit) = {
                 let u = &self.units[mid];
                 (
@@ -3453,16 +3506,41 @@ impl World {
                 continue;
             }
             let frustrated_target = if no_hit >= 3.0 { cur_target } else { None };
+            if let Some(old_t) = cur_target {
+                if let Some(entry) = self.ally_target_counts.iter_mut().find(|e| e.0 == old_t) {
+                    if mteam == Team::Blue {
+                        entry.1 = entry.1.saturating_sub(1);
+                    } else {
+                        entry.2 = entry.2.saturating_sub(1);
+                    }
+                }
+            }
             self.units[mid].attack_target = None;
             self.units[mid].no_hit_timer = 0.0;
 
-            // 3. Acquire new target in 8.0m with Frontline Priority + Distribute Fire + Slot Alignment
-            let nearby = self.query_enemies_in_radius(mpos, 8.0, mteam);
+            // 3. Acquire new target in 8.0m with Frontline Priority + O(1) Distribute Fire + Slot Alignment
+            self.spatial
+                .query_radius(mpos, 8.0, &mut self.query_scratch);
             let desired_lat = (my_slot as f32) * 1.9;
+            let is_blue = mteam == Team::Blue;
 
-            let best = nearby
-                .into_iter()
-                .filter(|&eid| Some(eid) != frustrated_target && self.can_minion_see(mteam, eid))
+            let best = self
+                .query_scratch
+                .iter()
+                .copied()
+                .filter(|&eid| {
+                    if Some(eid) == frustrated_target {
+                        return false;
+                    }
+                    let Some(eu) = self.units.get(eid) else {
+                        return false;
+                    };
+                    eu.alive
+                        && eu.team != mteam
+                        && !eu.structure_invulnerable
+                        && !eu.status.contains(StatusFlags::UNTARGETABLE)
+                        && self.can_minion_see(mteam, eid)
+                })
                 .min_by(|&a, &b| {
                     let prio = |k: UnitKind| match k {
                         UnitKind::MinionMelee | UnitKind::MinionCannon | UnitKind::MinionSuper => 0,
@@ -3478,15 +3556,10 @@ impl World {
                             let epos = self.units[eid].pos;
                             let dist = epos.distance(mpos);
                             let allies_on_target = self
-                                .units
-                                .values()
-                                .filter(|o| {
-                                    o.alive
-                                        && o.team == mteam
-                                        && o.kind.is_minion()
-                                        && o.attack_target == Some(eid)
-                                })
-                                .count() as f32;
+                                .ally_target_counts
+                                .iter()
+                                .find(|e| e.0 == eid)
+                                .map_or(0.0, |e| if is_blue { e.1 } else { e.2 } as f32);
                             let lat_mismatch = (epos.dot(lane_perp) - desired_lat).abs() * 0.55;
                             dist + allies_on_target * 2.4 + lat_mismatch
                         };
@@ -3497,20 +3570,33 @@ impl World {
             if let Some(tid) = best {
                 self.units[mid].attack_target = Some(tid);
                 self.units[mid].no_hit_timer = 0.0;
+                if let Some(entry) = self.ally_target_counts.iter_mut().find(|e| e.0 == tid) {
+                    if is_blue {
+                        entry.1 = entry.1.saturating_add(1);
+                    } else {
+                        entry.2 = entry.2.saturating_add(1);
+                    }
+                } else {
+                    self.ally_target_counts.push((
+                        tid,
+                        if is_blue { 1 } else { 0 },
+                        if is_blue { 0 } else { 1 },
+                    ));
+                }
                 continue;
             }
 
             // 4. Otherwise march cleanly in single-file-ish formation along lane waypoints
-            let cur_wp = waypoints[wp_idx.min(waypoints.len() - 1)];
+            let cur_wp = self.map.lanes[0].waypoints[wp_idx.min(wp_len - 1)];
             let mut next_idx = wp_idx;
             if mpos.distance(cur_wp) < 3.0 {
-                if mteam == Team::Blue && next_idx + 1 < waypoints.len() {
+                if mteam == Team::Blue && next_idx + 1 < wp_len {
                     next_idx += 1;
                 } else if mteam == Team::Red && next_idx > 0 {
                     next_idx -= 1;
                 }
             }
-            let dest = waypoints[next_idx.min(waypoints.len() - 1)]
+            let dest = self.map.lanes[0].waypoints[next_idx.min(wp_len - 1)]
                 + lane_perp * (my_slot as f32 * 0.45);
             let me = &mut self.units[mid];
             me.lane_wp_idx = next_idx;
@@ -3530,8 +3616,10 @@ impl World {
         if self.tick % 12 != 0 {
             return;
         }
-        let ids: Vec<UnitId> = self.units.keys().collect();
-        for id in ids {
+        self.unit_ids_scratch.clear();
+        self.unit_ids_scratch.extend(self.units.keys());
+        for si in 0..self.unit_ids_scratch.len() {
+            let id = self.unit_ids_scratch[si];
             if self.human_units.contains(&id) {
                 continue;
             }

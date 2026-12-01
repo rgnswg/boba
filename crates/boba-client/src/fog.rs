@@ -109,7 +109,7 @@ impl FogOfWarRenderer {
         let mut occupied_bushes = 0u64;
 
         for u in units {
-            if !u.alive || u.team != my_team {
+            if !u.alive() || u.team != my_team {
                 continue;
             }
             if u.in_bush != 0 {
@@ -118,7 +118,7 @@ impl FogOfWarRenderer {
         }
 
         for u in units {
-            if !u.alive || u.team != my_team {
+            if !u.alive() || u.team != my_team {
                 continue;
             }
             let r = match u.kind {
@@ -127,7 +127,7 @@ impl FogOfWarRenderer {
                 k if k.is_minion() => 10.0,
                 _ => continue,
             };
-            let (ogx, ogy) = map.world_to_grid(u.pos);
+            let (ogx, ogy) = map.world_to_grid(u.pos());
             let rc = (r / map.cell_size).ceil() as i32;
             let r_sq = r * r;
             let min_x = (ogx - rc).max(0);
@@ -149,7 +149,7 @@ impl FogOfWarRenderer {
                         map.origin.x + (gx as f32 + 0.5) * map.cell_size,
                         map.origin.y + (gy as f32 + 0.5) * map.cell_size,
                     );
-                    if wp.distance_squared(u.pos) <= r_sq {
+                    if wp.distance_squared(u.pos()) <= r_sq {
                         self.target_buf[idx] = 255;
                     }
                 }

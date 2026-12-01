@@ -1,9 +1,13 @@
-use boba_net::{NetEvent, NetHost, PeerHandle};
+use boba_net::{NetEventRef, NetHost, PeerHandle};
 use boba_protocol::{
     CHANNEL_RELIABLE, CHANNEL_UNRELIABLE, ClientMessage, DISCOVERY_PORT, LAN_DISCOVERY_MAGIC,
     LanDiscoveryPing, LanDiscoveryPong, LobbySlotInfo, LobbyState, MatchPlayerInfo, MyPlayerState,
-    NUM_CHANNELS, NetProjectile, NetRelic, NetUnit, NetZone, PlayerCommand, ServerMessage,
-    TEAM_SIZE_3V3, WorldSnapshot, decode, encode,
+    NET_FLAG_ALIVE, NET_FLAG_HIT_FLASH, NET_FLAG_MARKED, NET_FLAG_MOVING, NET_FLAG_STRUCT_INVULN,
+    NET_FLAG_TURRET_REINFORCED, NUM_CHANNELS, NetCc, NetChampExtra, NetProjectile, NetRelic,
+    NetTurretExtra, NetUnit, NetZone, PlayerCommand, ServerMessage, TEAM_SIZE_3V3,
+    WorldSnapshotRef, decode, encode, encode_combat_events_into, encode_into, encode_snapshot_into,
+    quant_angle, quant_height, quant_radius_cm, quant_u16_cm, quant_u16_ds, quant_u16_int,
+    quant_vec2_pos,
 };
 use boba_sim::{
     BuffKind, ChampionId, FIXED_DT, GameMap, ProjectileKind, SimEvent, TICK_RATE, Team, UnitId,
@@ -121,6 +125,21 @@ fn run_server_with_host(
     let mut match_time_secs: f32 = 0.0;
     let mut lobby_dirty = false;
 
+    // Pre-allocated zero-clone scratch buffers reused across all 60 Hz ticks!
+    enum IncomingNet {
+        Connect(PeerHandle),
+        Disconnect(PeerHandle),
+        Message(PeerHandle, ClientMessage),
+    }
+    let mut incoming_scratch: Vec<IncomingNet> = Vec::with_capacity(32);
+    let mut blue_units: Vec<NetUnit> = Vec::with_capacity(64);
+    let mut red_units: Vec<NetUnit> = Vec::with_capacity(64);
+    let mut blue_projs: Vec<NetProjectile> = Vec::with_capacity(32);
+    let mut red_projs: Vec<NetProjectile> = Vec::with_capacity(32);
+    let mut zones_buf: Vec<NetZone> = Vec::with_capacity(16);
+    let mut relics_buf: Vec<NetRelic> = Vec::with_capacity(8);
+    let mut encode_buf: Vec<u8> = Vec::with_capacity(2048);
+
     let tick_dur = Duration::from_secs_f64(1.0 / TICK_RATE as f64);
     let mut next_tick = Instant::now();
 
@@ -141,18 +160,31 @@ fn run_server_with_host(
                             match_time_secs: match_time_secs as u16,
                             client_time_ms: ping.client_time_ms,
                         };
-                        if let Ok(bytes) = encode(&pong) {
-                            let _ = sock.send_to(&bytes, src);
+                        if encode_into(&pong, &mut encode_buf).is_ok() {
+                            let _ = sock.send_to(&encode_buf, src);
                         }
                     }
                 }
             }
         }
 
-        // 1. Drain ENet events
-        while let Some(event) = host.poll(0) {
+        // 1. Drain ENet events with zero per-packet Vec<u8> heap allocation
+        incoming_scratch.clear();
+        while host.poll_with(0, |event| match event {
+            NetEventRef::Connect { peer } => incoming_scratch.push(IncomingNet::Connect(peer)),
+            NetEventRef::Disconnect { peer } => {
+                incoming_scratch.push(IncomingNet::Disconnect(peer))
+            }
+            NetEventRef::Receive { peer, data, .. } => {
+                if let Ok(msg) = decode::<ClientMessage>(data) {
+                    incoming_scratch.push(IncomingNet::Message(peer, msg));
+                }
+            }
+        }) {}
+
+        for event in incoming_scratch.drain(..) {
             match event {
-                NetEvent::Connect { peer } => {
+                IncomingNet::Connect(peer) => {
                     let slot_id = next_slot_id;
                     next_slot_id += 1;
 
@@ -238,7 +270,7 @@ fn run_server_with_host(
                         );
                     }
                 }
-                NetEvent::Disconnect { peer } => {
+                IncomingNet::Disconnect(peer) => {
                     if let Some(sess) = sessions.remove(&peer) {
                         if let Some(uid) = sess.unit_id {
                             world.human_units.retain(|&id| id != uid);
@@ -265,17 +297,23 @@ fn run_server_with_host(
                         }
                     }
                 }
-                NetEvent::Receive { peer, data, .. } => {
-                    let Ok(msg) = decode::<ClientMessage>(&data) else {
-                        continue;
-                    };
+                IncomingNet::Message(peer, msg) => {
                     match msg {
                         ClientMessage::Ping { client_time_ms } => {
-                            if let Ok(bytes) = encode(&ServerMessage::Pong {
-                                client_time_ms,
-                                server_tick: world.tick,
-                            }) {
-                                host.send_unreliable_sequenced(peer, CHANNEL_UNRELIABLE, &bytes);
+                            if encode_into(
+                                &ServerMessage::Pong {
+                                    client_time_ms,
+                                    server_tick: world.tick,
+                                },
+                                &mut encode_buf,
+                            )
+                            .is_ok()
+                            {
+                                host.send_unreliable_sequenced(
+                                    peer,
+                                    CHANNEL_UNRELIABLE,
+                                    &encode_buf,
+                                );
                             }
                         }
                         ClientMessage::Hello { name } => {
@@ -435,15 +473,13 @@ fn run_server_with_host(
                 world.step(FIXED_DT);
 
                 if !sessions.is_empty() {
-                    // 3a. Reliable CombatEvents (only when events actually occurred this tick!)
+                    // 3a. Reliable CombatEvents (zero-clone borrowed encoding!)
                     if !world.events.is_empty() {
-                        let ev_msg = ServerMessage::CombatEvents {
-                            tick: world.tick,
-                            events: world.events.clone(),
-                        };
-                        if let Ok(bytes) = encode(&ev_msg) {
+                        if encode_combat_events_into(world.tick, &world.events, &mut encode_buf)
+                            .is_ok()
+                        {
                             for &peer in sessions.keys() {
-                                host.send_reliable(peer, CHANNEL_RELIABLE, &bytes);
+                                host.send_reliable(peer, CHANNEL_RELIABLE, &encode_buf);
                             }
                         }
                         // Send DeathRecap reliably to any human champion who died on this tick!
@@ -466,22 +502,21 @@ fn run_server_with_host(
                         }
                     }
 
-                    // 3b. Unreliable Sequenced 60 Hz WorldSnapshot with Anti-Maphack Team Filtering!
+                    // 3b. Unreliable Sequenced 60 Hz WorldSnapshot (zero-clone, zero-alloc, <1 MTU!)
                     let (blue_kills, red_kills) = compute_team_kills(&world);
-                    let blue_units = collect_net_units_for_team(&world, Team::Blue);
-                    let red_units = collect_net_units_for_team(&world, Team::Red);
-                    let blue_projs = collect_net_projectiles_for_team(&world, Team::Blue);
-                    let red_projs = collect_net_projectiles_for_team(&world, Team::Red);
-                    let zones = collect_net_zones(&world);
-                    let relics: Vec<NetRelic> = world
-                        .relics
-                        .iter()
-                        .map(|r| NetRelic {
-                            pos: r.pos,
+                    fill_net_units_for_team(&world, Team::Blue, &mut blue_units);
+                    fill_net_units_for_team(&world, Team::Red, &mut red_units);
+                    fill_net_projectiles_for_team(&world, Team::Blue, &mut blue_projs);
+                    fill_net_projectiles_for_team(&world, Team::Red, &mut red_projs);
+                    fill_net_zones(&world, &mut zones_buf);
+                    relics_buf.clear();
+                    for r in &world.relics {
+                        relics_buf.push(NetRelic {
+                            pos_q: quant_vec2_pos(r.pos),
                             available: r.available(),
-                            cooldown: r.cooldown,
-                        })
-                        .collect();
+                            cooldown_ds: quant_u16_ds(r.cooldown),
+                        });
+                    }
 
                     for (&peer, sess) in &sessions {
                         let my_state = sess
@@ -489,25 +524,25 @@ fn run_server_with_host(
                             .map(|uid| build_my_player_state(&world, uid))
                             .unwrap_or_default();
                         let (team_units, team_projs) = match sess.team {
-                            Team::Red => (&red_units, &red_projs),
-                            _ => (&blue_units, &blue_projs),
+                            Team::Red => (red_units.as_slice(), red_projs.as_slice()),
+                            _ => (blue_units.as_slice(), blue_projs.as_slice()),
                         };
 
-                        let snap = ServerMessage::Snapshot(WorldSnapshot {
+                        let snap = WorldSnapshotRef {
                             tick: world.tick,
                             last_cmd_seq: sess.last_cmd_seq,
                             match_time_secs,
                             blue_kills,
                             red_kills,
                             winner: world.winner,
-                            units: team_units.clone(),
-                            projectiles: team_projs.clone(),
-                            zones: zones.clone(),
-                            relics: relics.clone(),
+                            units: team_units,
+                            projectiles: team_projs,
+                            zones: &zones_buf,
+                            relics: &relics_buf,
                             my_state,
-                        });
-                        if let Ok(bytes) = encode(&snap) {
-                            host.send_unreliable_sequenced(peer, CHANNEL_UNRELIABLE, &bytes);
+                        };
+                        if encode_snapshot_into(&snap, &mut encode_buf).is_ok() {
+                            host.send_unreliable_sequenced(peer, CHANNEL_UNRELIABLE, &encode_buf);
                         }
                     }
                     host.flush();
@@ -515,12 +550,20 @@ fn run_server_with_host(
             }
         }
 
-        // 4. Pace to exact 60 Hz
+        // 4. Hybrid spin-sleep pacing to exact 60 Hz (eliminates Windows 15.6ms timer jitter!)
         next_tick += tick_dur;
         let now = Instant::now();
         if next_tick > now {
-            std::thread::sleep(next_tick - now);
-        } else {
+            let rem = next_tick - now;
+            const SPIN_MARGIN: Duration = Duration::from_micros(1500);
+            if rem > SPIN_MARGIN {
+                std::thread::sleep(rem - SPIN_MARGIN);
+            }
+            while Instant::now() < next_tick {
+                std::hint::spin_loop();
+            }
+        } else if now.duration_since(next_tick) > tick_dur * 3 {
+            // Anti-spiral clamp after OS stall/suspend
             next_tick = now;
         }
     }
@@ -712,116 +755,137 @@ fn apply_player_command(world: &mut World, uid: UnitId, cmd: PlayerCommand) {
     }
 }
 
-fn collect_net_units_for_team(world: &World, viewer: Team) -> Vec<NetUnit> {
-    world
-        .units
-        .values()
-        .filter(|u| world.vision.is_unit_visible_to(&world.map, viewer, u))
-        .map(|u| {
-            let (cc_flag, cc_rem_ms, cc_dur_ms) = match u.primary_cc {
-                Some((f, rem, dur)) => (
-                    f,
-                    (rem * 1000.0).clamp(0.0, 65000.0) as u16,
-                    (dur * 1000.0).clamp(50.0, 65000.0) as u16,
-                ),
-                None => (0, 0, 0),
-            };
-            let laser_target_net_id = if matches!(u.kind, boba_sim::UnitKind::Turret { .. }) {
-                u.attack_target
-                    .and_then(|tid| world.units.get(tid).map(|t| t.net_id))
+fn fill_net_units_for_team(world: &World, viewer: Team, out: &mut Vec<NetUnit>) {
+    out.clear();
+    for u in world.units.values() {
+        if !world.vision.is_unit_visible_to(&world.map, viewer, u) {
+            continue;
+        }
+        let cc = u.primary_cc.map(|(flag, rem, dur)| NetCc {
+            flag,
+            rem_ms: (rem * 1000.0).clamp(0.0, 65000.0) as u16,
+            dur_ms: (dur * 1000.0).clamp(50.0, 65000.0) as u16,
+        });
+        let turret = if matches!(u.kind, boba_sim::UnitKind::Turret { .. }) {
+            let laser = u
+                .attack_target
+                .and_then(|tid| world.units.get(tid).map(|t| t.net_id))
+                .unwrap_or(0);
+            Some(NetTurretExtra {
+                heat: u.turret_ramp,
+                laser_target_net_id: laser,
+            })
+        } else {
+            None
+        };
+        let champ = if u.kind.is_champion() {
+            let (ult_cd_ds, ult_max_cd_ds) = if u.team == viewer {
+                (
+                    quant_u16_ds(u.spells.slots[3].cooldown),
+                    quant_u16_ds(u.spells.slots[3].max_cooldown),
+                )
             } else {
-                None
+                (0, 0)
             };
-            let (ult_cd, ult_max_cd) = if u.team == viewer && u.kind.is_champion() {
-                (u.spells.slots[3].cooldown, u.spells.slots[3].max_cooldown)
-            } else {
-                (0.0, 0.0)
-            };
-            NetUnit {
-                net_id: u.net_id,
-                team: u.team,
-                kind: u.kind,
-                pos: u.pos,
-                vel: u.vel,
-                height: u.height,
-                facing: u.facing,
-                radius: u.radius,
-                hp: u.hp,
-                max_hp: u.max_hp(),
-                shield: u.shields.total(),
-                mana: u.mana,
-                max_mana: u.max_mana(),
-                ad: u.stats.ad,
-                ap: u.stats.ap,
-                armor: u.stats.armor,
-                mr: u.stats.mr,
-                move_speed: u.stats.move_speed,
-                ult_cd,
-                ult_max_cd,
-                alive: u.alive,
-                respawn_timer: u.respawn_timer,
-                in_bush: u.in_bush,
-                moving: u.is_moving(),
-                anim_state: u.anim_state,
-                status: u.status,
-                cc_flag,
-                cc_rem_ms,
-                cc_dur_ms,
-                hit_flash: u.hit_flash_timer > 0.0,
-                marked: u.buffs.has(BuffKind::MongoQMark),
-                structure_invulnerable: u.structure_invulnerable,
-                turret_heat: u.turret_ramp,
-                turret_reinforced: u.turret_reinforced,
-                laser_target_net_id,
+            Some(NetChampExtra {
+                mana: quant_u16_int(u.mana),
+                max_mana: quant_u16_int(u.max_mana()),
+                ap: quant_u16_int(u.stats.ap),
+                ult_cd_ds,
+                ult_max_cd_ds,
+                respawn_ds: quant_u16_ds(u.respawn_timer),
                 kills: u.kills,
                 deaths: u.deaths,
-            }
-        })
-        .collect()
+            })
+        } else {
+            None
+        };
+        let mut flags = 0u8;
+        if u.alive {
+            flags |= NET_FLAG_ALIVE;
+        }
+        if u.is_moving() {
+            flags |= NET_FLAG_MOVING;
+        }
+        if u.hit_flash_timer > 0.0 {
+            flags |= NET_FLAG_HIT_FLASH;
+        }
+        if u.buffs.has(BuffKind::MongoQMark) {
+            flags |= NET_FLAG_MARKED;
+        }
+        if u.structure_invulnerable {
+            flags |= NET_FLAG_STRUCT_INVULN;
+        }
+        if u.turret_reinforced {
+            flags |= NET_FLAG_TURRET_REINFORCED;
+        }
+        out.push(NetUnit {
+            net_id: u.net_id,
+            team: u.team,
+            kind: u.kind,
+            pos_q: quant_vec2_pos(u.pos),
+            height_q: quant_height(u.height),
+            facing_q: quant_angle(u.facing),
+            radius_cm: quant_radius_cm(u.radius),
+            hp: quant_u16_int(u.hp),
+            max_hp: quant_u16_int(u.max_hp()),
+            shield: quant_u16_int(u.shields.total()),
+            ad: quant_u16_int(u.stats.ad),
+            armor: quant_u16_int(u.stats.armor),
+            mr: quant_u16_int(u.stats.mr),
+            move_speed_cm: quant_u16_cm(u.stats.move_speed),
+            in_bush: u.in_bush,
+            flags,
+            anim_state: u.anim_state,
+            status: u.status,
+            champ,
+            cc,
+            turret,
+        });
+    }
 }
 
-fn collect_net_projectiles_for_team(world: &World, viewer: Team) -> Vec<NetProjectile> {
-    world
-        .projectiles
-        .values()
-        .filter(|p| p.team == viewer || world.vision.is_point_visible_to(&world.map, viewer, p.pos))
-        .map(|p| {
-            let (dir, facing) = match p.kind {
-                ProjectileKind::Linear { dir, .. } => (dir, dir.y.atan2(dir.x)),
-                ProjectileKind::Homing { target } => {
-                    let d = world
-                        .units
-                        .get(target)
-                        .map_or(Vec2::X, |t| (t.pos - p.pos).normalize_or_zero());
-                    (d, d.y.atan2(d.x))
-                }
-            };
-            NetProjectile {
-                net_id: p.net_id,
-                team: p.team,
-                pos: p.pos,
-                vel: dir * p.speed,
-                facing,
-                radius: p.radius,
-                visual: p.visual,
+fn fill_net_projectiles_for_team(world: &World, viewer: Team, out: &mut Vec<NetProjectile>) {
+    out.clear();
+    for p in world.projectiles.values() {
+        if p.team != viewer && !world.vision.is_point_visible_to(&world.map, viewer, p.pos) {
+            continue;
+        }
+        let (dir, facing) = match p.kind {
+            ProjectileKind::Linear { dir, .. } => (dir, dir.y.atan2(dir.x)),
+            ProjectileKind::Homing { target } => {
+                let d = world
+                    .units
+                    .get(target)
+                    .map_or(Vec2::X, |t| (t.pos - p.pos).normalize_or_zero());
+                (d, d.y.atan2(d.x))
             }
-        })
-        .collect()
+        };
+        out.push(NetProjectile {
+            net_id: p.net_id,
+            team: p.team,
+            pos_q: quant_vec2_pos(p.pos),
+            vel_q: quant_vec2_pos(dir * p.speed),
+            facing_q: quant_angle(facing),
+            radius_cm: quant_radius_cm(p.radius),
+            visual: p.visual,
+        });
+    }
 }
 
-fn collect_net_zones(world: &World) -> Vec<NetZone> {
-    world
-        .zones
-        .values()
-        .map(|z| NetZone {
+fn fill_net_zones(world: &World, out: &mut Vec<NetZone>) {
+    out.clear();
+    for z in world.zones.values() {
+        let prog = (z.elapsed / z.duration.max(0.01)).clamp(0.0, 1.0);
+        out.push(NetZone {
             net_id: z.net_id,
             team: z.team,
-            pos: z.pos,
-            radius: z.radius,
-            progress: (z.elapsed / z.duration.max(0.01)).clamp(0.0, 1.0),
+            pos_q: quant_vec2_pos(z.pos),
+            radius_cm: quant_u16_cm(z.radius),
+            progress_u8: (prog * 255.0).round() as u8,
             visual: z.visual,
-        })
-        .collect()
+        });
+    }
 }
 
 fn build_my_player_state(world: &World, uid: UnitId) -> MyPlayerState {
@@ -936,6 +1000,7 @@ fn send_msg_reliable(host: &mut NetHost, peer: PeerHandle, msg: &ServerMessage) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use boba_net::NetEvent;
     use boba_protocol::SpellSlot;
 
     #[test]

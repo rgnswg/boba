@@ -1,7 +1,8 @@
-use boba_net::{NetEvent, NetHost, PeerHandle};
+use boba_net::{NetEvent, NetEventRef, NetHost, PeerHandle};
 use boba_protocol::{
     CHANNEL_RELIABLE, CHANNEL_UNRELIABLE, ClientMessage, LobbyState, MatchPlayerInfo, NUM_CHANNELS,
-    NetProjectile, NetUnit, PingKind, PlayerCommand, ServerMessage, WorldSnapshot, decode, encode,
+    NetProjectile, NetUnit, PingKind, PlayerCommand, ServerMessage, WorldSnapshot, decode,
+    encode_into,
 };
 use boba_sim::{
     AnimState, ChampionId, DeathRecapData, GameMap, Pathfinder, SimEvent, TICK_RATE, Team,
@@ -60,6 +61,7 @@ pub struct NetClient {
     pred_path_idx: usize,
     pred_ready: bool,
     visual_error: Vec2,
+    encode_buf: Vec<u8>,
 }
 
 impl NetClient {
@@ -105,6 +107,7 @@ impl NetClient {
             pred_path_idx: 0,
             pred_ready: false,
             visual_error: Vec2::ZERO,
+            encode_buf: Vec::with_capacity(256),
         };
 
         client.send_reliable(&ClientMessage::Hello {
@@ -114,8 +117,9 @@ impl NetClient {
     }
 
     fn send_reliable(&mut self, msg: &ClientMessage) {
-        if let Ok(bytes) = encode(msg) {
-            self.host.send_reliable(self.server, CHANNEL_RELIABLE, &bytes);
+        if encode_into(msg, &mut self.encode_buf).is_ok() {
+            self.host
+                .send_reliable(self.server, CHANNEL_RELIABLE, &self.encode_buf);
             self.host.flush();
         }
     }
@@ -186,95 +190,112 @@ impl NetClient {
         if self.ping_timer >= 0.5 {
             self.ping_timer = 0.0;
             let now_ms = self.start_instant.elapsed().as_millis() as u32;
-            if let Ok(bytes) = encode(&ClientMessage::Ping {
-                client_time_ms: now_ms,
-            }) {
-                self.host
-                    .send_unreliable_sequenced(self.server, CHANNEL_UNRELIABLE, &bytes);
+            if encode_into(
+                &ClientMessage::Ping {
+                    client_time_ms: now_ms,
+                },
+                &mut self.encode_buf,
+            )
+            .is_ok()
+            {
+                self.host.send_unreliable_sequenced(
+                    self.server,
+                    CHANNEL_UNRELIABLE,
+                    &self.encode_buf,
+                );
                 self.host.flush();
             }
         }
 
-        // Drain ENet packets
-        while let Some(ev) = self.host.poll(0) {
-            match ev {
-                NetEvent::Receive { data, .. } => {
-                    if let Ok(msg) = decode::<ServerMessage>(&data) {
-                        match msg {
-                            ServerMessage::Welcome {
-                                player_slot_id,
-                                team,
-                                ..
-                            } => {
-                                self.player_slot_id = Some(player_slot_id);
-                                self.player_team = team;
+        // Drain ENet packets with zero per-packet Vec<u8> heap allocation
+        loop {
+            let mut decoded_msg: Option<ServerMessage> = None;
+            let mut got_disconnect = false;
+            let had_event = self.host.poll_with(0, |ev| match ev {
+                NetEventRef::Receive { data, .. } => {
+                    decoded_msg = decode::<ServerMessage>(data).ok();
+                }
+                NetEventRef::Disconnect { .. } => {
+                    got_disconnect = true;
+                }
+                NetEventRef::Connect { .. } => {}
+            });
+            if !had_event {
+                break;
+            }
+            if got_disconnect {
+                self.disconnected = true;
+            }
+            if let Some(msg) = decoded_msg {
+                match msg {
+                    ServerMessage::Welcome {
+                        player_slot_id,
+                        team,
+                        ..
+                    } => {
+                        self.player_slot_id = Some(player_slot_id);
+                        self.player_team = team;
+                    }
+                    ServerMessage::LobbyUpdate(state) => {
+                        self.lobby = Some(state);
+                    }
+                    ServerMessage::MatchStarted {
+                        player_net_id,
+                        team,
+                        server_tick,
+                        roster,
+                    } => {
+                        self.player_net_id = Some(player_net_id);
+                        self.player_team = team;
+                        self.roster = roster;
+                        self.in_match = true;
+                        self.snapshots.clear();
+                        self.render_tick = server_tick as f64;
+                        self.clock_initialized = false;
+                        self.pred_ready = false;
+                        self.visual_error = Vec2::ZERO;
+                    }
+                    ServerMessage::CombatEvents { events, .. } => {
+                        self.pending_events.extend_from_slice(&events);
+                    }
+                    ServerMessage::TeamPing {
+                        sender_net_id,
+                        kind,
+                        pos,
+                        ..
+                    } => {
+                        self.pending_pings.push(IncomingPing {
+                            sender_net_id,
+                            kind,
+                            pos,
+                        });
+                    }
+                    ServerMessage::DeathRecap(recap) => {
+                        self.last_death_recap = Some(recap);
+                    }
+                    ServerMessage::Pong { client_time_ms, .. } => {
+                        let now_ms = self.start_instant.elapsed().as_millis() as u32;
+                        let sample = now_ms.saturating_sub(client_time_ms);
+                        self.ping_ms = if self.ping_ms == 0 {
+                            sample
+                        } else {
+                            (self.ping_ms * 3 + sample) / 4
+                        };
+                    }
+                    ServerMessage::Snapshot(snap) => {
+                        let is_newer = self
+                            .snapshots
+                            .back()
+                            .map_or(true, |last| snap.tick > last.tick);
+                        if is_newer {
+                            self.reconcile_local_player(&snap);
+                            if self.snapshots.len() >= SNAPSHOT_BUFFER_CAP {
+                                self.snapshots.pop_front();
                             }
-                            ServerMessage::LobbyUpdate(state) => {
-                                self.lobby = Some(state);
-                            }
-                            ServerMessage::MatchStarted {
-                                player_net_id,
-                                team,
-                                server_tick,
-                                roster,
-                            } => {
-                                self.player_net_id = Some(player_net_id);
-                                self.player_team = team;
-                                self.roster = roster;
-                                self.in_match = true;
-                                self.snapshots.clear();
-                                self.render_tick = server_tick as f64;
-                                self.clock_initialized = false;
-                                self.pred_ready = false;
-                                self.visual_error = Vec2::ZERO;
-                            }
-                            ServerMessage::CombatEvents { events, .. } => {
-                                self.pending_events.extend_from_slice(&events);
-                            }
-                            ServerMessage::TeamPing {
-                                sender_net_id,
-                                kind,
-                                pos,
-                                ..
-                            } => {
-                                self.pending_pings.push(IncomingPing {
-                                    sender_net_id,
-                                    kind,
-                                    pos,
-                                });
-                            }
-                            ServerMessage::DeathRecap(recap) => {
-                                self.last_death_recap = Some(recap);
-                            }
-                            ServerMessage::Pong { client_time_ms, .. } => {
-                                let now_ms = self.start_instant.elapsed().as_millis() as u32;
-                                let sample = now_ms.saturating_sub(client_time_ms);
-                                self.ping_ms = if self.ping_ms == 0 {
-                                    sample
-                                } else {
-                                    (self.ping_ms * 3 + sample) / 4
-                                };
-                            }
-                            ServerMessage::Snapshot(snap) => {
-                                let is_newer = self
-                                    .snapshots
-                                    .back()
-                                    .map_or(true, |last| snap.tick > last.tick);
-                                if is_newer {
-                                    self.reconcile_local_player(&snap);
-                                    if self.snapshots.len() >= SNAPSHOT_BUFFER_CAP {
-                                        self.snapshots.pop_front();
-                                    }
-                                    self.snapshots.push_back(snap);
-                                }
-                            }
+                            self.snapshots.push_back(snap);
                         }
                     }
                 }
-                NetEvent::Disconnect { .. } => {
-                    self.disconnected = true;
-                }
-                NetEvent::Connect { .. } => {}
             }
         }
 
@@ -306,9 +327,10 @@ impl NetClient {
         let Some(me) = snap.units.iter().find(|u| u.net_id == pid) else {
             return;
         };
+        let me_pos = me.pos();
 
-        if !self.pred_ready || !me.alive {
-            self.pred_pos = me.pos;
+        if !self.pred_ready || !me.alive() {
+            self.pred_pos = me_pos;
             self.pred_path.clear();
             self.pred_path_idx = 0;
             self.visual_error = Vec2::ZERO;
@@ -317,7 +339,7 @@ impl NetClient {
         }
 
         let current_visual = self.pred_pos + self.visual_error;
-        let err = me.pos - self.pred_pos;
+        let err = me_pos - self.pred_pos;
         let err_len = err.length();
 
         // Forced movement (Dash/Knockback/CC) or respawn teleport: yield immediately to server
@@ -328,20 +350,20 @@ impl NetClient {
             || err_len > 6.0;
 
         if authoritative_override {
-            self.pred_pos = me.pos;
+            self.pred_pos = me_pos;
             self.pred_path.clear();
             self.pred_path_idx = 0;
             self.visual_error = if err_len > 6.0 {
                 Vec2::ZERO
             } else {
-                current_visual - me.pos
+                current_visual - me_pos
             };
         } else if err_len > 0.15 {
             // Smoothly pull predicted position toward authoritative server without snapping visuals
-            let pull = if me.moving { 0.35 } else { 0.55 };
-            self.pred_pos = self.pred_pos.lerp(me.pos, pull);
+            let pull = if me.moving() { 0.35 } else { 0.55 };
+            self.pred_pos = self.pred_pos.lerp(me_pos, pull);
             self.visual_error = current_visual - self.pred_pos;
-            if !me.moving && err_len < 0.8 {
+            if !me.moving() && err_len < 0.8 {
                 self.pred_path.clear();
                 self.pred_path_idx = 0;
             }
@@ -430,31 +452,35 @@ impl NetClient {
     pub fn sample_unit(&self, unit: &NetUnit) -> (Vec2, f32, f32) {
         let is_local = self.player_net_id == Some(unit.net_id);
         let Some((a, b, t)) = self.interp_pair() else {
-            return (unit.pos, unit.height, unit.facing);
+            return (unit.pos(), unit.height(), unit.facing());
         };
 
         let ua = a.units.iter().find(|u| u.net_id == unit.net_id);
         let ub = b.units.iter().find(|u| u.net_id == unit.net_id).unwrap_or(unit);
+        let ub_pos = ub.pos();
+        let ub_h = ub.height();
+        let ub_f = ub.facing();
 
         let (interp_pos, interp_h, interp_facing) = if let Some(pa) = ua {
+            let pa_pos = pa.pos();
             // Never interpolate across death/respawn transitions or long teleports!
-            if !pa.alive || !ub.alive || pa.pos.distance_squared(ub.pos) > 25.0 {
-                (ub.pos, ub.height, ub.facing)
+            if !pa.alive() || !ub.alive() || pa_pos.distance_squared(ub_pos) > 25.0 {
+                (ub_pos, ub_h, ub_f)
             } else {
                 (
-                    pa.pos.lerp(ub.pos, t),
-                    pa.height + (ub.height - pa.height) * t,
-                    shortest_angle_lerp(pa.facing, ub.facing, t),
+                    pa_pos.lerp(ub_pos, t),
+                    pa.height() + (ub_h - pa.height()) * t,
+                    shortest_angle_lerp(pa.facing(), ub_f, t),
                 )
             }
         } else {
-            (ub.pos, ub.height, ub.facing)
+            (ub_pos, ub_h, ub_f)
         };
 
         if is_local
             && self.pred_ready
-            && unit.alive
-            && self.pred_pos.distance_squared(ub.pos) <= 36.0
+            && unit.alive()
+            && self.pred_pos.distance_squared(ub_pos) <= 36.0
         {
             let use_pred_facing = self.pred_path_idx < self.pred_path.len()
                 && matches!(unit.anim_state, AnimState::Idle | AnimState::Run);
@@ -473,7 +499,7 @@ impl NetClient {
     pub fn sample_unit_anim(&self, unit: &NetUnit) -> AnimState {
         if self.player_net_id == Some(unit.net_id)
             && self.pred_ready
-            && unit.alive
+            && unit.alive()
             && self.pred_path_idx < self.pred_path.len()
             && unit.anim_state == AnimState::Idle
         {
@@ -486,16 +512,16 @@ impl NetClient {
     /// Smoothly interpolates projectile positions across server ticks.
     pub fn sample_projectile(&self, proj: &NetProjectile) -> Vec2 {
         let Some((a, b, t)) = self.interp_pair() else {
-            return proj.pos;
+            return proj.pos();
         };
         if let Some(pa) = a.projectiles.iter().find(|p| p.net_id == proj.net_id) {
             if let Some(pb) = b.projectiles.iter().find(|p| p.net_id == proj.net_id) {
-                return pa.pos.lerp(pb.pos, t);
+                return pa.pos().lerp(pb.pos(), t);
             }
         }
         // Newly spawned projectile: gentle back-extrapolation along velocity so it doesn't stutter
         let dt_tick = (1.0 - t) / (TICK_RATE as f32);
-        proj.pos - proj.vel * dt_tick
+        proj.pos() - proj.vel() * dt_tick
     }
 
     pub fn display_name_for(&self, net_id: u32, fallback: &'static str) -> String {

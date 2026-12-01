@@ -648,7 +648,11 @@ pub struct UiFonts {
 impl UiFonts {
     pub fn load() -> Self {
         // ASCII + Latin-1 + Latin Extended-A (supports EN, ES, PT-BR, FR, DE, PL, etc.)
-        let mut codepoints: Vec<c_int> = (32..=126).chain(160..=383).collect();
+        // Omit archaic 0x0149 / 0x017F absent from Alegreya Sans so startup logs 0 font warnings.
+        let mut codepoints: Vec<c_int> = (32..=126)
+            .chain(160..=383)
+            .filter(|&cp| cp != 0x0149 && cp != 0x017F)
+            .collect();
         codepoints.push(0x2013);
         codepoints.push(0x2014);
         codepoints.push(0x2022);
@@ -730,14 +734,30 @@ impl Drop for UiFonts {
     }
 }
 
+/// Zero-allocation stack C-string helper for Raylib text rendering/measurement (384 B stack buffer).
+#[inline]
+pub fn with_stack_cstr<R>(text: &str, f: impl FnOnce(*const c_char) -> R) -> R {
+    let bytes = text.as_bytes();
+    if bytes.len() < 384 && !bytes.contains(&0) {
+        let mut buf = [0u8; 384];
+        buf[..bytes.len()].copy_from_slice(bytes);
+        buf[bytes.len()] = 0;
+        f(buf.as_ptr() as *const c_char)
+    } else if let Ok(cs) = CString::new(text) {
+        f(cs.as_ptr())
+    } else {
+        f(b"\0".as_ptr() as *const c_char)
+    }
+}
+
 fn draw_font_shadowed(font: Font, text: &str, x: f32, y: f32, size: f32, spacing: f32, color: Color) {
-    if let Ok(cs) = CString::new(text) {
+    with_stack_cstr(text, |ptr| {
         let sx = x.round();
         let sy = y.round();
         unsafe {
             DrawTextEx(
                 font,
-                cs.as_ptr(),
+                ptr,
                 Vector2 { x: sx + 1.0, y: sy + 1.0 },
                 size,
                 spacing,
@@ -745,20 +765,18 @@ fn draw_font_shadowed(font: Font, text: &str, x: f32, y: f32, size: f32, spacing
             );
             DrawTextEx(
                 font,
-                cs.as_ptr(),
+                ptr,
                 Vector2 { x: sx, y: sy },
                 size,
                 spacing,
                 color,
             );
         }
-    }
+    });
 }
 
 fn measure_font(font: Font, text: &str, size: f32, spacing: f32) -> f32 {
-    if let Ok(cs) = CString::new(text) {
-        unsafe { MeasureTextEx(font, cs.as_ptr(), size, spacing).x }
-    } else {
-        0.0
-    }
+    with_stack_cstr(text, |ptr| unsafe {
+        MeasureTextEx(font, ptr, size, spacing).x
+    })
 }

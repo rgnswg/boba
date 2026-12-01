@@ -525,6 +525,50 @@ impl CombatVfx {
 // TACTICAL GROUND INDICATORS (LoL Quick-Cast & Zone Telegraphs via rlgl)
 // =============================================================================
 
+static GROUND_OVERLAY_BATCH: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Starts a shared rlgl batch for all ground rings, discs, zones, pings & turret lasers
+/// (merges 20-30 redundant state switches/flushes into 1 GPU draw call!).
+pub fn begin_ground_overlay_batch() {
+    if !GROUND_OVERLAY_BATCH.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        unsafe {
+            rlDrawRenderBatchActive();
+            rlDisableBackfaceCulling();
+            rlDisableDepthMask();
+        }
+    }
+}
+
+pub fn end_ground_overlay_batch() {
+    if GROUND_OVERLAY_BATCH.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        unsafe {
+            rlDrawRenderBatchActive();
+            rlEnableDepthMask();
+            rlEnableBackfaceCulling();
+        }
+    }
+}
+
+#[inline]
+fn with_overlay_state(f: impl FnOnce()) {
+    if GROUND_OVERLAY_BATCH.load(std::sync::atomic::Ordering::Relaxed) {
+        f();
+    } else {
+        unsafe {
+            rlDrawRenderBatchActive();
+            rlDisableBackfaceCulling();
+            rlDisableDepthMask();
+        }
+        f();
+        unsafe {
+            rlDrawRenderBatchActive();
+            rlEnableDepthMask();
+            rlEnableBackfaceCulling();
+        }
+    }
+}
+
 pub fn draw_ground_zone(pos: Vec2, radius: f32, progress: f32, visual: ZoneVisual) {
     let base_col = match visual {
         ZoneVisual::ValkorSlam => Color::rgba(242, 168, 56, 175),
@@ -578,10 +622,7 @@ pub fn draw_turret_laser(
     let t0 = to - side * w;
     let t1 = to + side * w;
 
-    unsafe {
-        rlDrawRenderBatchActive();
-        rlDisableBackfaceCulling();
-        rlDisableDepthMask();
+    with_overlay_state(|| unsafe {
         rlBegin(RL_TRIANGLES);
         rlColor4ub(col.r, col.g, col.b, col.a);
         rlVertex3f(f0.x, f0.y, f0.z);
@@ -591,10 +632,7 @@ pub fn draw_turret_laser(
         rlVertex3f(t1.x, t1.y, t1.z);
         rlVertex3f(t0.x, t0.y, t0.z);
         rlEnd();
-        rlDrawRenderBatchActive();
-        rlEnableDepthMask();
-        rlEnableBackfaceCulling();
-    }
+    });
 }
 
 pub fn draw_mark_indicator(pos: Vec2, ground_y: f32, time: f32) {
@@ -653,10 +691,7 @@ pub fn draw_spell_indicator(origin: Vec2, ground_y: f32, cursor: Vec2, shape: In
             let d = origin + dir * len - perp * hw;
             let tip = origin + dir * (len + 0.65);
 
-            unsafe {
-                rlDrawRenderBatchActive();
-                rlDisableBackfaceCulling();
-                rlDisableDepthMask();
+            with_overlay_state(|| unsafe {
                 rlBegin(RL_TRIANGLES);
                 rlColor4ub(fill.r, fill.g, fill.b, fill.a);
                 rlVertex3f(a.x, y, a.y);
@@ -671,10 +706,7 @@ pub fn draw_spell_indicator(origin: Vec2, ground_y: f32, cursor: Vec2, shape: In
                 rlVertex3f(c.x, y + 0.005, c.y);
                 rlVertex3f(tip.x, y + 0.005, tip.y);
                 rlEnd();
-                rlDrawRenderBatchActive();
-                rlEnableDepthMask();
-                rlEnableBackfaceCulling();
-            }
+            });
         }
         IndicatorShape::Cone {
             range,
@@ -686,10 +718,7 @@ pub fn draw_spell_indicator(origin: Vec2, ground_y: f32, cursor: Vec2, shape: In
             let segs = 14usize;
             let y = y0;
 
-            unsafe {
-                rlDrawRenderBatchActive();
-                rlDisableBackfaceCulling();
-                rlDisableDepthMask();
+            with_overlay_state(|| unsafe {
                 rlBegin(RL_TRIANGLES);
                 rlColor4ub(fill.r, fill.g, fill.b, fill.a);
                 for i in 0..segs {
@@ -719,10 +748,7 @@ pub fn draw_spell_indicator(origin: Vec2, ground_y: f32, cursor: Vec2, shape: In
                     rlVertex3f(o1.x, y + 0.005, o1.y);
                 }
                 rlEnd();
-                rlDrawRenderBatchActive();
-                rlEnableDepthMask();
-                rlEnableBackfaceCulling();
-            }
+            });
         }
     }
 }
@@ -730,10 +756,7 @@ pub fn draw_spell_indicator(origin: Vec2, ground_y: f32, cursor: Vec2, shape: In
 pub fn draw_ground_ring(pos: Vec2, y: f32, inner: f32, outer: f32, col: Color) {
     let segs = 40;
     let step = std::f32::consts::TAU / segs as f32;
-    unsafe {
-        rlDrawRenderBatchActive();
-        rlDisableBackfaceCulling();
-        rlDisableDepthMask();
+    with_overlay_state(|| unsafe {
         rlBegin(RL_TRIANGLES);
         rlColor4ub(col.r, col.g, col.b, col.a);
         for i in 0..segs {
@@ -751,19 +774,13 @@ pub fn draw_ground_ring(pos: Vec2, y: f32, inner: f32, outer: f32, col: Color) {
             rlVertex3f(pos.x + c1 * outer, y, pos.y + s1 * outer);
         }
         rlEnd();
-        rlDrawRenderBatchActive();
-        rlEnableDepthMask();
-        rlEnableBackfaceCulling();
-    }
+    });
 }
 
 pub fn draw_ground_disc(pos: Vec2, y: f32, radius: f32, col: Color) {
     let segs = 36;
     let step = std::f32::consts::TAU / segs as f32;
-    unsafe {
-        rlDrawRenderBatchActive();
-        rlDisableBackfaceCulling();
-        rlDisableDepthMask();
+    with_overlay_state(|| unsafe {
         rlBegin(RL_TRIANGLES);
         rlColor4ub(col.r, col.g, col.b, col.a);
         for i in 0..segs {
@@ -775,8 +792,5 @@ pub fn draw_ground_disc(pos: Vec2, y: f32, radius: f32, col: Color) {
             rlVertex3f(pos.x + a0.cos() * radius, y, pos.y + a0.sin() * radius);
         }
         rlEnd();
-        rlDrawRenderBatchActive();
-        rlEnableDepthMask();
-        rlEnableBackfaceCulling();
-    }
+    });
 }

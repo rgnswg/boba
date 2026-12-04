@@ -63,6 +63,7 @@ pub static EN: Locale = Locale {
 
     settings_title: "SETTINGS",
     tab_graphics: "GRAPHICS",
+    tab_ui: "UI",
     tab_controls: "CONTROLS",
     tab_gameplay: "GAMEPLAY",
     set_language: "Language:",
@@ -92,6 +93,10 @@ pub static EN: Locale = Locale {
     set_attack_move_cursor: "Attack-Move on Cursor:",
     set_tco_toggle: "Target Champs Only Mode:",
     set_minimap_move: "Right-Click Minimap Move:",
+    set_minimap_scale: "Minimap Size:",
+    set_minimap_side: "Minimap Side:",
+    set_side_left: "Left",
+    set_side_right: "Right",
     set_name_mode: "Healthbar Labels:",
     set_name_champ: "Champion Name",
     set_name_player: "Player Name",

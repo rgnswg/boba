@@ -135,6 +135,7 @@ pub struct Locale {
     // Settings
     pub settings_title: &'static str,
     pub tab_graphics: &'static str,
+    pub tab_ui: &'static str,
     pub tab_controls: &'static str,
     pub tab_gameplay: &'static str,
     pub set_language: &'static str,
@@ -164,6 +165,10 @@ pub struct Locale {
     pub set_attack_move_cursor: &'static str,
     pub set_tco_toggle: &'static str,
     pub set_minimap_move: &'static str,
+    pub set_minimap_scale: &'static str,
+    pub set_minimap_side: &'static str,
+    pub set_side_left: &'static str,
+    pub set_side_right: &'static str,
     pub set_name_mode: &'static str,
     pub set_name_champ: &'static str,
     pub set_name_player: &'static str,

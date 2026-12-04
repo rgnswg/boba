@@ -293,12 +293,16 @@ fn main() {
     let mut settings = GameSettings::load();
 
     let mut menu_state = MainMenuState::new(settings.loc());
+    if !settings.player_name.is_empty() {
+        menu_state.player_name = settings.player_name.clone();
+    }
     menu_state.settings_open = cli.open_settings;
     if cli.open_browser {
         menu_state.view = MenuSubView::ServerBrowser;
     }
     if let Some(name) = cli.name {
         menu_state.player_name = name;
+        menu_state.persist_player_name = false;
     }
 
     let mut screen = if cli.showcase {
@@ -1939,7 +1943,14 @@ fn main() {
 
                 // Minimap + Team Portraits (bottom-right, click-through protected!)
                 let (mm_units, mm_relics, portraits) = build_minimap_and_portraits(mode, cli.showcase);
-                let mm_rect = minimap.rect(ui_scale);
+                let mm_scale = unsafe { settings.effective_minimap_scale(GetScreenWidth(), GetScreenHeight()) };
+                let mm_rect = minimap.rect(mm_scale, settings.minimap_left);
+                // Bottom width taken by the minimap, so the combat bar can slide clear of it.
+                let mm_reserved = if settings.minimap_left {
+                    (mm_rect.0 + mm_rect.2, 0)
+                } else {
+                    (0, unsafe { GetScreenWidth() } - mm_rect.0)
+                };
                 let mm_inter = minimap.draw_and_interact(
                     &mm_units,
                     &mm_relics,
@@ -1948,7 +1959,8 @@ fn main() {
                     camera.distance,
                     settings.minimap_right_click_move,
                     *paused || match_winner.is_some(),
-                    ui_scale,
+                    mm_scale,
+                    settings.minimap_left,
                 );
                 mouse_over_minimap_prev = mm_inter.hovered;
                 if let Some(pan_pos) = mm_inter.pan_world {
@@ -1973,7 +1985,7 @@ fn main() {
                         is_attack: false,
                     });
                 }
-                draw_team_portraits(&fonts, &portraits_lib, &portraits, mm_rect.1, ui_scale);
+                draw_team_portraits(&fonts, &portraits_lib, &portraits, mm_rect.1, settings.minimap_left, ui_scale);
 
                 let death_recap_owned = match mode {
                     GameMode::Local {
@@ -1996,6 +2008,7 @@ fn main() {
                     death_recap_owned.as_ref(),
                     &mut recap_expanded,
                     ui_scale,
+                    mm_reserved,
                 );
 
                 // 4-Way Radial Ping Wheel overlay

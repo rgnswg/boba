@@ -364,6 +364,7 @@ pub fn draw_combat_hud(
     death_recap: Option<&DeathRecapData>,
     recap_expanded: &mut bool,
     ui_scale: f32,
+    bottom_reserved: (i32, i32),
 ) -> bool {
     let sw = unsafe { GetScreenWidth() };
     let sh = unsafe { GetScreenHeight() };
@@ -433,14 +434,28 @@ pub fn draw_combat_hud(
     let eff_s = panel_w as f32 / 688.0;
     let se = |v: f32| (v * eff_s).round() as i32;
     let panel_h = se(124.0);
-    let px = (sw - panel_w) / 2;
+    // Centered, but slid sideways to clear the minimap (`bottom_reserved` =
+    // widths taken at the bottom-left / bottom-right) when there is room.
+    let px = {
+        let center = (sw - panel_w) / 2;
+        let lo = bottom_reserved.0 + se(8.0);
+        let hi = sw - bottom_reserved.1 - se(8.0) - panel_w;
+        if lo <= hi {
+            center.clamp(lo, hi)
+        } else if bottom_reserved.0 > 0 {
+            // No room: push as far from a left minimap as the screen allows.
+            (sw - panel_w - se(8.0)).max(0)
+        } else {
+            se(8.0).min((sw - panel_w).max(0))
+        }
+    };
     let py = sh - panel_h - se(10.0);
 
     // Cast progress bar floating cleanly above combat bar during spell cast windup
     if snap.cast_progress > 0.01 && snap.cast_progress < 0.99 {
         let cbw = se(220.0);
         let cbh = se(10.0);
-        let cbx = (sw - cbw) / 2;
+        let cbx = px + (panel_w - cbw) / 2;
         let cby = py - cbh - se(8.0);
         unsafe {
             DrawRectangle(cbx - 2, cby - 2, cbw + 4, cbh + 4, STONE_BG);
@@ -937,6 +952,7 @@ pub fn draw_team_portraits(
     portraits_lib: &PortraitLibrary,
     portraits: &[TeamPortraitData],
     minimap_top_y: i32,
+    minimap_left: bool,
     ui_scale: f32,
 ) {
     if portraits.is_empty() {
@@ -948,7 +964,7 @@ pub fn draw_team_portraits(
     let card_w = sc(182.0);
     let card_h = sc(42.0);
     let gap = sc(6.0);
-    let x = sw - card_w - sc(10.0);
+    let x = if minimap_left { sc(10.0) } else { sw - card_w - sc(10.0) };
 
     for (idx, p) in portraits.iter().enumerate() {
         let y = minimap_top_y - sc(12.0) - ((idx as i32 + 1) * (card_h + gap));

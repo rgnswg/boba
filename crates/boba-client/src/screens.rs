@@ -26,6 +26,7 @@ const GOLD_TEXT: Color = Color::rgb(255, 222, 96);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     Graphics,
+    Ui,
     Controls,
     Gameplay,
 }
@@ -35,6 +36,9 @@ pub struct SettingsUiState {
     pub tab: SettingsTab,
     pub rebinding: Option<BindAction>,
     pub fps_dragging: bool,
+    /// Percent slider being dragged: `(slider id, pending value)`. The value is
+    /// committed to settings on release, so UI Scale does not resize the panel mid-drag.
+    pub pct_drag: Option<(u8, u16)>,
 }
 
 impl SettingsUiState {
@@ -43,6 +47,7 @@ impl SettingsUiState {
             tab: SettingsTab::Graphics,
             rebinding: None,
             fps_dragging: false,
+            pct_drag: None,
         }
     }
 
@@ -53,6 +58,7 @@ impl SettingsUiState {
     pub fn reset_transient(&mut self) {
         self.rebinding = None;
         self.fps_dragging = false;
+        self.pct_drag = None;
     }
 }
 
@@ -76,7 +82,7 @@ impl TextFieldFocus {
     /// `(max_len, digits_only)` for the field's buffer.
     pub const fn limits(self) -> (usize, bool) {
         match self {
-            TextFieldFocus::PlayerName => (18, false),
+            TextFieldFocus::PlayerName => (GameSettings::PLAYER_NAME_MAX, false),
             TextFieldFocus::DirectAddr => (28, false),
             TextFieldFocus::HostName => (30, false),
             TextFieldFocus::HostPort => (5, true),
@@ -97,6 +103,8 @@ pub struct MainMenuState {
     pub status_error: Option<String>,
     pub settings_open: bool,
     pub lang_dropdown_open: bool,
+    /// Whether edits to `player_name` are saved to settings (off for `--name` overrides).
+    pub persist_player_name: bool,
     cursor: TextCursor,
     drag_select: bool,
     last_click_t: f64,
@@ -167,6 +175,7 @@ impl MainMenuState {
             status_error: None,
             settings_open: false,
             lang_dropdown_open: false,
+            persist_player_name: true,
             cursor: TextCursor::default(),
             drag_select: false,
             last_click_t: -1.0,
@@ -457,6 +466,84 @@ fn rect_hit(x: i32, y: i32, w: i32, h: i32, m: Vector2) -> bool {
 }
 
 #[allow(clippy::too_many_arguments)]
+const PCT_SLIDER_UI_SCALE: u8 = 0;
+const PCT_SLIDER_MINIMAP: u8 = 1;
+const PCT_SLIDER_CURSOR: u8 = 2;
+
+/// Value a percent slider currently shows (its pending drag value, if dragging).
+fn pct_slider_value(ui_state: &SettingsUiState, id: u8, value: u16) -> u16 {
+    match ui_state.pct_drag {
+        Some((drag_id, pending)) if drag_id == id => pending,
+        _ => value,
+    }
+}
+
+/// Horizontal percent slider (`min..=max` in 5% steps) with `label` drawn to its
+/// right. Click or drag anywhere on the track; returns the new value on release.
+#[allow(clippy::too_many_arguments)]
+fn draw_pct_slider(
+    fonts: &UiFonts,
+    ui_state: &mut SettingsUiState,
+    id: u8,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    value: u16,
+    min: u16,
+    max: u16,
+    label: &str,
+    mouse: Vector2,
+    clicked: bool,
+    mouse_down: bool,
+    s: f32,
+) -> Option<u16> {
+    let sc = |v: f32| (v * s).round() as i32;
+    let label_w = sc(96.0);
+    let track_x = x + sc(8.0);
+    let track_w = (w - label_w - sc(16.0)).max(sc(40.0));
+    let cy = y + h / 2;
+    let track_h = sc(6.0);
+    let span = (max - min).max(1) as f32;
+    let to_x = |v: u16| track_x + ((v.clamp(min, max) - min) as f32 / span * track_w as f32).round() as i32;
+    let from_x = |mx: f32| -> u16 {
+        let t = ((mx - track_x as f32) / track_w as f32).clamp(0.0, 1.0);
+        let raw = min as f32 + t * span;
+        (((raw / 5.0).round() * 5.0) as u16).clamp(min, max)
+    };
+
+    let hit = rect_hit(track_x - sc(10.0), y, track_w + sc(20.0), h, mouse);
+    let dragging = matches!(ui_state.pct_drag, Some((d, _)) if d == id);
+    let mut committed = None;
+    if clicked && hit {
+        ui_state.pct_drag = Some((id, from_x(mouse.x)));
+    } else if dragging {
+        if mouse_down {
+            ui_state.pct_drag = Some((id, from_x(mouse.x)));
+        } else {
+            committed = ui_state.pct_drag.take().map(|(_, v)| v);
+        }
+    }
+
+    let shown = pct_slider_value(ui_state, id, value);
+    let active = dragging || hit;
+    let cur_x = to_x(shown);
+    unsafe {
+        DrawRectangle(x, y, w, h, Color::rgb(28, 25, 22));
+        DrawRectangleLines(x, y, w, h, if active { BRONZE_HI } else { BRONZE });
+        DrawRectangle(track_x, cy - track_h / 2, track_w, track_h, Color::rgb(44, 40, 36));
+        DrawRectangle(track_x, cy - track_h / 2, (cur_x - track_x).max(0), track_h, Color::rgb(198, 160, 74));
+        let r = if active { 8.0 * s } else { 6.8 * s };
+        DrawCircle(cur_x, cy, r + 1.5 * s, Color::rgb(18, 16, 14));
+        DrawCircle(cur_x, cy, r, Color::rgb(242, 212, 118));
+    }
+    let size = 14.0 * s;
+    let lw = fonts.measure_medium(label, size);
+    let lx = (x + w - label_w) as f32 + (label_w as f32 - lw) * 0.5;
+    fonts.draw_medium(label, lx, cy as f32 - size * 0.55, size, if dragging { GOLD_TEXT } else { Color::WHITE });
+    committed
+}
+
 fn draw_button(
     fonts: &UiFonts,
     x: i32,
@@ -985,6 +1072,17 @@ pub fn draw_main_menu(
         }
     }
 
+    // Persist the player name once the field is no longer being edited. The
+    // language's default name is stored as "" so it keeps following the language.
+    if state.persist_player_name && state.focus != TextFieldFocus::PlayerName {
+        let name = state.player_name.trim();
+        let stored = if name == settings.loc().default_player_name { "" } else { name };
+        if !name.is_empty() && stored != settings.player_name {
+            settings.player_name = stored.to_string();
+            settings.save();
+        }
+    }
+
     action
 }
 
@@ -1063,15 +1161,16 @@ pub fn draw_settings_modal(
     let tw = fonts.measure_bold(loc.settings_title, 22.0 * s);
     fonts.draw_bold(loc.settings_title, px as f32 + (pw as f32 - tw) * 0.5, py as f32 + 12.0 * s, 22.0 * s, GOLD_TEXT);
 
-    // 3 Tabs: GRAPHICS | CONTROLS | GAMEPLAY
+    // 4 Tabs: GRAPHICS | UI | CONTROLS | GAMEPLAY
     let tab_y = py + sc(42.0);
     let tab_h = sc(32.0);
     let tab_gap = sc(8.0);
     let tab_x = px + sc(24.0);
-    let tab_w = (pw - sc(48.0) - tab_gap * 2) / 3;
+    let tab_w = (pw - sc(48.0) - tab_gap * 3) / 4;
 
     for (idx, (tab, lbl)) in [
         (SettingsTab::Graphics, loc.tab_graphics),
+        (SettingsTab::Ui, loc.tab_ui),
         (SettingsTab::Controls, loc.tab_controls),
         (SettingsTab::Gameplay, loc.tab_gameplay),
     ]
@@ -1245,15 +1344,6 @@ pub fn draw_settings_modal(
             fonts.draw_medium(loc.set_display_mode, lx, ry as f32 + 9.0 * s, lfs, Color::rgb(228, 220, 204));
             if draw_button(fonts, bx, ry, bw, rh, if settings.borderless { loc.set_borderless } else { loc.set_windowed }, bfs, Color::rgb(52, 58, 74), mouse, clicked) {
                 settings.borderless = !settings.borderless;
-                changed = true;
-                should_save = true;
-            }
-            ry += step;
-
-            fonts.draw_medium(loc.set_ui_scale, lx, ry as f32 + 9.0 * s, lfs, Color::rgb(228, 220, 204));
-            let scale_lbl = format!("{}% ({:.0}%)", settings.ui_scale_pct, settings.effective_ui_scale(sw, sh) * 100.0);
-            if draw_button(fonts, bx, ry, bw, rh, &scale_lbl, bfs, Color::rgb(64, 54, 42), mouse, clicked) {
-                settings.cycle_ui_scale();
                 changed = true;
                 should_save = true;
             }
@@ -1454,9 +1544,53 @@ pub fn draw_settings_modal(
                 changed = true;
                 should_save = true;
             }
+        }
+
+        SettingsTab::Ui => {
+            let bx = px + sc(296.0);
+            let bw = pw - sc(320.0);
+            let rh = sc(36.0);
+            let step = sc(46.0);
+            let mut ry = tab_y + tab_h + sc(18.0);
+
+            // 1. UI Scale
+            fonts.draw_medium(loc.set_ui_scale, lx, ry as f32 + 9.0 * s, lfs, Color::rgb(228, 220, 204));
+            let ui_pct = pct_slider_value(ui_state, PCT_SLIDER_UI_SCALE, settings.ui_scale_pct);
+            let scale_lbl = format!("{}% ({:.0}%)", ui_pct, GameSettings::ui_scale_for_pct(ui_pct, sw, sh) * 100.0);
+            if let Some(v) = draw_pct_slider(
+                fonts, ui_state, PCT_SLIDER_UI_SCALE, bx, ry, bw, rh, settings.ui_scale_pct,
+                GameSettings::UI_SCALE_MIN, GameSettings::UI_SCALE_MAX, &scale_lbl, mouse, clicked, mouse_down, s,
+            ) {
+                settings.ui_scale_pct = v;
+                changed = true;
+                should_save = true;
+            }
             ry += step;
 
-            // 6. Healthbar Label Mode
+            // 2. Minimap Size (independent of UI scale)
+            fonts.draw_medium(loc.set_minimap_scale, lx, ry as f32 + 9.0 * s, lfs, Color::rgb(228, 220, 204));
+            let mm_lbl = format!("{}%", pct_slider_value(ui_state, PCT_SLIDER_MINIMAP, settings.minimap_scale_pct));
+            if let Some(v) = draw_pct_slider(
+                fonts, ui_state, PCT_SLIDER_MINIMAP, bx, ry, bw, rh, settings.minimap_scale_pct,
+                GameSettings::MINIMAP_SCALE_MIN, GameSettings::MINIMAP_SCALE_MAX, &mm_lbl, mouse, clicked, mouse_down, s,
+            ) {
+                settings.minimap_scale_pct = v;
+                changed = true;
+                should_save = true;
+            }
+            ry += step;
+
+            // 3. Minimap Side
+            fonts.draw_medium(loc.set_minimap_side, lx, ry as f32 + 9.0 * s, lfs, Color::rgb(228, 220, 204));
+            let side_lbl = if settings.minimap_left { loc.set_side_left } else { loc.set_side_right };
+            if draw_button(fonts, bx, ry, bw, rh, side_lbl, bfs, Color::rgb(52, 58, 74), mouse, clicked) {
+                settings.minimap_left = !settings.minimap_left;
+                changed = true;
+                should_save = true;
+            }
+            ry += step;
+
+            // 4. Healthbar Label Mode
             fonts.draw_medium(loc.set_name_mode, lx, ry as f32 + 8.0 * s, lfs, Color::rgb(228, 220, 204));
             if draw_button(
                 fonts,
@@ -1476,22 +1610,14 @@ pub fn draw_settings_modal(
             }
             ry += step;
 
-            // 7. Cursor Size
+            // 5. Cursor Size
             fonts.draw_medium(loc.set_cursor_scale, lx, ry as f32 + 8.0 * s, lfs, Color::rgb(228, 220, 204));
-            let cur_lbl = format!("{}%", settings.cursor_scale_pct);
-            if draw_button(
-                fonts,
-                bx,
-                ry,
-                bw,
-                rh,
-                &cur_lbl,
-                bfs,
-                Color::rgb(64, 54, 42),
-                mouse,
-                clicked,
+            let cur_lbl = format!("{}%", pct_slider_value(ui_state, PCT_SLIDER_CURSOR, settings.cursor_scale_pct));
+            if let Some(v) = draw_pct_slider(
+                fonts, ui_state, PCT_SLIDER_CURSOR, bx, ry, bw, rh, settings.cursor_scale_pct,
+                GameSettings::CURSOR_SCALE_MIN, GameSettings::CURSOR_SCALE_MAX, &cur_lbl, mouse, clicked, mouse_down, s,
             ) {
-                settings.cycle_cursor_scale();
+                settings.cursor_scale_pct = v;
                 changed = true;
                 should_save = true;
             }

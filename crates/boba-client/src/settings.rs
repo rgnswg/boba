@@ -114,9 +114,9 @@ impl NameDisplayMode {
 
     pub fn next(self) -> Self {
         match self {
+            NameDisplayMode::Both => NameDisplayMode::ChampionName,
             NameDisplayMode::ChampionName => NameDisplayMode::PlayerName,
             NameDisplayMode::PlayerName => NameDisplayMode::Both,
-            NameDisplayMode::Both => NameDisplayMode::ChampionName,
         }
     }
 
@@ -362,7 +362,7 @@ impl Default for GameSettings {
             attack_move_on_cursor: true,
             target_champs_only_toggle: true,
             minimap_right_click_move: true,
-            name_display: NameDisplayMode::ChampionName,
+            name_display: NameDisplayMode::Both,
             keys: KeyBindings::default(),
             recent_servers: Vec::new(),
             player_name: String::new(),
@@ -607,6 +607,18 @@ mod tests {
         assert_eq!(back.minimap_scale_pct, 135);
         assert!(back.minimap_left);
         assert_eq!(back.ui_scale_pct, 115);
+    }
+
+    #[test]
+    fn healthbar_labels_default_to_both_and_cycle_through_all() {
+        assert_eq!(GameSettings::default().name_display, NameDisplayMode::Both);
+        // A config without the key keeps the default; an explicit choice is respected.
+        assert_eq!(GameSettings::parse("lang=en\n").name_display, NameDisplayMode::Both);
+        assert_eq!(GameSettings::parse("name_display=0\n").name_display, NameDisplayMode::ChampionName);
+        let m = NameDisplayMode::Both;
+        assert_eq!(m.next(), NameDisplayMode::ChampionName);
+        assert_eq!(m.next().next(), NameDisplayMode::PlayerName);
+        assert_eq!(m.next().next().next(), NameDisplayMode::Both);
     }
 
     #[test]

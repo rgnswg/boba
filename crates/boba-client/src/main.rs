@@ -54,9 +54,9 @@ use rig::{
     ChampionMeshLibrary, draw_move_click_indicator, draw_simple_disc_shadow, draw_unit_ground_ring,
 };
 use screens::{
-    LobbyAction, MainMenuAction, MainMenuState, MenuSubView, PauseAction, PickerAction, ScoreboardRow,
+    ConfirmAction, LobbyAction, MainMenuAction, MainMenuState, MenuSubView, PauseAction, PickerAction, ScoreboardRow,
     SettingsAction, SettingsTab, SettingsUiState, build_online_scoreboard, draw_lobby_screen,
-    draw_champion_picker, draw_main_menu, draw_match_outcome, draw_pause_menu, draw_scoreboard, draw_settings_modal,
+    draw_champion_picker, draw_leave_confirm, draw_main_menu, draw_match_outcome, draw_pause_menu, draw_scoreboard, draw_settings_modal,
     draw_top_match_banner,
 };
 use settings::{CastMode, GameSettings, NameDisplayMode, ShadowQuality};
@@ -383,6 +383,8 @@ fn main() {
     let mut pause_settings_open = false;
     // Mid-match champion picker (online, host allows swaps), opened from pause.
     let mut champ_picker_open = false;
+    // "Leave match?" popup opened by the pause menu's Main Menu button.
+    let mut leave_confirm_open = false;
     let mut settings_ui = SettingsUiState::new();
     if cli.open_controls {
         settings_ui.tab = SettingsTab::Controls;
@@ -797,6 +799,8 @@ fn main() {
                             }
                         } else if champ_picker_open {
                             champ_picker_open = false;
+                        } else if leave_confirm_open {
+                            leave_confirm_open = false;
                         } else {
                             *paused = !*paused;
                         }
@@ -2050,6 +2054,13 @@ fn main() {
                         {
                             pause_settings_open = false;
                         }
+                    } else if leave_confirm_open {
+                        let online = matches!(mode, GameMode::Online { .. });
+                        match draw_leave_confirm(&fonts, loc, online, ui_scale) {
+                            ConfirmAction::None => {}
+                            ConfirmAction::Cancel => leave_confirm_open = false,
+                            ConfirmAction::Confirm => next_screen = Some(AppScreen::MainMenu),
+                        }
                     } else if champ_picker_open {
                         if let GameMode::Online { net, .. } = mode {
                             // Server is authoritative; this only greys out the cards.
@@ -2086,10 +2097,7 @@ fn main() {
                             PauseAction::OpenSettings => {
                                 pause_settings_open = true;
                             }
-                            PauseAction::MainMenu => {
-                                pause_settings_open = false;
-                                next_screen = Some(AppScreen::MainMenu);
-                            }
+                            PauseAction::MainMenu => leave_confirm_open = true,
                             PauseAction::ChangeChampion => champ_picker_open = true,
                             PauseAction::SwitchTeam => {
                                 if let GameMode::Online { net, .. } = mode {
@@ -2097,7 +2105,6 @@ fn main() {
                                 }
                                 *paused = false;
                             }
-                            PauseAction::Quit => should_quit = true,
                         }
                     }
                 }
@@ -2150,6 +2157,7 @@ fn main() {
             rmb_drag_mode = RmbDragMode::None;
             pause_settings_open = false;
             champ_picker_open = false;
+            leave_confirm_open = false;
             ping_wheel = None;
             selected_target_net_id = None;
             tco_toggled = false;

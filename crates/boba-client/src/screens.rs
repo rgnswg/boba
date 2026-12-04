@@ -393,7 +393,13 @@ pub enum PauseAction {
     MainMenu,
     SwitchTeam,
     ChangeChampion,
-    Quit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmAction {
+    None,
+    Confirm,
+    Cancel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2055,7 +2061,7 @@ pub fn draw_pause_menu(fonts: &UiFonts, loc: &Locale, ui_scale: f32, team_swap: 
     let pw = sc(330.0);
     let row = sc(52.0);
     let extra = row * (i32::from(team_swap) + i32::from(champ_swap));
-    let ph = sc(292.0) + extra;
+    let ph = sc(240.0) + extra;
     let px = (sw - pw) / 2;
     let py = (sh - ph) / 2;
     unsafe {
@@ -2087,13 +2093,51 @@ pub fn draw_pause_menu(fonts: &UiFonts, loc: &Locale, ui_scale: f32, team_swap: 
     if team_swap && draw_button(fonts, bx, oy, bw, bh, loc.pause_switch_team, bfs, Color::rgb(52, 62, 86), mouse, clicked) {
         return PauseAction::SwitchTeam;
     }
-    if draw_button(fonts, bx, py + sc(168.0) + extra, bw, bh, loc.pause_main_menu, bfs, Color::rgb(64, 58, 52), mouse, clicked) {
+    if draw_button(fonts, bx, py + sc(168.0) + extra, bw, bh, loc.pause_main_menu, bfs, Color::rgb(88, 36, 34), mouse, clicked) {
         return PauseAction::MainMenu;
     }
-    if draw_button(fonts, bx, py + sc(220.0) + extra, bw, bh, loc.pause_quit, bfs, Color::rgb(88, 36, 34), mouse, clicked) {
-        return PauseAction::Quit;
-    }
     PauseAction::None
+}
+
+/// "Leave match?" confirmation shown before returning to the main menu.
+pub fn draw_leave_confirm(fonts: &UiFonts, loc: &Locale, online: bool, ui_scale: f32) -> ConfirmAction {
+    let sw = unsafe { GetScreenWidth() };
+    let sh = unsafe { GetScreenHeight() };
+    let mouse = unsafe { GetMousePosition() };
+    let clicked = unsafe { IsMouseButtonPressed(MOUSE_BUTTON_LEFT) };
+    let s = ui_scale.min((sw as f32 - 32.0) / 460.0);
+    let sc = |v: f32| (v * s).round() as i32;
+
+    unsafe {
+        DrawRectangle(0, 0, sw, sh, Color::rgba(6, 8, 12, 170));
+    }
+    let pw = sc(440.0);
+    let ph = sc(170.0);
+    let px = (sw - pw) / 2;
+    let py = (sh - ph) / 2;
+    unsafe {
+        DrawRectangle(px, py, pw, ph, STONE_BG);
+        DrawRectangle(px + 4, py + 4, pw - 8, ph - 8, STONE_INNER);
+        DrawRectangleLines(px, py, pw, ph, BRONZE_HI);
+    }
+    let tw = fonts.measure_bold(loc.leave_title, 24.0 * s);
+    fonts.draw_bold(loc.leave_title, px as f32 + (pw as f32 - tw) * 0.5, (py + sc(16.0)) as f32, 24.0 * s, GOLD_TEXT);
+    let body = if online { loc.leave_body_online } else { loc.leave_body_local };
+    let bfs = 15.0 * s;
+    let bw_txt = fonts.measure_medium(body, bfs);
+    fonts.draw_medium(body, px as f32 + (pw as f32 - bw_txt) * 0.5, (py + sc(60.0)) as f32, bfs, Color::rgb(228, 220, 204));
+
+    let gap = sc(16.0);
+    let bw = (pw - sc(48.0) - gap) / 2;
+    let by = py + ph - sc(60.0);
+    let bh = sc(40.0);
+    if draw_button(fonts, px + sc(24.0), by, bw, bh, loc.leave_cancel, 17.0 * s, Color::rgb(64, 58, 52), mouse, clicked) {
+        return ConfirmAction::Cancel;
+    }
+    if draw_button(fonts, px + sc(24.0) + bw + gap, by, bw, bh, loc.leave_confirm, 17.0 * s, Color::rgb(88, 36, 34), mouse, clicked) {
+        return ConfirmAction::Confirm;
+    }
+    ConfirmAction::None
 }
 
 /// Mid-match champion picker (Overwatch-style). `can_swap` is false while alive

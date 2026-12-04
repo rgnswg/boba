@@ -5,6 +5,12 @@ use crate::ffi::{
     KEY_LEFT_ALT, KEY_LEFT_CONTROL, KEY_LEFT_SHIFT, KEY_LEFT_SUPER, KEY_RIGHT_ALT,
     KEY_RIGHT_CONTROL, KEY_RIGHT_SHIFT, MOUSE_BUTTON_LEFT, UiFonts, Vector2,
 };
+use crate::ffi::{
+    GetClipboardText, GetTime, KEY_A, KEY_C, KEY_END, KEY_HOME, KEY_INSERT, KEY_LEFT, KEY_RIGHT, KEY_V, KEY_X,
+    SetClipboardText, with_stack_cstr,
+};
+use crate::text_edit::TextCursor;
+use std::ffi::{CStr, c_int};
 use crate::i18n::{Language, Locale};
 use crate::lan_browser::DiscoveredServer;
 use crate::settings::{BindAction, CastMode, GameSettings, KeyBindings, key_name};
@@ -20,6 +26,7 @@ const GOLD_TEXT: Color = Color::rgb(255, 222, 96);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
     Graphics,
+    Ui,
     Controls,
     Gameplay,
 }
@@ -29,6 +36,9 @@ pub struct SettingsUiState {
     pub tab: SettingsTab,
     pub rebinding: Option<BindAction>,
     pub fps_dragging: bool,
+    /// Percent slider being dragged: `(slider id, pending value)`. The value is
+    /// committed to settings on release, so UI Scale does not resize the panel mid-drag.
+    pub pct_drag: Option<(u8, u16)>,
 }
 
 impl SettingsUiState {
@@ -37,6 +47,7 @@ impl SettingsUiState {
             tab: SettingsTab::Graphics,
             rebinding: None,
             fps_dragging: false,
+            pct_drag: None,
         }
     }
 
@@ -47,6 +58,7 @@ impl SettingsUiState {
     pub fn reset_transient(&mut self) {
         self.rebinding = None;
         self.fps_dragging = false;
+        self.pct_drag = None;
     }
 }
 
@@ -66,6 +78,19 @@ pub enum TextFieldFocus {
     HostPort,
 }
 
+impl TextFieldFocus {
+    /// `(max_len, digits_only)` for the field's buffer.
+    pub const fn limits(self) -> (usize, bool) {
+        match self {
+            TextFieldFocus::PlayerName => (GameSettings::PLAYER_NAME_MAX, false),
+            TextFieldFocus::DirectAddr => (28, false),
+            TextFieldFocus::HostName => (30, false),
+            TextFieldFocus::HostPort => (5, true),
+            TextFieldFocus::None => (0, false),
+        }
+    }
+}
+
 pub struct MainMenuState {
     pub view: MenuSubView,
     pub player_name: String,
@@ -78,8 +103,57 @@ pub struct MainMenuState {
     pub status_error: Option<String>,
     pub settings_open: bool,
     pub lang_dropdown_open: bool,
-    backspace_hold: f32,
-    backspace_repeat: f32,
+    /// Whether edits to `player_name` are saved to settings (off for `--name` overrides).
+    pub persist_player_name: bool,
+    cursor: TextCursor,
+    drag_select: bool,
+    last_click_t: f64,
+    caret_focus: TextFieldFocus,
+    caret_blink: f32,
+    key_backspace: KeyRepeat,
+    key_delete: KeyRepeat,
+    key_left: KeyRepeat,
+    key_right: KeyRepeat,
+}
+
+/// Hold-to-repeat for an editing key: fires once on press, then every
+/// `REPEAT_EVERY` seconds after being held for `REPEAT_DELAY` seconds.
+#[derive(Default)]
+struct KeyRepeat {
+    hold: f32,
+    repeat: f32,
+}
+
+impl KeyRepeat {
+    const REPEAT_DELAY: f32 = 0.30;
+    const REPEAT_EVERY: f32 = 0.036;
+
+    /// Number of times the key fires this frame.
+    fn fires(&mut self, key: c_int, dt: f32) -> u32 {
+        unsafe {
+            if IsKeyPressed(key) {
+                self.hold = 0.0;
+                self.repeat = 0.0;
+                return 1;
+            }
+            if !IsKeyDown(key) {
+                self.hold = 0.0;
+                self.repeat = 0.0;
+                return 0;
+            }
+        }
+        self.hold += dt;
+        if self.hold < Self::REPEAT_DELAY {
+            return 0;
+        }
+        self.repeat += dt;
+        let mut n = 0;
+        while self.repeat >= Self::REPEAT_EVERY {
+            self.repeat -= Self::REPEAT_EVERY;
+            n += 1;
+        }
+        n
+    }
 }
 
 impl MainMenuState {
@@ -101,72 +175,182 @@ impl MainMenuState {
             status_error: None,
             settings_open: false,
             lang_dropdown_open: false,
-            backspace_hold: 0.0,
-            backspace_repeat: 0.0,
+            persist_player_name: true,
+            cursor: TextCursor::default(),
+            drag_select: false,
+            last_click_t: -1.0,
+            caret_focus: TextFieldFocus::None,
+            caret_blink: 0.0,
+            key_backspace: KeyRepeat::default(),
+            key_delete: KeyRepeat::default(),
+            key_left: KeyRepeat::default(),
+            key_right: KeyRepeat::default(),
         }
+    }
+
+    fn reset_key_repeat(&mut self) {
+        self.key_backspace = KeyRepeat::default();
+        self.key_delete = KeyRepeat::default();
+        self.key_left = KeyRepeat::default();
+        self.key_right = KeyRepeat::default();
     }
 
     pub fn poll_text_input(&mut self) {
         if self.settings_open {
-            self.backspace_hold = 0.0;
-            self.backspace_repeat = 0.0;
+            self.reset_key_repeat();
             return;
         }
+        let (max_len, digits_only) = self.focus.limits();
         let target = match self.focus {
-            TextFieldFocus::PlayerName => Some((&mut self.player_name, 18usize, false)),
-            TextFieldFocus::DirectAddr => Some((&mut self.direct_addr, 28usize, false)),
-            TextFieldFocus::HostName => Some((&mut self.host_server_name, 28usize, false)),
-            TextFieldFocus::HostPort => Some((&mut self.host_port_str, 5usize, true)),
+            TextFieldFocus::PlayerName => Some(&mut self.player_name),
+            TextFieldFocus::DirectAddr => Some(&mut self.direct_addr),
+            TextFieldFocus::HostName => Some(&mut self.host_server_name),
+            TextFieldFocus::HostPort => Some(&mut self.host_port_str),
             TextFieldFocus::None => None,
         };
-        let Some((buf, max_len, digits_only)) = target else {
-            self.backspace_hold = 0.0;
-            self.backspace_repeat = 0.0;
+        let Some(buf) = target else {
+            self.caret_focus = TextFieldFocus::None;
+            self.reset_key_repeat();
             return;
         };
 
+        // Newly focused field (keyboard/Enter path): caret starts at the end.
+        if self.caret_focus != self.focus {
+            self.caret_focus = self.focus;
+            self.cursor = TextCursor::at(buf.len());
+            self.caret_blink = 0.0;
+        }
+        // Buffer may have been replaced externally (e.g. server name "NEXT").
+        self.cursor.clamp(buf);
+
         let dt = unsafe { GetFrameTime() }.min(0.05);
+        let cursor_before = self.cursor;
+        let len_before = buf.len();
+        let (ctrl, shift) = unsafe {
+            (
+                IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL) || IsKeyDown(KEY_LEFT_SUPER),
+                IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT),
+            )
+        };
+        let cur = &mut self.cursor;
+
         unsafe {
             loop {
                 let cp = GetCharPressed();
                 if cp == 0 {
                     break;
                 }
-                let allowed = if digits_only {
-                    (48..=57).contains(&cp)
-                } else {
-                    (32..=126).contains(&cp)
-                };
-                if allowed && buf.len() < max_len {
-                    if let Some(ch) = char::from_u32(cp as u32) {
-                        buf.push(ch);
+                if let Some(ch) = char::from_u32(cp as u32) {
+                    let mut tmp = [0u8; 4];
+                    cur.insert(buf, ch.encode_utf8(&mut tmp), max_len, digits_only);
+                }
+            }
+
+            if ctrl && IsKeyPressed(KEY_A) {
+                cur.select_all(buf);
+            }
+            // Copy / cut: Ctrl+C / Ctrl+X (Cmd on macOS).
+            if ctrl && (IsKeyPressed(KEY_C) || IsKeyPressed(KEY_X)) {
+                if let Some((start, end)) = cur.selection() {
+                    with_stack_cstr(&buf[start..end], |ptr| SetClipboardText(ptr));
+                    if IsKeyPressed(KEY_X) {
+                        cur.delete_selection(buf);
                     }
                 }
             }
-            if IsKeyPressed(KEY_BACKSPACE) {
-                if IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_LEFT_SUPER) {
-                    buf.clear();
-                } else {
-                    buf.pop();
-                }
-                self.backspace_hold = 0.0;
-                self.backspace_repeat = 0.0;
-            } else if IsKeyDown(KEY_BACKSPACE) {
-                self.backspace_hold += dt;
-                if self.backspace_hold >= 0.30 {
-                    self.backspace_repeat += dt;
-                    while self.backspace_repeat >= 0.036 {
-                        self.backspace_repeat -= 0.036;
-                        buf.pop();
+            // Paste: Ctrl+V / Cmd+V / Shift+Insert (replaces the selection).
+            if (ctrl && IsKeyPressed(KEY_V)) || (shift && IsKeyPressed(KEY_INSERT)) {
+                let clip = GetClipboardText();
+                if !clip.is_null() {
+                    if let Ok(text) = CStr::from_ptr(clip).to_str() {
+                        cur.insert(buf, text, max_len, digits_only);
                     }
                 }
+            }
+
+            if IsKeyPressed(KEY_HOME) {
+                cur.move_to(0, shift);
+            }
+            if IsKeyPressed(KEY_END) {
+                cur.move_to(buf.len(), shift);
+            }
+        }
+
+        for _ in 0..self.key_left.fires(KEY_LEFT, dt) {
+            cur.left(buf, ctrl, shift);
+        }
+        for _ in 0..self.key_right.fires(KEY_RIGHT, dt) {
+            cur.right(buf, ctrl, shift);
+        }
+        for _ in 0..self.key_backspace.fires(KEY_BACKSPACE, dt) {
+            cur.backspace(buf, ctrl);
+        }
+        for _ in 0..self.key_delete.fires(KEY_DELETE, dt) {
+            cur.delete(buf);
+        }
+
+        // Keep the caret solid while typing/moving; blink when idle.
+        if self.cursor != cursor_before || buf.len() != len_before {
+            self.caret_blink = 0.0;
+        } else {
+            self.caret_blink += dt;
+        }
+
+        if unsafe { IsKeyPressed(KEY_ENTER) } {
+            self.focus = TextFieldFocus::None;
+        }
+    }
+
+    /// Mouse editing for a text field: click places the caret, Shift+click
+    /// extends the selection, drag selects, double-click selects all.
+    /// Call after focus has been updated for this frame's click.
+    #[allow(clippy::too_many_arguments)]
+    fn field_mouse(
+        &mut self,
+        field: TextFieldFocus,
+        fonts: &UiFonts,
+        text_x: f32,
+        size: f32,
+        mouse: Vector2,
+        pressed_in_field: bool,
+        mouse_down: bool,
+    ) {
+        let buf = match field {
+            TextFieldFocus::PlayerName => &self.player_name,
+            TextFieldFocus::DirectAddr => &self.direct_addr,
+            TextFieldFocus::HostName => &self.host_server_name,
+            TextFieldFocus::HostPort => &self.host_port_str,
+            TextFieldFocus::None => return,
+        };
+        if pressed_in_field {
+            let idx = index_at_x(fonts, buf, size, mouse.x - text_x);
+            let now = unsafe { GetTime() };
+            let shift = unsafe { IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT) };
+            let same_field = self.caret_focus == field;
+            if same_field && now - self.last_click_t < 0.35 {
+                self.cursor.select_all(buf);
+                self.drag_select = false;
+                self.last_click_t = -1.0;
             } else {
-                self.backspace_hold = 0.0;
-                self.backspace_repeat = 0.0;
+                if shift && same_field {
+                    self.cursor.move_to(idx, true);
+                } else {
+                    self.cursor = TextCursor::at(idx);
+                }
+                self.drag_select = true;
+                self.last_click_t = now;
             }
-            if IsKeyPressed(KEY_ENTER) {
-                self.focus = TextFieldFocus::None;
+            self.caret_focus = field;
+            self.caret_blink = 0.0;
+        } else if self.drag_select && mouse_down && self.focus == field {
+            let idx = index_at_x(fonts, buf, size, mouse.x - text_x);
+            if idx != self.cursor.caret {
+                self.cursor.move_to(idx, true);
+                self.caret_blink = 0.0;
             }
+        }
+        if !mouse_down {
+            self.drag_select = false;
         }
     }
 }
@@ -212,11 +396,154 @@ pub enum SettingsAction {
     Closed,
 }
 
+const FIELD_FULL_RED: Color = Color::rgb(226, 72, 58);
+
+/// Whether a field's buffer has reached its character limit.
+fn field_full(field: TextFieldFocus, text: &str) -> bool {
+    text.len() >= field.limits().0
+}
+
+/// Input box border: red when full, bright bronze when focused.
+fn field_border(focused: bool, full: bool) -> Color {
+    if full {
+        FIELD_FULL_RED
+    } else if focused {
+        BRONZE_HI
+    } else {
+        BRONZE
+    }
+}
+
+/// X offset of byte index `idx` within `text` as drawn by `draw_field_text`.
+fn text_x_at(fonts: &UiFonts, text: &str, idx: usize, size: f32) -> f32 {
+    let idx = idx.min(text.len());
+    if idx == 0 { 0.0 } else { fonts.measure_medium(&text[..idx], size) }
+}
+
+/// Byte index in `text` whose caret position is closest to `rel_x`.
+fn index_at_x(fonts: &UiFonts, text: &str, size: f32, rel_x: f32) -> usize {
+    let mut best = 0;
+    let mut best_d = f32::MAX;
+    for i in 0..=text.len() {
+        let d = (text_x_at(fonts, text, i, size) - rel_x).abs();
+        if d < best_d {
+            best_d = d;
+            best = i;
+        }
+    }
+    best
+}
+
+/// Draws a text field's value; when focused, `edit` is `(cursor, idle_secs)`:
+/// the selection is highlighted and a blinking caret bar is drawn.
+fn draw_field_text(fonts: &UiFonts, text: &str, edit: Option<(TextCursor, f32)>, x: f32, y: f32, size: f32) {
+    let Some((cur, idle)) = edit else {
+        fonts.draw_medium(text, x, y, size, Color::WHITE);
+        return;
+    };
+    let top = (y + size * 0.02).round() as i32;
+    let h = size.round() as i32;
+    if let Some((start, end)) = cur.selection() {
+        let x0 = x + text_x_at(fonts, text, start, size);
+        let x1 = x + text_x_at(fonts, text, end, size);
+        unsafe {
+            DrawRectangle(x0.round() as i32, top, (x1 - x0).round().max(1.0) as i32, h, Color::rgba(154, 126, 78, 150));
+        }
+    }
+    fonts.draw_medium(text, x, y, size, Color::WHITE);
+    if idle % 1.0 >= 0.6 {
+        return;
+    }
+    let cx = x + text_x_at(fonts, text, cur.caret, size);
+    let w = (size * 0.11).round().max(2.0) as i32;
+    unsafe {
+        DrawRectangle(cx.round() as i32, top, w, h, BRONZE_HI);
+    }
+}
+
 fn rect_hit(x: i32, y: i32, w: i32, h: i32, m: Vector2) -> bool {
     m.x >= x as f32 && m.x <= (x + w) as f32 && m.y >= y as f32 && m.y <= (y + h) as f32
 }
 
 #[allow(clippy::too_many_arguments)]
+const PCT_SLIDER_UI_SCALE: u8 = 0;
+const PCT_SLIDER_MINIMAP: u8 = 1;
+const PCT_SLIDER_CURSOR: u8 = 2;
+
+/// Value a percent slider currently shows (its pending drag value, if dragging).
+fn pct_slider_value(ui_state: &SettingsUiState, id: u8, value: u16) -> u16 {
+    match ui_state.pct_drag {
+        Some((drag_id, pending)) if drag_id == id => pending,
+        _ => value,
+    }
+}
+
+/// Horizontal percent slider (`min..=max` in 5% steps) with `label` drawn to its
+/// right. Click or drag anywhere on the track; returns the new value on release.
+#[allow(clippy::too_many_arguments)]
+fn draw_pct_slider(
+    fonts: &UiFonts,
+    ui_state: &mut SettingsUiState,
+    id: u8,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    value: u16,
+    min: u16,
+    max: u16,
+    label: &str,
+    mouse: Vector2,
+    clicked: bool,
+    mouse_down: bool,
+    s: f32,
+) -> Option<u16> {
+    let sc = |v: f32| (v * s).round() as i32;
+    let label_w = sc(96.0);
+    let track_x = x + sc(8.0);
+    let track_w = (w - label_w - sc(16.0)).max(sc(40.0));
+    let cy = y + h / 2;
+    let track_h = sc(6.0);
+    let span = (max - min).max(1) as f32;
+    let to_x = |v: u16| track_x + ((v.clamp(min, max) - min) as f32 / span * track_w as f32).round() as i32;
+    let from_x = |mx: f32| -> u16 {
+        let t = ((mx - track_x as f32) / track_w as f32).clamp(0.0, 1.0);
+        let raw = min as f32 + t * span;
+        (((raw / 5.0).round() * 5.0) as u16).clamp(min, max)
+    };
+
+    let hit = rect_hit(track_x - sc(10.0), y, track_w + sc(20.0), h, mouse);
+    let dragging = matches!(ui_state.pct_drag, Some((d, _)) if d == id);
+    let mut committed = None;
+    if clicked && hit {
+        ui_state.pct_drag = Some((id, from_x(mouse.x)));
+    } else if dragging {
+        if mouse_down {
+            ui_state.pct_drag = Some((id, from_x(mouse.x)));
+        } else {
+            committed = ui_state.pct_drag.take().map(|(_, v)| v);
+        }
+    }
+
+    let shown = pct_slider_value(ui_state, id, value);
+    let active = dragging || hit;
+    let cur_x = to_x(shown);
+    unsafe {
+        DrawRectangle(x, y, w, h, Color::rgb(28, 25, 22));
+        DrawRectangleLines(x, y, w, h, if active { BRONZE_HI } else { BRONZE });
+        DrawRectangle(track_x, cy - track_h / 2, track_w, track_h, Color::rgb(44, 40, 36));
+        DrawRectangle(track_x, cy - track_h / 2, (cur_x - track_x).max(0), track_h, Color::rgb(198, 160, 74));
+        let r = if active { 8.0 * s } else { 6.8 * s };
+        DrawCircle(cur_x, cy, r + 1.5 * s, Color::rgb(18, 16, 14));
+        DrawCircle(cur_x, cy, r, Color::rgb(242, 212, 118));
+    }
+    let size = 14.0 * s;
+    let lw = fonts.measure_medium(label, size);
+    let lx = (x + w - label_w) as f32 + (label_w as f32 - lw) * 0.5;
+    fonts.draw_medium(label, lx, cy as f32 - size * 0.55, size, if dragging { GOLD_TEXT } else { Color::WHITE });
+    committed
+}
+
 fn draw_button(
     fonts: &UiFonts,
     x: i32,
@@ -269,6 +596,7 @@ pub fn draw_main_menu(
     let sh = unsafe { GetScreenHeight() };
     let mouse = unsafe { GetMousePosition() };
     let clicked = !state.settings_open && unsafe { IsMouseButtonPressed(MOUSE_BUTTON_LEFT) };
+    let mouse_down = !state.settings_open && unsafe { IsMouseButtonDown(MOUSE_BUTTON_LEFT) };
 
     let s = ui_scale.min((sh as f32 - 32.0) / 560.0).max(0.75);
     let sc = |v: f32| (v * s).round() as i32;
@@ -381,7 +709,6 @@ pub fn draw_main_menu(
             let fw = pw - sc(68.0);
             let fh = sc(34.0);
             let name_y = py + sc(132.0);
-            fonts.draw_medium(loc.label_player_name, fx as f32, name_y as f32 - 19.0 * s, 14.0 * s, Color::rgb(196, 186, 164));
 
             if clicked {
                 if rect_hit(fx, name_y, fw, fh, mouse) {
@@ -391,16 +718,14 @@ pub fn draw_main_menu(
                 }
             }
             let focused = state.focus == TextFieldFocus::PlayerName;
+            let full = field_full(TextFieldFocus::PlayerName, &state.player_name);
+            fonts.draw_medium(loc.label_player_name, fx as f32, name_y as f32 - 19.0 * s, 14.0 * s, Color::rgb(196, 186, 164));
             unsafe {
                 DrawRectangle(fx, name_y, fw, fh, Color::rgb(16, 14, 12));
-                DrawRectangleLines(fx, name_y, fw, fh, if focused { BRONZE_HI } else { BRONZE });
+                DrawRectangleLines(fx, name_y, fw, fh, field_border(focused, full));
             }
-            let disp = if focused {
-                format!("{}_", state.player_name)
-            } else {
-                state.player_name.clone()
-            };
-            fonts.draw_medium(&disp, (fx + sc(10.0)) as f32, name_y as f32 + 7.0 * s, 17.0 * s, Color::WHITE);
+            state.field_mouse(TextFieldFocus::PlayerName, fonts, (fx + sc(10.0)) as f32, 17.0 * s, mouse, clicked && rect_hit(fx, name_y, fw, fh, mouse), mouse_down);
+            draw_field_text(fonts, &state.player_name, focused.then_some((state.cursor, state.caret_blink)), (fx + sc(10.0)) as f32, name_y as f32 + 7.0 * s, 17.0 * s);
 
             let bh = sc(44.0);
             let bfs = 17.5 * s;
@@ -567,7 +892,6 @@ pub fn draw_main_menu(
 
             // Direct IP row + Recent servers chips
             let dir_y = list_y + list_h + sc(24.0);
-            fonts.draw_medium(loc.label_server_addr, tx as f32, dir_y as f32 - 18.0 * s, 13.5 * s, Color::rgb(196, 186, 164));
             let ip_w = tw_box - sc(132.0);
             let ip_h = sc(34.0);
             if clicked {
@@ -578,16 +902,14 @@ pub fn draw_main_menu(
                 }
             }
             let focused = state.focus == TextFieldFocus::DirectAddr;
+            let full = field_full(TextFieldFocus::DirectAddr, &state.direct_addr);
+            fonts.draw_medium(loc.label_server_addr, tx as f32, dir_y as f32 - 18.0 * s, 13.5 * s, Color::rgb(196, 186, 164));
             unsafe {
                 DrawRectangle(tx, dir_y, ip_w, ip_h, Color::rgb(16, 14, 12));
-                DrawRectangleLines(tx, dir_y, ip_w, ip_h, if focused { BRONZE_HI } else { BRONZE });
+                DrawRectangleLines(tx, dir_y, ip_w, ip_h, field_border(focused, full));
             }
-            let disp = if focused {
-                format!("{}_", state.direct_addr)
-            } else {
-                state.direct_addr.clone()
-            };
-            fonts.draw_medium(&disp, (tx + sc(10.0)) as f32, dir_y as f32 + 7.0 * s, 16.0 * s, Color::WHITE);
+            state.field_mouse(TextFieldFocus::DirectAddr, fonts, (tx + sc(10.0)) as f32, 16.0 * s, mouse, clicked && rect_hit(tx, dir_y, ip_w, ip_h, mouse), mouse_down);
+            draw_field_text(fonts, &state.direct_addr, focused.then_some((state.cursor, state.caret_blink)), (tx + sc(10.0)) as f32, dir_y as f32 + 7.0 * s, 16.0 * s);
 
             if draw_button(
                 fonts,
@@ -660,8 +982,6 @@ pub fn draw_main_menu(
             let port_y = py + sc(152.0);
             let bots_y = py + sc(212.0);
 
-            fonts.draw_medium(loc.label_server_name, fx as f32, sname_y as f32 - 19.0 * s, 14.0 * s, Color::rgb(196, 186, 164));
-            fonts.draw_medium(loc.label_port, fx as f32, port_y as f32 - 19.0 * s, 14.0 * s, Color::rgb(196, 186, 164));
 
             let name_w = fw - sc(86.0);
             if clicked {
@@ -676,16 +996,14 @@ pub fn draw_main_menu(
 
             // Server Name field + Random name preset cycler
             let f_name = state.focus == TextFieldFocus::HostName;
+            let full_name = field_full(TextFieldFocus::HostName, &state.host_server_name);
+            fonts.draw_medium(loc.label_server_name, fx as f32, sname_y as f32 - 19.0 * s, 14.0 * s, Color::rgb(196, 186, 164));
             unsafe {
                 DrawRectangle(fx, sname_y, name_w, fh, Color::rgb(16, 14, 12));
-                DrawRectangleLines(fx, sname_y, name_w, fh, if f_name { BRONZE_HI } else { BRONZE });
+                DrawRectangleLines(fx, sname_y, name_w, fh, field_border(f_name, full_name));
             }
-            let disp_n = if f_name {
-                format!("{}_", state.host_server_name)
-            } else {
-                state.host_server_name.clone()
-            };
-            fonts.draw_medium(&disp_n, (fx + sc(10.0)) as f32, sname_y as f32 + 7.0 * s, 16.5 * s, Color::WHITE);
+            state.field_mouse(TextFieldFocus::HostName, fonts, (fx + sc(10.0)) as f32, 16.5 * s, mouse, clicked && rect_hit(fx, sname_y, name_w, fh, mouse), mouse_down);
+            draw_field_text(fonts, &state.host_server_name, f_name.then_some((state.cursor, state.caret_blink)), (fx + sc(10.0)) as f32, sname_y as f32 + 7.0 * s, 16.5 * s);
 
             if draw_button(fonts, fx + name_w + sc(8.0), sname_y, sc(78.0), fh, "NEXT", 13.5 * s, Color::rgb(58, 52, 44), mouse, clicked) {
                 if !loc.default_server_names.is_empty() {
@@ -696,16 +1014,14 @@ pub fn draw_main_menu(
 
             // Port field
             let f_port = state.focus == TextFieldFocus::HostPort;
+            let full_port = field_full(TextFieldFocus::HostPort, &state.host_port_str);
+            fonts.draw_medium(loc.label_port, fx as f32, port_y as f32 - 19.0 * s, 14.0 * s, Color::rgb(196, 186, 164));
             unsafe {
                 DrawRectangle(fx, port_y, sc(140.0), fh, Color::rgb(16, 14, 12));
-                DrawRectangleLines(fx, port_y, sc(140.0), fh, if f_port { BRONZE_HI } else { BRONZE });
+                DrawRectangleLines(fx, port_y, sc(140.0), fh, field_border(f_port, full_port));
             }
-            let disp_p = if f_port {
-                format!("{}_", state.host_port_str)
-            } else {
-                state.host_port_str.clone()
-            };
-            fonts.draw_medium(&disp_p, (fx + sc(10.0)) as f32, port_y as f32 + 7.0 * s, 16.5 * s, Color::WHITE);
+            state.field_mouse(TextFieldFocus::HostPort, fonts, (fx + sc(10.0)) as f32, 16.5 * s, mouse, clicked && rect_hit(fx, port_y, sc(140.0), fh, mouse), mouse_down);
+            draw_field_text(fonts, &state.host_port_str, f_port.then_some((state.cursor, state.caret_blink)), (fx + sc(10.0)) as f32, port_y as f32 + 7.0 * s, 16.5 * s);
 
             // Fill bots toggle
             fonts.draw_medium(loc.host_fill_bots, fx as f32, bots_y as f32 + 9.0 * s, 15.0 * s, Color::rgb(228, 220, 204));
@@ -753,6 +1069,17 @@ pub fn draw_main_menu(
                     fill_bots: state.host_fill_bots,
                 };
             }
+        }
+    }
+
+    // Persist the player name once the field is no longer being edited. The
+    // language's default name is stored as "" so it keeps following the language.
+    if state.persist_player_name && state.focus != TextFieldFocus::PlayerName {
+        let name = state.player_name.trim();
+        let stored = if name == settings.loc().default_player_name { "" } else { name };
+        if !name.is_empty() && stored != settings.player_name {
+            settings.player_name = stored.to_string();
+            settings.save();
         }
     }
 
@@ -834,15 +1161,16 @@ pub fn draw_settings_modal(
     let tw = fonts.measure_bold(loc.settings_title, 22.0 * s);
     fonts.draw_bold(loc.settings_title, px as f32 + (pw as f32 - tw) * 0.5, py as f32 + 12.0 * s, 22.0 * s, GOLD_TEXT);
 
-    // 3 Tabs: GRAPHICS | CONTROLS | GAMEPLAY
+    // 4 Tabs: GRAPHICS | UI | CONTROLS | GAMEPLAY
     let tab_y = py + sc(42.0);
     let tab_h = sc(32.0);
     let tab_gap = sc(8.0);
     let tab_x = px + sc(24.0);
-    let tab_w = (pw - sc(48.0) - tab_gap * 2) / 3;
+    let tab_w = (pw - sc(48.0) - tab_gap * 3) / 4;
 
     for (idx, (tab, lbl)) in [
         (SettingsTab::Graphics, loc.tab_graphics),
+        (SettingsTab::Ui, loc.tab_ui),
         (SettingsTab::Controls, loc.tab_controls),
         (SettingsTab::Gameplay, loc.tab_gameplay),
     ]
@@ -1016,15 +1344,6 @@ pub fn draw_settings_modal(
             fonts.draw_medium(loc.set_display_mode, lx, ry as f32 + 9.0 * s, lfs, Color::rgb(228, 220, 204));
             if draw_button(fonts, bx, ry, bw, rh, if settings.borderless { loc.set_borderless } else { loc.set_windowed }, bfs, Color::rgb(52, 58, 74), mouse, clicked) {
                 settings.borderless = !settings.borderless;
-                changed = true;
-                should_save = true;
-            }
-            ry += step;
-
-            fonts.draw_medium(loc.set_ui_scale, lx, ry as f32 + 9.0 * s, lfs, Color::rgb(228, 220, 204));
-            let scale_lbl = format!("{}% ({:.0}%)", settings.ui_scale_pct, settings.effective_ui_scale(sw, sh) * 100.0);
-            if draw_button(fonts, bx, ry, bw, rh, &scale_lbl, bfs, Color::rgb(64, 54, 42), mouse, clicked) {
-                settings.cycle_ui_scale();
                 changed = true;
                 should_save = true;
             }
@@ -1225,9 +1544,53 @@ pub fn draw_settings_modal(
                 changed = true;
                 should_save = true;
             }
+        }
+
+        SettingsTab::Ui => {
+            let bx = px + sc(296.0);
+            let bw = pw - sc(320.0);
+            let rh = sc(36.0);
+            let step = sc(46.0);
+            let mut ry = tab_y + tab_h + sc(18.0);
+
+            // 1. UI Scale
+            fonts.draw_medium(loc.set_ui_scale, lx, ry as f32 + 9.0 * s, lfs, Color::rgb(228, 220, 204));
+            let ui_pct = pct_slider_value(ui_state, PCT_SLIDER_UI_SCALE, settings.ui_scale_pct);
+            let scale_lbl = format!("{}% ({:.0}%)", ui_pct, GameSettings::ui_scale_for_pct(ui_pct, sw, sh) * 100.0);
+            if let Some(v) = draw_pct_slider(
+                fonts, ui_state, PCT_SLIDER_UI_SCALE, bx, ry, bw, rh, settings.ui_scale_pct,
+                GameSettings::UI_SCALE_MIN, GameSettings::UI_SCALE_MAX, &scale_lbl, mouse, clicked, mouse_down, s,
+            ) {
+                settings.ui_scale_pct = v;
+                changed = true;
+                should_save = true;
+            }
             ry += step;
 
-            // 6. Healthbar Label Mode
+            // 2. Minimap Size (independent of UI scale)
+            fonts.draw_medium(loc.set_minimap_scale, lx, ry as f32 + 9.0 * s, lfs, Color::rgb(228, 220, 204));
+            let mm_lbl = format!("{}%", pct_slider_value(ui_state, PCT_SLIDER_MINIMAP, settings.minimap_scale_pct));
+            if let Some(v) = draw_pct_slider(
+                fonts, ui_state, PCT_SLIDER_MINIMAP, bx, ry, bw, rh, settings.minimap_scale_pct,
+                GameSettings::MINIMAP_SCALE_MIN, GameSettings::MINIMAP_SCALE_MAX, &mm_lbl, mouse, clicked, mouse_down, s,
+            ) {
+                settings.minimap_scale_pct = v;
+                changed = true;
+                should_save = true;
+            }
+            ry += step;
+
+            // 3. Minimap Side
+            fonts.draw_medium(loc.set_minimap_side, lx, ry as f32 + 9.0 * s, lfs, Color::rgb(228, 220, 204));
+            let side_lbl = if settings.minimap_left { loc.set_side_left } else { loc.set_side_right };
+            if draw_button(fonts, bx, ry, bw, rh, side_lbl, bfs, Color::rgb(52, 58, 74), mouse, clicked) {
+                settings.minimap_left = !settings.minimap_left;
+                changed = true;
+                should_save = true;
+            }
+            ry += step;
+
+            // 4. Healthbar Label Mode
             fonts.draw_medium(loc.set_name_mode, lx, ry as f32 + 8.0 * s, lfs, Color::rgb(228, 220, 204));
             if draw_button(
                 fonts,
@@ -1247,22 +1610,14 @@ pub fn draw_settings_modal(
             }
             ry += step;
 
-            // 7. Cursor Size
+            // 5. Cursor Size
             fonts.draw_medium(loc.set_cursor_scale, lx, ry as f32 + 8.0 * s, lfs, Color::rgb(228, 220, 204));
-            let cur_lbl = format!("{}%", settings.cursor_scale_pct);
-            if draw_button(
-                fonts,
-                bx,
-                ry,
-                bw,
-                rh,
-                &cur_lbl,
-                bfs,
-                Color::rgb(64, 54, 42),
-                mouse,
-                clicked,
+            let cur_lbl = format!("{}%", pct_slider_value(ui_state, PCT_SLIDER_CURSOR, settings.cursor_scale_pct));
+            if let Some(v) = draw_pct_slider(
+                fonts, ui_state, PCT_SLIDER_CURSOR, bx, ry, bw, rh, settings.cursor_scale_pct,
+                GameSettings::CURSOR_SCALE_MIN, GameSettings::CURSOR_SCALE_MAX, &cur_lbl, mouse, clicked, mouse_down, s,
             ) {
-                settings.cycle_cursor_scale();
+                settings.cursor_scale_pct = v;
                 changed = true;
                 should_save = true;
             }
@@ -1753,3 +2108,4 @@ pub fn draw_match_outcome(
         clicked,
     )
 }
+

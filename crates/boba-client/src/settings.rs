@@ -322,6 +322,10 @@ pub struct GameSettings {
     pub vsync: bool,
     pub borderless: bool,
     pub ui_scale_pct: u16,
+    /// Minimap size multiplier in percent, independent of `ui_scale_pct`.
+    pub minimap_scale_pct: u16,
+    /// Minimap anchored bottom-left instead of bottom-right.
+    pub minimap_left: bool,
     /// Cursor size multiplier in percent (65, 80, 100, 120, 140), default 80 (compact & agile).
     pub cursor_scale_pct: u16,
     pub shadows: ShadowQuality,
@@ -335,6 +339,8 @@ pub struct GameSettings {
     pub name_display: NameDisplayMode,
     pub keys: KeyBindings,
     pub recent_servers: Vec<String>,
+    /// Last used player name; empty means "use the language's default name".
+    pub player_name: String,
 }
 
 impl Default for GameSettings {
@@ -346,6 +352,8 @@ impl Default for GameSettings {
             vsync: false,
             borderless: false,
             ui_scale_pct: 100,
+            minimap_scale_pct: 100,
+            minimap_left: false,
             cursor_scale_pct: 80,
             shadows: ShadowQuality::PlanarStencil,
             animated_env: true,
@@ -357,6 +365,7 @@ impl Default for GameSettings {
             name_display: NameDisplayMode::ChampionName,
             keys: KeyBindings::default(),
             recent_servers: Vec::new(),
+            player_name: String::new(),
         }
     }
 }
@@ -365,6 +374,13 @@ impl GameSettings {
     pub const FPS_MIN: u16 = 30;
     pub const FPS_MAX: u16 = 300;
     pub const FPS_CHECKPOINTS: [u16; 6] = [30, 60, 120, 144, 240, 300];
+    pub const PLAYER_NAME_MAX: usize = 18;
+    pub const UI_SCALE_MIN: u16 = 75;
+    pub const UI_SCALE_MAX: u16 = 160;
+    pub const MINIMAP_SCALE_MIN: u16 = 60;
+    pub const MINIMAP_SCALE_MAX: u16 = 200;
+    pub const CURSOR_SCALE_MIN: u16 = 55;
+    pub const CURSOR_SCALE_MAX: u16 = 160;
 
     #[inline]
     pub fn loc(&self) -> &'static Locale {
@@ -395,10 +411,15 @@ impl GameSettings {
     }
 
     pub fn load() -> Self {
+        match fs::read_to_string(Self::config_path()) {
+            Ok(txt) => Self::parse(&txt),
+            Err(_) => Self::default(),
+        }
+    }
+
+    /// Parses `key=value` config text; unknown keys and bad values are ignored.
+    pub fn parse(txt: &str) -> Self {
         let mut s = Self::default();
-        let Ok(txt) = fs::read_to_string(Self::config_path()) else {
-            return s;
-        };
         for line in txt.lines() {
             let Some((k, v)) = line.split_once('=') else {
                 continue;
@@ -427,12 +448,18 @@ impl GameSettings {
                 "borderless" => s.borderless = v == "1" || v == "true",
                 "ui_scale_pct" => {
                     if let Ok(p) = v.parse::<u16>() {
-                        s.ui_scale_pct = p.clamp(75, 160);
+                        s.ui_scale_pct = p.clamp(Self::UI_SCALE_MIN, Self::UI_SCALE_MAX);
                     }
                 }
+                "minimap_scale_pct" => {
+                    if let Ok(p) = v.parse::<u16>() {
+                        s.minimap_scale_pct = p.clamp(Self::MINIMAP_SCALE_MIN, Self::MINIMAP_SCALE_MAX);
+                    }
+                }
+                "minimap_left" => s.minimap_left = v == "1" || v == "true",
                 "cursor_scale_pct" => {
                     if let Ok(p) = v.parse::<u16>() {
-                        s.cursor_scale_pct = p.clamp(55, 160);
+                        s.cursor_scale_pct = p.clamp(Self::CURSOR_SCALE_MIN, Self::CURSOR_SCALE_MAX);
                     }
                 }
                 "shadows" => {
@@ -471,6 +498,15 @@ impl GameSettings {
                 "key_ping_wheel" => if let Ok(n) = v.parse::<i32>() { s.keys.ping_wheel = n.max(0); },
                 "key_center_cam" => if let Ok(n) = v.parse::<i32>() { s.keys.center_camera = n.max(0); },
                 "key_lock_cam" => if let Ok(n) = v.parse::<i32>() { s.keys.toggle_camera_lock = n.max(0); },
+                "player_name" => {
+                    s.player_name = v
+                        .chars()
+                        .filter(|c| (' '..='~').contains(c))
+                        .take(Self::PLAYER_NAME_MAX)
+                        .collect::<String>()
+                        .trim()
+                        .to_string();
+                }
                 "recent_servers" => {
                     s.recent_servers = v
                         .split(',')
@@ -486,15 +522,22 @@ impl GameSettings {
     }
 
     pub fn save(&self) {
+        let _ = fs::write(Self::config_path(), self.to_cfg_string());
+    }
+
+    /// Serializes to the `key=value` config format read by [`Self::parse`].
+    pub fn to_cfg_string(&self) -> String {
         let recents = self.recent_servers.join(",");
-        let body = format!(
-            "lang={}\nfps_limit={}\nfps_unlimited={}\nvsync={}\nborderless={}\nui_scale_pct={}\ncursor_scale_pct={}\nshadows={}\nanimated_env={}\neco_unfocused={}\ncast_q={}\ncast_w={}\ncast_e={}\ncast_r={}\nattack_move_cursor={}\ntco_toggle={}\nminimap_move={}\nname_display={}\nkey_q={}\nkey_w={}\nkey_e={}\nkey_r={}\nkey_attack_move={}\nkey_attack_move_click={}\nkey_tco={}\nkey_show_range={}\nkey_stop={}\nkey_ping_wheel={}\nkey_center_cam={}\nkey_lock_cam={}\nrecent_servers={}\n",
+        format!(
+            "lang={}\nfps_limit={}\nfps_unlimited={}\nvsync={}\nborderless={}\nui_scale_pct={}\nminimap_scale_pct={}\nminimap_left={}\ncursor_scale_pct={}\nshadows={}\nanimated_env={}\neco_unfocused={}\ncast_q={}\ncast_w={}\ncast_e={}\ncast_r={}\nattack_move_cursor={}\ntco_toggle={}\nminimap_move={}\nname_display={}\nkey_q={}\nkey_w={}\nkey_e={}\nkey_r={}\nkey_attack_move={}\nkey_attack_move_click={}\nkey_tco={}\nkey_show_range={}\nkey_stop={}\nkey_ping_wheel={}\nkey_center_cam={}\nkey_lock_cam={}\nrecent_servers={}\nplayer_name={}\n",
             self.language.code(),
             self.fps_limit.clamp(Self::FPS_MIN, Self::FPS_MAX),
             u8::from(self.fps_unlimited),
             u8::from(self.vsync),
             u8::from(self.borderless),
             self.ui_scale_pct,
+            self.minimap_scale_pct,
+            u8::from(self.minimap_left),
             self.cursor_scale_pct,
             self.shadows.as_u8(),
             u8::from(self.animated_env),
@@ -520,34 +563,57 @@ impl GameSettings {
             self.keys.center_camera,
             self.keys.toggle_camera_lock,
             recents,
-        );
-        let _ = fs::write(Self::config_path(), body);
+            self.player_name,
+        )
     }
 
-    pub fn cycle_ui_scale(&mut self) {
-        self.ui_scale_pct = match self.ui_scale_pct {
-            0..=90 => 100,
-            91..=108 => 115,
-            109..=122 => 130,
-            123..=140 => 150,
-            _ => 85,
-        };
-    }
-
-    pub fn cycle_cursor_scale(&mut self) {
-        self.cursor_scale_pct = match self.cursor_scale_pct {
-            0..=72 => 80,
-            73..=90 => 100,
-            91..=110 => 120,
-            111..=130 => 140,
-            _ => 65,
-        };
+    /// Resolution-derived scale shared by the UI and the minimap (1.0 at 1280x720).
+    fn resolution_scale(screen_w: i32, screen_h: i32) -> f32 {
+        let h_scale = (screen_h as f32 / 720.0).clamp(0.85, 2.25);
+        let w_scale = (screen_w as f32 / 1280.0).clamp(0.85, 2.25);
+        h_scale.min(w_scale)
     }
 
     pub fn effective_ui_scale(&self, screen_w: i32, screen_h: i32) -> f32 {
-        let h_scale = (screen_h as f32 / 720.0).clamp(0.85, 2.25);
-        let w_scale = (screen_w as f32 / 1280.0).clamp(0.85, 2.25);
-        let base = h_scale.min(w_scale);
-        (base * (self.ui_scale_pct as f32 / 100.0)).clamp(0.75, 2.6)
+        Self::ui_scale_for_pct(self.ui_scale_pct, screen_w, screen_h)
+    }
+
+    /// Effective UI scale a given `ui_scale_pct` would produce (used for slider previews).
+    pub fn ui_scale_for_pct(pct: u16, screen_w: i32, screen_h: i32) -> f32 {
+        let base = Self::resolution_scale(screen_w, screen_h);
+        (base * (pct as f32 / 100.0)).clamp(0.75, 2.6)
+    }
+
+    /// Minimap scale: resolution scale times `minimap_scale_pct` (ignores UI scale).
+    pub fn effective_minimap_scale(&self, screen_w: i32, screen_h: i32) -> f32 {
+        let base = Self::resolution_scale(screen_w, screen_h);
+        (base * (self.minimap_scale_pct as f32 / 100.0)).clamp(0.5, 4.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_name_and_ui_settings_round_trip() {
+        let mut s = GameSettings::default();
+        s.player_name = "Daffy =Main=".to_string();
+        s.minimap_scale_pct = 135;
+        s.minimap_left = true;
+        s.ui_scale_pct = 115;
+        let back = GameSettings::parse(&s.to_cfg_string());
+        assert_eq!(back.player_name, "Daffy =Main=");
+        assert_eq!(back.minimap_scale_pct, 135);
+        assert!(back.minimap_left);
+        assert_eq!(back.ui_scale_pct, 115);
+    }
+
+    #[test]
+    fn player_name_is_sanitized_on_load() {
+        let s = GameSettings::parse("player_name=  Ünicode\tName That Is Far Too Long  \n");
+        assert!(s.player_name.len() <= GameSettings::PLAYER_NAME_MAX);
+        assert!(s.player_name.chars().all(|c| (' '..='~').contains(&c)));
+        assert_eq!(GameSettings::parse("lang=en\n").player_name, "");
     }
 }

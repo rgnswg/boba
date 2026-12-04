@@ -1,10 +1,38 @@
 use crate::ffi::{
     CAMERA_PERSPECTIVE, Camera3D, GetMousePosition, GetMouseWheelMove, GetScreenHeight,
-    GetScreenToWorldRay, GetScreenWidth, IsKeyDown, IsKeyPressed, IsMouseButtonDown, KEY_DOWN,
+    GetScreenToWorldRay, GetScreenWidth, IsCursorOnScreen, IsKeyDown, IsKeyPressed,
+    IsMouseButtonDown, IsWindowFocused, KEY_DOWN,
     KEY_LEFT, KEY_RIGHT, KEY_UP, MOUSE_BUTTON_MIDDLE, Vector2, Vector3,
 };
 use crate::settings::KeyBindings;
 use glam::Vec2;
+
+/// Width in pixels of the screen-edge strip that pans the free camera.
+const EDGE_PAN_MARGIN: f32 = 16.0;
+
+/// Edge-pan direction `(right, up)` in `{-1, 0, 1}` for a cursor at `(mx, my)`.
+/// The outermost pixel row/column counts (a cursor pinned at x = 0 must pan);
+/// positions outside the window never pan.
+fn edge_pan_dir(mx: f32, my: f32, sw: f32, sh: f32, margin: f32) -> (f32, f32) {
+    if mx < 0.0 || my < 0.0 || mx >= sw || my >= sh {
+        return (0.0, 0.0);
+    }
+    let x = if mx < margin {
+        -1.0
+    } else if mx >= sw - margin {
+        1.0
+    } else {
+        0.0
+    };
+    let y = if my < margin {
+        1.0
+    } else if my >= sh - margin {
+        -1.0
+    } else {
+        0.0
+    };
+    (x, y)
+}
 
 pub struct MobaCamera {
     pub target: Vec2,
@@ -109,19 +137,13 @@ impl MobaCamera {
                     move_dir -= screen_right;
                 }
 
-                // Classic MOBA edge panning
-                let margin = 16.0;
-                if mouse.x > 0.0 && mouse.x < sw && mouse.y > 0.0 && mouse.y < sh {
-                    if mouse.x < margin {
-                        move_dir -= screen_right;
-                    } else if mouse.x > sw - margin {
-                        move_dir += screen_right;
-                    }
-                    if mouse.y < margin {
-                        move_dir += screen_up;
-                    } else if mouse.y > sh - margin {
-                        move_dir -= screen_up;
-                    }
+                // Classic MOBA edge panning. Only while the cursor is actually over a
+                // focused window: GLFW keeps reporting the last position after the
+                // cursor leaves (common on Wayland, which cannot confine it), which
+                // would otherwise pan forever or not at all.
+                if IsWindowFocused() && IsCursorOnScreen() {
+                    let (ex, ey) = edge_pan_dir(mouse.x, mouse.y, sw, sh, EDGE_PAN_MARGIN);
+                    move_dir += screen_right * ex + screen_up * ey;
                 }
 
                 if move_dir.length_squared() > 0.0 {
@@ -177,5 +199,25 @@ impl MobaCamera {
             ray.position.x + ray.direction.x * t,
             ray.position.z + ray.direction.z * t,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::edge_pan_dir;
+
+    #[test]
+    fn edge_pixels_pan() {
+        // Cursor pinned at the exact top-left / bottom-right pixels (fullscreen clamp).
+        assert_eq!(edge_pan_dir(0.0, 0.0, 1920.0, 1080.0, 16.0), (-1.0, 1.0));
+        assert_eq!(edge_pan_dir(1919.0, 1079.0, 1920.0, 1080.0, 16.0), (1.0, -1.0));
+        assert_eq!(edge_pan_dir(0.0, 540.0, 1920.0, 1080.0, 16.0), (-1.0, 0.0));
+    }
+
+    #[test]
+    fn center_and_outside_do_not_pan() {
+        assert_eq!(edge_pan_dir(960.0, 540.0, 1920.0, 1080.0, 16.0), (0.0, 0.0));
+        assert_eq!(edge_pan_dir(-5.0, 540.0, 1920.0, 1080.0, 16.0), (0.0, 0.0));
+        assert_eq!(edge_pan_dir(960.0, 1080.0, 1920.0, 1080.0, 16.0), (0.0, 0.0));
     }
 }

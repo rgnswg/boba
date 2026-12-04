@@ -144,13 +144,17 @@ impl MinimapRenderer {
         }
     }
 
-    pub fn rect(&self, ui_scale: f32) -> (i32, i32, i32, i32) {
+    /// Minimap rect `(x, y, w, h)` in the bottom-left or bottom-right corner.
+    pub fn rect(&self, scale: f32, left: bool) -> (i32, i32, i32, i32) {
         let sw = unsafe { GetScreenWidth() };
         let sh = unsafe { GetScreenHeight() };
-        let s = ui_scale.clamp(0.85, 2.0);
-        let size = (182.0 * s).round() as i32;
-        let margin = (10.0 * s).round() as i32;
-        (sw - size - margin, sh - size - margin, size, size)
+        let s = scale.clamp(0.5, 4.0);
+        let margin = (10.0 * s.min(2.0)).round() as i32;
+        // Never cover more than ~45% of the shorter screen side.
+        let max_size = ((sw.min(sh) as f32) * 0.45) as i32;
+        let size = ((182.0 * s).round() as i32).min(max_size);
+        let x = if left { margin } else { sw - size - margin };
+        (x, sh - size - margin, size, size)
     }
 
     fn world_to_map(&self, pos: Vec2, rx: i32, ry: i32, rw: i32, rh: i32) -> (f32, f32) {
@@ -177,10 +181,11 @@ impl MinimapRenderer {
         cam_dist: f32,
         allow_rmb_move: bool,
         paused: bool,
-        ui_scale: f32,
+        scale: f32,
+        left: bool,
     ) -> MinimapInteraction {
-        let (rx, ry, rw, rh) = self.rect(ui_scale);
-        let s = ui_scale.clamp(0.85, 2.0);
+        let (rx, ry, rw, rh) = self.rect(scale, left);
+        let s = rw as f32 / 182.0;
         let mouse = unsafe { GetMousePosition() };
         let hovered = mouse.x >= rx as f32
             && mouse.x <= (rx + rw) as f32

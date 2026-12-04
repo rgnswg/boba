@@ -63,6 +63,7 @@ pub static ES: Locale = Locale {
 
     settings_title: "AJUSTES",
     tab_graphics: "GRÁFICOS",
+    tab_ui: "INTERFAZ",
     tab_controls: "CONTROLES",
     tab_gameplay: "JUGABILIDAD",
     set_language: "Idioma:",
@@ -92,6 +93,10 @@ pub static ES: Locale = Locale {
     set_attack_move_cursor: "Attack-Move al Cursor:",
     set_tco_toggle: "Modo Solo Campeones:",
     set_minimap_move: "Moverse por Minimapa (Click Der):",
+    set_minimap_scale: "Tamaño del Minimapa:",
+    set_minimap_side: "Lado del Minimapa:",
+    set_side_left: "Izquierda",
+    set_side_right: "Derecha",
     set_name_mode: "Etiquetas de Vida:",
     set_name_champ: "Nombre de Campeón",
     set_name_player: "Nombre de Jugador",

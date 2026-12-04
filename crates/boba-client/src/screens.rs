@@ -1674,6 +1674,17 @@ pub fn draw_settings_modal(
                 changed = true;
                 should_save = true;
             }
+            ry += step;
+
+            // 6. Lock Mouse to Window (matches only)
+            fonts.draw_medium(loc.set_lock_mouse, lx, ry as f32 + 8.0 * s, lfs, Color::rgb(228, 220, 204));
+            let lock_lbl = if settings.lock_mouse { loc.set_on } else { loc.set_off };
+            let lock_col = if settings.lock_mouse { Color::rgb(46, 86, 54) } else { Color::rgb(58, 52, 46) };
+            if draw_button(fonts, bx, ry, bw, rh, lock_lbl, bfs, lock_col, mouse, clicked) {
+                settings.lock_mouse = !settings.lock_mouse;
+                changed = true;
+                should_save = true;
+            }
         }
     }
 

@@ -30,7 +30,7 @@ use boba_sim::{
 use camera::MobaCamera;
 use ffi::{
     BeginDrawing, BeginMode3D, CAMERA_PERSPECTIVE, Camera3D, ClearBackground, ClearWindowState,
-    CloseWindow, Color, DrawLine3D, EndDrawing, EndMode3D, FLAG_MSAA_4X_HINT, FLAG_VSYNC_HINT,
+    CloseWindow, Color, DisableCursor, DrawLine3D, EnableCursor, EndDrawing, EndMode3D, FLAG_MSAA_4X_HINT, FLAG_VSYNC_HINT,
     FLAG_WINDOW_RESIZABLE, GetFrameTime, GetMousePosition, GetScreenHeight, GetScreenToWorldRay,
     GetScreenWidth, GetTime, HideCursor, InitWindow, IsCursorOnScreen, IsKeyDown, IsKeyPressed,
     IsKeyReleased, IsMouseButtonDown, IsMouseButtonPressed, IsWindowFocused, IsWindowState,
@@ -38,7 +38,7 @@ use ffi::{
     KEY_LEFT_CONTROL, KEY_LEFT_SHIFT, KEY_NINE, KEY_NULL, KEY_ONE, KEY_RIGHT_ALT, KEY_RIGHT_SHIFT,
     KEY_SEVEN, KEY_SIX, KEY_TAB, KEY_THREE, KEY_TWO, KEY_ZERO, LOG_WARNING, LoadMaterialDefault,
     MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, SetConfigFlags, SetExitKey, SetTargetFPS,
-    SetTraceLogLevel, SetWindowState, ShowCursor, TakeScreenshot, ToggleBorderlessWindowed,
+    SetMousePosition, SetTraceLogLevel, SetWindowState, ShowCursor, TakeScreenshot, ToggleBorderlessWindowed,
     UiFonts, UnloadMaterial, Vector2, Vector3, WindowShouldClose, begin_flat_shadow_pass,
     end_flat_shadow_pass, reset_frame_stencil_ids,
 };
@@ -488,6 +488,15 @@ fn main() {
                 }
             }
         }
+
+        // Mouse lock: only during an unpaused match with the window focused,
+        // so menus, the pause screen and alt-tab always get a free cursor.
+        sync_mouse_lock(
+            settings.lock_mouse
+                && cli.screenshot.is_none()
+                && unsafe { IsWindowFocused() }
+                && matches!(screen, AppScreen::InGame { paused: false, .. }),
+        );
 
         // Eco-Pacing (keeps Apple Silicon M1 & laptops cool!):
         // - 30 FPS when window is unfocused (if eco_unfocused enabled)
@@ -2473,13 +2482,51 @@ fn draw_decorative_structures(
     }
 }
 
+/// Whether the pointer is currently captured by the window (see `sync_mouse_lock`).
+static MOUSE_LOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn mouse_locked() -> bool {
+    MOUSE_LOCKED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Locks the mouse to the window while `want` holds. Uses GLFW's captured
+/// ("disabled") cursor, the only kind of confinement every platform supports
+/// (Wayland cannot confine a free cursor). The OS cursor is hidden anyway, the
+/// game draws its own; while captured the virtual position is clamped to the
+/// window each frame, so the cursor stops at the edges and edge-panning works.
+fn sync_mouse_lock(want: bool) {
+    unsafe {
+        let pos = GetMousePosition();
+        if want != mouse_locked() {
+            // raylib recenters the pointer on both calls; keep it where it was.
+            if want {
+                DisableCursor();
+            } else {
+                EnableCursor();
+                HideCursor();
+            }
+            SetMousePosition(pos.x as i32, pos.y as i32);
+            MOUSE_LOCKED.store(want, std::sync::atomic::Ordering::Relaxed);
+        }
+        if want {
+            let max_x = (GetScreenWidth() - 1).max(0) as f32;
+            let max_y = (GetScreenHeight() - 1).max(0) as f32;
+            let p = GetMousePosition();
+            let (cx, cy) = (p.x.clamp(0.0, max_x), p.y.clamp(0.0, max_y));
+            if cx != p.x || cy != p.y {
+                SetMousePosition(cx as i32, cy as i32);
+            }
+        }
+    }
+}
+
 /// Returns true whenever the custom cursor should be rendered:
 /// does NOT wait for GLFW's initial mouse-enter callback, so the cursor is immediately
 /// visible on fresh launch AND right after toggling F11/Borderless Fullscreen!
 #[inline]
 fn should_draw_custom_cursor() -> bool {
     unsafe {
-        if IsCursorOnScreen() {
+        if mouse_locked() || IsCursorOnScreen() {
             return true;
         }
         if !IsWindowFocused() {

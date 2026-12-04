@@ -84,6 +84,7 @@ pub static EN: Locale = Locale {
     set_borderless: "Borderless Fullscreen",
     set_ui_scale: "UI Scale:",
     set_cursor_scale: "Cursor Size:",
+    set_lock_mouse: "Lock Mouse to Window:",
     set_shadows: "Shadows:",
     set_shadow_planar: "Planar Silhouette (High)",
     set_shadow_disc: "Simple Disc (Eco)",

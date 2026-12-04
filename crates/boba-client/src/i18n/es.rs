@@ -84,6 +84,7 @@ pub static ES: Locale = Locale {
     set_borderless: "Completa Sin Bordes",
     set_ui_scale: "Escala Interfaz (UI):",
     set_cursor_scale: "Tamaño del Cursor:",
+    set_lock_mouse: "Bloquear Mouse en Ventana:",
     set_shadows: "Sombras:",
     set_shadow_planar: "Silueta Real (Alta)",
     set_shadow_disc: "Disco Simple (Eco)",

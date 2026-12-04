@@ -14,7 +14,9 @@ use std::ffi::{CStr, c_int};
 use crate::i18n::{Language, Locale};
 use crate::lan_browser::DiscoveredServer;
 use crate::settings::{BindAction, CastMode, GameSettings, KeyBindings, key_name};
-use boba_protocol::{DEFAULT_PORT, LobbyState, MatchPlayerInfo, NetUnit, ServerOptions};
+use boba_protocol::{
+    DEFAULT_PORT, LobbyState, MatchPlayerInfo, NetUnit, ServerOptions, SurrenderStatus, SurrenderVoteInfo,
+};
 use boba_sim::{ChampionId, Team};
 
 const STONE_BG: Color = Color::rgba(34, 30, 26, 238);
@@ -393,6 +395,7 @@ pub enum PauseAction {
     MainMenu,
     SwitchTeam,
     ChangeChampion,
+    Surrender,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2047,7 +2050,8 @@ pub fn draw_scoreboard(fonts: &UiFonts, loc: &Locale, rows: &[ScoreboardRow], ui
 
 /// `team_swap` / `champ_swap`: show "Switch Team" / "Change Champion" (online
 /// match where the host allows it).
-pub fn draw_pause_menu(fonts: &UiFonts, loc: &Locale, ui_scale: f32, team_swap: bool, champ_swap: bool) -> PauseAction {
+/// `surrender`: show "Surrender" (online matches only).
+pub fn draw_pause_menu(fonts: &UiFonts, loc: &Locale, ui_scale: f32, team_swap: bool, champ_swap: bool, surrender: bool) -> PauseAction {
     let sw = unsafe { GetScreenWidth() };
     let sh = unsafe { GetScreenHeight() };
     let mouse = unsafe { GetMousePosition() };
@@ -2060,7 +2064,7 @@ pub fn draw_pause_menu(fonts: &UiFonts, loc: &Locale, ui_scale: f32, team_swap: 
     }
     let pw = sc(330.0);
     let row = sc(52.0);
-    let extra = row * (i32::from(team_swap) + i32::from(champ_swap));
+    let extra = row * (i32::from(team_swap) + i32::from(champ_swap) + i32::from(surrender));
     let ph = sc(240.0) + extra;
     let px = (sw - pw) / 2;
     let py = (sh - ph) / 2;
@@ -2090,13 +2094,88 @@ pub fn draw_pause_menu(fonts: &UiFonts, loc: &Locale, ui_scale: f32, team_swap: 
         }
         oy += row;
     }
-    if team_swap && draw_button(fonts, bx, oy, bw, bh, loc.pause_switch_team, bfs, Color::rgb(52, 62, 86), mouse, clicked) {
-        return PauseAction::SwitchTeam;
+    if team_swap {
+        if draw_button(fonts, bx, oy, bw, bh, loc.pause_switch_team, bfs, Color::rgb(52, 62, 86), mouse, clicked) {
+            return PauseAction::SwitchTeam;
+        }
+        oy += row;
+    }
+    if surrender && draw_button(fonts, bx, oy, bw, bh, loc.pause_surrender, bfs, Color::rgb(70, 46, 70), mouse, clicked) {
+        return PauseAction::Surrender;
     }
     if draw_button(fonts, bx, py + sc(168.0) + extra, bw, bh, loc.pause_main_menu, bfs, Color::rgb(88, 36, 34), mouse, clicked) {
         return PauseAction::MainMenu;
     }
     PauseAction::None
+}
+
+/// Team surrender vote panel (top center) plus short result notices.
+/// `age_secs`: time since the update arrived. Returns `(vote, hovered)`;
+/// `hovered` lets the caller keep clicks on the panel out of the world.
+pub fn draw_surrender_panel(
+    fonts: &UiFonts,
+    loc: &Locale,
+    info: &SurrenderVoteInfo,
+    age_secs: f32,
+    ui_scale: f32,
+) -> (Option<bool>, bool) {
+    const NOTICE_SECS: f32 = 4.0;
+    let pending = info.status == SurrenderStatus::Pending;
+    let left = info.time_ds as f32 / 10.0 - if pending { age_secs } else { 0.0 };
+    if (pending && left <= 0.0) || (!pending && age_secs > NOTICE_SECS) || info.status == SurrenderStatus::Passed {
+        return (None, false);
+    }
+    let sw = unsafe { GetScreenWidth() };
+    let mouse = unsafe { GetMousePosition() };
+    let clicked = unsafe { IsMouseButtonPressed(MOUSE_BUTTON_LEFT) };
+    let s = ui_scale;
+    let sc = |v: f32| (v * s).round() as i32;
+    let pw = sc(380.0);
+    let ph = if pending && !info.you_voted { sc(118.0) } else { sc(72.0) };
+    let px = (sw - pw) / 2;
+    let py = sc(58.0);
+    unsafe {
+        DrawRectangle(px, py, pw, ph, Color::rgba(22, 18, 16, 230));
+        DrawRectangleLines(px, py, pw, ph, BRONZE_HI);
+    }
+    let center = |text: &str, y: i32, size: f32, color: Color, bold: bool| {
+        let w = if bold { fonts.measure_bold(text, size) } else { fonts.measure_medium(text, size) };
+        let x = px as f32 + (pw as f32 - w) * 0.5;
+        if bold {
+            fonts.draw_bold(text, x, y as f32, size, color);
+        } else {
+            fonts.draw_medium(text, x, y as f32, size, color);
+        }
+    };
+    center(loc.surr_title, py + sc(10.0), 18.0 * s, GOLD_TEXT, true);
+    let line = match info.status {
+        SurrenderStatus::Pending => format!(
+            "{} {}   {} {}   ({} {} {} {})   {}s",
+            loc.surr_yes, info.yes, loc.surr_no, info.no, info.needed, loc.surr_of, info.voters, loc.surr_needed,
+            left.ceil() as i32
+        ),
+        SurrenderStatus::Failed => loc.surr_failed.to_string(),
+        _ => {
+            let secs = left.ceil() as i32;
+            format!("{} {}:{:02}", loc.surr_available_in, secs / 60, secs % 60)
+        }
+    };
+    let col = if pending { Color::rgb(228, 220, 204) } else { Color::rgb(255, 140, 110) };
+    center(&line, py + sc(40.0), 15.0 * s, col, false);
+
+    let mut vote = None;
+    if pending && !info.you_voted {
+        let gap = sc(14.0);
+        let bw = (pw - sc(40.0) - gap) / 2;
+        let by = py + ph - sc(46.0);
+        if draw_button(fonts, px + sc(20.0), by, bw, sc(34.0), loc.surr_yes, 16.0 * s, Color::rgb(88, 36, 34), mouse, clicked) {
+            vote = Some(true);
+        }
+        if draw_button(fonts, px + sc(20.0) + bw + gap, by, bw, sc(34.0), loc.surr_no, 16.0 * s, Color::rgb(64, 58, 52), mouse, clicked) {
+            vote = Some(false);
+        }
+    }
+    (vote, rect_hit(px, py, pw, ph, mouse))
 }
 
 /// "Leave match?" confirmation shown before returning to the main menu.

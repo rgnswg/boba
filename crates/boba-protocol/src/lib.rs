@@ -190,6 +190,37 @@ pub enum PlayerCommand {
     /// Mid-match team swap (takes over a bot slot on the other team); ignored
     /// unless `ServerOptions::allow_team_swap`.
     SwitchTeam,
+    /// Surrender vote: `true` = yes (starts a team vote if none is running),
+    /// `false` = no.
+    SurrenderVote(bool),
+}
+
+/// Team surrender vote status, sent only to that team's players.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SurrenderVoteInfo {
+    pub yes: u8,
+    pub no: u8,
+    /// Yes votes required to pass.
+    pub needed: u8,
+    /// Human players on the team (bots do not vote).
+    pub voters: u8,
+    /// Whether the receiving player has already voted.
+    pub you_voted: bool,
+    /// Vote time left (pending) or seconds until surrender is allowed
+    /// (`TooEarly` / `Cooldown`), in deciseconds.
+    pub time_ds: u16,
+    pub status: SurrenderStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SurrenderStatus {
+    Pending,
+    Passed,
+    Failed,
+    /// Request refused: match too young (`time_ds` until allowed).
+    TooEarly,
+    /// Request refused: a vote failed recently (`time_ds` until allowed).
+    Cooldown,
 }
 
 /// Host-controlled match rules. Everything defaults to off.
@@ -269,6 +300,8 @@ pub enum ServerMessage {
     /// Full roster after a player joins, leaves (bot takes over) or swaps.
     /// Appended last: `ServerMessageRef` mirrors the variant order above.
     RosterUpdate(Vec<MatchPlayerInfo>),
+    /// Team-only surrender vote update.
+    SurrenderVote(SurrenderVoteInfo),
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]

@@ -1,7 +1,7 @@
 use boba_net::{NetEvent, NetEventRef, NetHost, PeerHandle};
 use boba_protocol::{
     CHANNEL_RELIABLE, CHANNEL_UNRELIABLE, ClientMessage, LobbyState, MatchPlayerInfo, NUM_CHANNELS,
-    NetProjectile, NetUnit, PingKind, PlayerCommand, ServerMessage, ServerOptions, WorldSnapshot,
+    NetProjectile, NetUnit, PingKind, PlayerCommand, ServerMessage, ServerOptions, SurrenderVoteInfo, WorldSnapshot,
     decode,
     encode_into,
 };
@@ -38,6 +38,8 @@ pub struct NetClient {
     pub roster: Vec<MatchPlayerInfo>,
     /// Host-chosen match rules (mid-match champion / team swaps).
     pub options: ServerOptions,
+    /// Latest team surrender vote update and when it arrived.
+    pub surrender: Option<(SurrenderVoteInfo, Instant)>,
     pub disconnected: bool,
 
     // Reliable combat events, team pings & death recap
@@ -99,6 +101,7 @@ impl NetClient {
             in_match: false,
             roster: Vec::new(),
             options: ServerOptions::default(),
+            surrender: None,
             disconnected: false,
             pending_events: Vec::with_capacity(32),
             pending_pings: Vec::with_capacity(8),
@@ -266,6 +269,7 @@ impl NetClient {
                         self.player_team = team;
                         self.roster = roster;
                         self.options = options;
+                        self.surrender = None;
                         self.in_match = true;
                         self.snapshots.clear();
                         self.render_tick = server_tick as f64;
@@ -290,6 +294,9 @@ impl NetClient {
                     }
                     ServerMessage::DeathRecap(recap) => {
                         self.last_death_recap = Some(recap);
+                    }
+                    ServerMessage::SurrenderVote(info) => {
+                        self.surrender = Some((info, Instant::now()));
                     }
                     ServerMessage::RosterUpdate(roster) => {
                         self.roster = roster;

@@ -4,7 +4,7 @@ use boba_protocol::{
     LanDiscoveryPing, LanDiscoveryPong, LobbySlotInfo, LobbyState, MatchPlayerInfo, MyPlayerState,
     NET_FLAG_ALIVE, NET_FLAG_HIT_FLASH, NET_FLAG_MARKED, NET_FLAG_MOVING, NET_FLAG_STRUCT_INVULN,
     NET_FLAG_TURRET_REINFORCED, NUM_CHANNELS, NetCc, NetChampExtra, NetProjectile, NetRelic,
-    NetTurretExtra, NetUnit, NetZone, PlayerCommand, ServerMessage, ServerOptions, TEAM_SIZE_3V3,
+    NetTurretExtra, NetUnit, NetZone, PlayerCommand, ServerMessage, ServerOptions, SurrenderStatus, SurrenderVoteInfo, TEAM_SIZE_3V3,
     WorldSnapshotRef, decode, encode, encode_combat_events_into, encode_into, encode_snapshot_into,
     quant_angle, quant_height, quant_radius_cm, quant_u16_cm, quant_u16_ds, quant_u16_int,
     quant_vec2_pos,
@@ -70,6 +70,8 @@ pub struct ServerConfig {
     pub options: ServerOptions,
     /// Token of the player who created the server; `None` for dedicated servers.
     pub host_token: Option<u64>,
+    /// Earliest match time (seconds) a team may start a surrender vote.
+    pub surrender_after_secs: f32,
 }
 
 impl ServerConfig {
@@ -79,8 +81,29 @@ impl ServerConfig {
             fill_bots: true,
             options: ServerOptions::default(),
             host_token: None,
+            surrender_after_secs: SURRENDER_AFTER_SECS,
         }
     }
+}
+
+/// Default earliest surrender time: 3:00 of game time.
+pub const SURRENDER_AFTER_SECS: f32 = 180.0;
+/// How long a surrender vote stays open.
+const SURRENDER_VOTE_SECS: f32 = 30.0;
+/// Wait after a failed vote before that team can start another.
+const SURRENDER_COOLDOWN_SECS: f32 = 60.0;
+
+/// Yes votes needed out of `voters` humans: two thirds, rounded up
+/// (1 -> 1, 2 -> 2, 3 -> 2).
+pub fn surrender_votes_needed(voters: usize) -> usize {
+    (voters * 2).div_ceil(3)
+}
+
+/// One team's running surrender vote. Votes are keyed by peer; only peers
+/// still on the team count when tallying.
+struct SurrenderVote {
+    started_at: f32,
+    votes: Vec<(PeerHandle, bool)>,
 }
 
 pub struct EmbeddedServer {
@@ -157,6 +180,14 @@ struct Server {
     lobby_memory: HashMap<u64, (Team, ChampionId)>,
     match_time_secs: f32,
     lobby_dirty: bool,
+    surrender_after_secs: f32,
+    /// Indexed by `team_idx` (Blue 0, Red 1).
+    surrender: [Option<SurrenderVote>; 2],
+    surrender_ready_at: [f32; 2],
+}
+
+fn team_idx(team: Team) -> usize {
+    usize::from(team != Team::Blue)
 }
 
 impl Server {
@@ -178,6 +209,9 @@ impl Server {
             lobby_memory: HashMap::new(),
             match_time_secs: 0.0,
             lobby_dirty: false,
+            surrender_after_secs: config.surrender_after_secs,
+            surrender: [None, None],
+            surrender_ready_at: [0.0; 2],
         }
     }
 
@@ -553,6 +587,117 @@ impl Server {
         }
     }
 
+    // -------------------------------------------------------------- surrender
+
+    fn surrender_vote(&mut self, peer: PeerHandle, yes: bool) {
+        let Some(team) = self.sessions.get(&peer).map(|s| s.team) else { return };
+        if self.world.winner.is_some() {
+            return;
+        }
+        let t = team_idx(team);
+        let now = self.match_time_secs;
+        match &mut self.surrender[t] {
+            Some(vote) => {
+                if !vote.votes.iter().any(|(p, _)| *p == peer) {
+                    vote.votes.push((peer, yes));
+                }
+            }
+            None => {
+                // Only a yes can start a vote; refuse too early or on cooldown.
+                if !yes {
+                    return;
+                }
+                let ready_at = self.surrender_after_secs.max(self.surrender_ready_at[t]);
+                if now < ready_at {
+                    let status = if now < self.surrender_after_secs {
+                        SurrenderStatus::TooEarly
+                    } else {
+                        SurrenderStatus::Cooldown
+                    };
+                    let info = SurrenderVoteInfo {
+                        yes: 0,
+                        no: 0,
+                        needed: 0,
+                        voters: 0,
+                        you_voted: false,
+                        time_ds: ((ready_at - now) * 10.0).ceil() as u16,
+                        status,
+                    };
+                    send_msg_reliable(&mut self.host, peer, &ServerMessage::SurrenderVote(info));
+                    return;
+                }
+                self.log(|| format!("{team:?} started a surrender vote"));
+                self.surrender[t] = Some(SurrenderVote { started_at: now, votes: vec![(peer, true)] });
+            }
+        }
+        self.tally_surrender(team, true);
+    }
+
+    /// Resolves a team's vote (pass, fail or timeout). `announce` sends the
+    /// current tally to the team even if nothing was decided.
+    fn tally_surrender(&mut self, team: Team, announce: bool) {
+        let t = team_idx(team);
+        let Some(vote) = &self.surrender[t] else { return };
+        let voters: Vec<PeerHandle> = self
+            .sessions
+            .iter()
+            .filter(|(_, s)| s.team == team && s.unit_id.is_some())
+            .map(|(p, _)| *p)
+            .collect();
+        let counted = |want: bool| {
+            vote.votes.iter().filter(|(p, v)| *v == want && voters.contains(p)).count()
+        };
+        let (yes, no) = (counted(true), counted(false));
+        let needed = surrender_votes_needed(voters.len());
+        let elapsed = self.match_time_secs - vote.started_at;
+        let status = if voters.is_empty() {
+            SurrenderStatus::Failed
+        } else if yes >= needed {
+            SurrenderStatus::Passed
+        } else if no > voters.len() - needed || elapsed >= SURRENDER_VOTE_SECS {
+            SurrenderStatus::Failed
+        } else {
+            SurrenderStatus::Pending
+        };
+        if status == SurrenderStatus::Pending && !announce {
+            return;
+        }
+        let time_ds = ((SURRENDER_VOTE_SECS - elapsed).max(0.0) * 10.0).ceil() as u16;
+        for &p in &voters {
+            let info = SurrenderVoteInfo {
+                yes: yes as u8,
+                no: no as u8,
+                needed: needed as u8,
+                voters: voters.len() as u8,
+                you_voted: vote.votes.iter().any(|(vp, _)| *vp == p),
+                time_ds,
+                status,
+            };
+            send_msg_reliable(&mut self.host, p, &ServerMessage::SurrenderVote(info));
+        }
+        match status {
+            SurrenderStatus::Passed => {
+                self.log(|| format!("{team:?} surrendered"));
+                self.surrender = [None, None];
+                self.world.surrender(team);
+            }
+            SurrenderStatus::Failed => {
+                self.surrender[t] = None;
+                self.surrender_ready_at[t] = self.match_time_secs + SURRENDER_COOLDOWN_SECS;
+            }
+            _ => {}
+        }
+    }
+
+    /// Per-tick: time out votes and re-check them after players leave.
+    fn update_surrender(&mut self) {
+        for team in [Team::Blue, Team::Red] {
+            if self.surrender[team_idx(team)].is_some() {
+                self.tally_surrender(team, false);
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ lobby
 
     fn on_message(&mut self, peer: PeerHandle, msg: ClientMessage, encode_buf: &mut Vec<u8>) {
@@ -632,6 +777,7 @@ impl Server {
                 match cmd {
                     PlayerCommand::SelectChampion(champ) => self.swap_champion(peer, champ),
                     PlayerCommand::SwitchTeam => self.swap_team(peer),
+                    PlayerCommand::SurrenderVote(yes) => self.surrender_vote(peer, yes),
                     other => apply_player_command(&mut self.world, uid, other),
                 }
             }
@@ -678,6 +824,8 @@ impl Server {
         self.roster.clear();
         self.departed.clear();
         self.match_time_secs = 0.0;
+        self.surrender = [None, None];
+        self.surrender_ready_at = [0.0; 2];
 
         // Sort peers deterministically by slot_id
         let mut ordered: Vec<PeerHandle> = self.sessions.keys().copied().collect();
@@ -902,6 +1050,7 @@ fn run_server_with_host(
                 srv.match_time_secs += FIXED_DT;
                 srv.world.step(FIXED_DT);
                 srv.expire_departed();
+                srv.update_surrender();
 
                 let Server { host, world, sessions, match_time_secs, .. } = &mut srv;
                 let match_time_secs = *match_time_secs;
@@ -1028,7 +1177,7 @@ fn apply_player_command(world: &mut World, uid: UnitId, cmd: PlayerCommand) {
             world.order_cast_spell(uid, slot, target_pos, tid);
         }
         // Membership changes are handled by `Server` (host options, roster).
-        PlayerCommand::SelectChampion(_) | PlayerCommand::SwitchTeam => {}
+        PlayerCommand::SelectChampion(_) | PlayerCommand::SwitchTeam | PlayerCommand::SurrenderVote(_) => {}
     }
 }
 
@@ -1417,6 +1566,8 @@ mod tests {
         lobby: Option<LobbyState>,
         match_started_count: u32,
         cmd_seq: u32,
+        surrender: Option<SurrenderVoteInfo>,
+        winner: Option<Team>,
     }
 
     impl TestClient {
@@ -1435,6 +1586,8 @@ mod tests {
                 lobby: None,
                 match_started_count: 0,
                 cmd_seq: 0,
+                surrender: None,
+                winner: None,
             }
         }
 
@@ -1466,6 +1619,8 @@ mod tests {
                         }
                         Ok(ServerMessage::RosterUpdate(r)) => self.roster = r,
                         Ok(ServerMessage::LobbyUpdate(l)) => self.lobby = Some(l),
+                        Ok(ServerMessage::SurrenderVote(v)) => self.surrender = Some(v),
+                        Ok(ServerMessage::Snapshot(s)) => self.winner = self.winner.or(s.winner),
                         _ => {}
                     },
                     _ => {}
@@ -1659,6 +1814,112 @@ mod tests {
             .slots
             .iter()
             .any(|s| s.name == "Bob" && s.champion == ChampionId::Sylva))));
+        a.leave();
+        b.leave();
+        server.stop();
+    }
+
+    #[test]
+    fn surrender_needs_two_thirds_of_human_teammates() {
+        assert_eq!(surrender_votes_needed(1), 1);
+        assert_eq!(surrender_votes_needed(2), 2);
+        assert_eq!(surrender_votes_needed(3), 2);
+    }
+
+    #[test]
+    fn surrender_refused_before_the_minimum_match_time() {
+        let port = 18787;
+        let mut server = EmbeddedServer::spawn(port, ServerConfig::new("Early")).unwrap();
+        let mut a = TestClient::connect(port, "Alice", 11);
+        assert!(pump(&mut [&mut a], 3.0, |c| c[0].lobby.is_some()));
+        ready_up(&mut a, ChampionId::Mongo);
+        assert!(pump(&mut [&mut a], 6.0, |c| c[0].my_net_id.is_some()));
+        a.command(PlayerCommand::SurrenderVote(true));
+        assert!(pump(&mut [&mut a], 2.0, |c| c[0].surrender.is_some()));
+        assert_eq!(a.surrender.unwrap().status, SurrenderStatus::TooEarly);
+        pump(&mut [&mut a], 0.5, |_| false);
+        assert_eq!(a.winner, None);
+        a.leave();
+        server.stop();
+    }
+
+    #[test]
+    fn team_surrender_vote_passes_when_teammates_agree() {
+        let port = 18788;
+        let mut cfg = ServerConfig::new("Vote");
+        cfg.surrender_after_secs = 0.0;
+        let mut server = EmbeddedServer::spawn(port, cfg).unwrap();
+        let mut a = TestClient::connect(port, "Alice", 11);
+        let mut b = TestClient::connect(port, "Bob", 22);
+        assert!(pump(&mut [&mut a, &mut b], 3.0, |c| c
+            .iter()
+            .all(|x| x.lobby.as_ref().is_some_and(|l| l.slots.iter().filter(|s| !s.is_bot).count() == 2))));
+        // Put both players on the same team.
+        let team_of = |c: &TestClient, name: &str| {
+            c.lobby.as_ref().and_then(|l| l.slots.iter().find(|s| s.name == name).map(|s| s.team))
+        };
+        if team_of(&a, "Alice") != team_of(&a, "Bob") {
+            b.send(&ClientMessage::LobbySwitchTeam);
+            assert!(pump(&mut [&mut a, &mut b], 2.0, |c| team_of(c[0], "Alice") == team_of(c[0], "Bob")));
+        }
+        ready_up(&mut a, ChampionId::Mongo);
+        ready_up(&mut b, ChampionId::Sylva);
+        assert!(pump(&mut [&mut a, &mut b], 6.0, |c| c[0].my_net_id.is_some() && c[1].my_net_id.is_some()));
+        let team = a.my_team.unwrap();
+        assert_eq!(b.my_team, Some(team));
+
+        // Alice starts: 1/2, Bob sees the pending vote and has not voted yet.
+        a.command(PlayerCommand::SurrenderVote(true));
+        assert!(pump(&mut [&mut a, &mut b], 2.0, |c| c[1].surrender.is_some()));
+        let v = b.surrender.unwrap();
+        assert_eq!((v.status, v.yes, v.needed, v.voters, v.you_voted), (SurrenderStatus::Pending, 1, 2, 2, false));
+        pump(&mut [&mut a, &mut b], 0.3, |_| false);
+        assert_eq!(a.winner, None);
+
+        // Bob agrees: vote passes, the enemy team wins.
+        b.command(PlayerCommand::SurrenderVote(true));
+        assert!(pump(&mut [&mut a, &mut b], 2.0, |c| c[0].winner.is_some()));
+        assert_eq!(a.winner, Some(team.enemy()));
+        assert_eq!(b.surrender.unwrap().status, SurrenderStatus::Passed);
+        a.leave();
+        b.leave();
+        server.stop();
+    }
+
+    #[test]
+    fn surrender_vote_fails_on_a_no_and_starts_a_cooldown() {
+        let port = 18789;
+        let mut cfg = ServerConfig::new("Veto");
+        cfg.surrender_after_secs = 0.0;
+        let mut server = EmbeddedServer::spawn(port, cfg).unwrap();
+        let mut a = TestClient::connect(port, "Alice", 11);
+        let mut b = TestClient::connect(port, "Bob", 22);
+        assert!(pump(&mut [&mut a, &mut b], 3.0, |c| c
+            .iter()
+            .all(|x| x.lobby.as_ref().is_some_and(|l| l.slots.iter().filter(|s| !s.is_bot).count() == 2))));
+        let team_of = |c: &TestClient, name: &str| {
+            c.lobby.as_ref().and_then(|l| l.slots.iter().find(|s| s.name == name).map(|s| s.team))
+        };
+        if team_of(&a, "Alice") != team_of(&a, "Bob") {
+            b.send(&ClientMessage::LobbySwitchTeam);
+            assert!(pump(&mut [&mut a, &mut b], 2.0, |c| team_of(c[0], "Alice") == team_of(c[0], "Bob")));
+        }
+        ready_up(&mut a, ChampionId::Mongo);
+        ready_up(&mut b, ChampionId::Sylva);
+        assert!(pump(&mut [&mut a, &mut b], 6.0, |c| c[0].my_net_id.is_some() && c[1].my_net_id.is_some()));
+
+        a.command(PlayerCommand::SurrenderVote(true));
+        assert!(pump(&mut [&mut a, &mut b], 2.0, |c| c[1].surrender.is_some()));
+        b.command(PlayerCommand::SurrenderVote(false));
+        assert!(pump(&mut [&mut a, &mut b], 2.0, |c| c[0]
+            .surrender
+            .is_some_and(|v| v.status == SurrenderStatus::Failed)));
+        // Starting again right away is refused with a cooldown.
+        a.command(PlayerCommand::SurrenderVote(true));
+        assert!(pump(&mut [&mut a, &mut b], 2.0, |c| c[0]
+            .surrender
+            .is_some_and(|v| v.status == SurrenderStatus::Cooldown)));
+        assert_eq!(a.winner, None);
         a.leave();
         b.leave();
         server.stop();

@@ -860,6 +860,16 @@ impl World {
         }
     }
 
+    /// Ends the match with `team` surrendering: the enemy team wins. Call right
+    /// after `step` so the `MatchEnded` event ships with that tick's events.
+    pub fn surrender(&mut self, team: Team) {
+        if self.winner.is_none() {
+            let winner = team.enemy();
+            self.winner = Some(winner);
+            self.events.push(SimEvent::MatchEnded { winner });
+        }
+    }
+
     /// Overwatch-style swap rule: only while dead, or alive on your own fountain
     /// (spawn area). Never out on the lane.
     pub fn can_swap_champion(&self, id: UnitId) -> bool {
@@ -3911,6 +3921,18 @@ mod tests {
         assert!(!u.alive);
         assert_eq!(u.hp, 0.0);
         assert_eq!(u.respawn_timer, 7.0);
+    }
+
+    #[test]
+    fn surrender_gives_enemy_the_win_and_freezes_the_match() {
+        let mut world = World::new(GameMap::aram_bridge());
+        world.step(FIXED_DT);
+        world.surrender(Team::Blue);
+        assert_eq!(world.winner, Some(Team::Red));
+        assert!(world.events.iter().any(|e| matches!(e, SimEvent::MatchEnded { winner: Team::Red })));
+        // A second surrender (other team) cannot flip the result.
+        world.surrender(Team::Red);
+        assert_eq!(world.winner, Some(Team::Red));
     }
 
     #[test]

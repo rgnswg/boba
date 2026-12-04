@@ -56,7 +56,7 @@ use rig::{
 use screens::{
     ConfirmAction, LobbyAction, MainMenuAction, MainMenuState, MenuSubView, PauseAction, PickerAction, ScoreboardRow,
     SettingsAction, SettingsTab, SettingsUiState, build_online_scoreboard, draw_lobby_screen,
-    draw_champion_picker, draw_leave_confirm, draw_main_menu, draw_match_outcome, draw_pause_menu, draw_scoreboard, draw_settings_modal,
+    draw_champion_picker, draw_leave_confirm, draw_main_menu, draw_surrender_panel, draw_match_outcome, draw_pause_menu, draw_scoreboard, draw_settings_modal,
     draw_top_match_banner,
 };
 use settings::{CastMode, GameSettings, NameDisplayMode, ShadowQuality};
@@ -566,6 +566,7 @@ fn main() {
                             fill_bots,
                             options,
                             host_token: Some(settings.client_token),
+                            surrender_after_secs: boba_server::SURRENDER_AFTER_SECS,
                         };
                         match EmbeddedServer::spawn(port, config) {
                             Ok(srv) => {
@@ -2030,6 +2031,19 @@ fn main() {
                     mm_reserved,
                 );
 
+                // Team surrender vote panel (online)
+                if let GameMode::Online { net, .. } = mode
+                    && let Some((info, at)) = net.surrender
+                    && match_winner.is_none()
+                {
+                    let (vote, hovered) =
+                        draw_surrender_panel(&fonts, loc, &info, at.elapsed().as_secs_f32(), ui_scale);
+                    mouse_over_hud_prev |= hovered && !*paused;
+                    if let Some(yes) = vote.filter(|_| !*paused) {
+                        net.send_command(PlayerCommand::SurrenderVote(yes), &shared_map);
+                    }
+                }
+
                 // 4-Way Radial Ping Wheel overlay
                 if let Some((wheel_center, _, _)) = ping_wheel {
                     let sel = pick_ping_wheel_selection(wheel_center, mouse_pos, ui_scale);
@@ -2084,11 +2098,11 @@ fn main() {
                             champ_picker_open = false;
                         }
                     } else {
-                        let (team_swap, champ_swap) = match mode {
-                            GameMode::Online { net, .. } => (net.options.allow_team_swap, net.options.allow_champion_swap),
-                            _ => (false, false),
+                        let (team_swap, champ_swap, online) = match mode {
+                            GameMode::Online { net, .. } => (net.options.allow_team_swap, net.options.allow_champion_swap, true),
+                            _ => (false, false, false),
                         };
-                        match draw_pause_menu(&fonts, loc, ui_scale, team_swap, champ_swap) {
+                        match draw_pause_menu(&fonts, loc, ui_scale, team_swap, champ_swap, online && match_winner.is_none()) {
                             PauseAction::None => {}
                             PauseAction::Resume => {
                                 *paused = false;
@@ -2099,6 +2113,12 @@ fn main() {
                             }
                             PauseAction::MainMenu => leave_confirm_open = true,
                             PauseAction::ChangeChampion => champ_picker_open = true,
+                            PauseAction::Surrender => {
+                                if let GameMode::Online { net, .. } = mode {
+                                    net.send_command(PlayerCommand::SurrenderVote(true), &shared_map);
+                                }
+                                *paused = false;
+                            }
                             PauseAction::SwitchTeam => {
                                 if let GameMode::Online { net, .. } = mode {
                                     net.send_command(PlayerCommand::SwitchTeam, &shared_map);

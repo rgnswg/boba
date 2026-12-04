@@ -355,6 +355,10 @@ pub struct GameSettings {
     pub client_token: u64,
     /// Volume of other players' voices (0 = muted).
     pub voice_volume_pct: u16,
+    pub mic_volume_pct: u16,
+    /// Device names; empty means the system default.
+    pub mic_device: String,
+    pub speaker_device: String,
 }
 
 impl Default for GameSettings {
@@ -382,6 +386,9 @@ impl Default for GameSettings {
             player_name: String::new(),
             client_token: 0,
             voice_volume_pct: 100,
+            mic_volume_pct: 100,
+            mic_device: String::new(),
+            speaker_device: String::new(),
         }
     }
 }
@@ -398,6 +405,7 @@ impl GameSettings {
     pub const CURSOR_SCALE_MIN: u16 = 55;
     pub const CURSOR_SCALE_MAX: u16 = 160;
     pub const VOICE_VOLUME_MAX: u16 = 200;
+    pub const MIC_VOLUME_MAX: u16 = 300;
 
     #[inline]
     pub fn loc(&self) -> &'static Locale {
@@ -520,6 +528,13 @@ impl GameSettings {
                 "key_show_range" => if let Ok(n) = v.parse::<i32>() { s.keys.show_range = n.max(0); },
                 "key_stop" => if let Ok(n) = v.parse::<i32>() { s.keys.stop = n.max(0); },
                 "key_push_to_talk" => if let Ok(n) = v.parse::<i32>() { s.keys.push_to_talk = n.max(0); },
+                "mic_volume_pct" => {
+                    if let Ok(p) = v.parse::<u16>() {
+                        s.mic_volume_pct = p.min(Self::MIC_VOLUME_MAX);
+                    }
+                }
+                "mic_device" => s.mic_device = v.to_string(),
+                "speaker_device" => s.speaker_device = v.to_string(),
                 "voice_volume_pct" => {
                     if let Ok(p) = v.parse::<u16>() {
                         s.voice_volume_pct = p.min(Self::VOICE_VOLUME_MAX);
@@ -564,7 +579,7 @@ impl GameSettings {
     pub fn to_cfg_string(&self) -> String {
         let recents = self.recent_servers.join(",");
         format!(
-            "lang={}\nfps_limit={}\nfps_unlimited={}\nvsync={}\nborderless={}\nui_scale_pct={}\nminimap_scale_pct={}\nminimap_left={}\ncursor_scale_pct={}\nshadows={}\nanimated_env={}\neco_unfocused={}\ncast_q={}\ncast_w={}\ncast_e={}\ncast_r={}\nattack_move_cursor={}\ntco_toggle={}\nminimap_move={}\nname_label={}\nkey_q={}\nkey_w={}\nkey_e={}\nkey_r={}\nkey_attack_move={}\nkey_attack_move_click={}\nkey_tco={}\nkey_show_range={}\nkey_stop={}\nkey_ping_wheel={}\nkey_center_cam={}\nkey_lock_cam={}\nrecent_servers={}\nplayer_name={}\nclient_token={}\nkey_push_to_talk={}\nvoice_volume_pct={}\n",
+            "lang={}\nfps_limit={}\nfps_unlimited={}\nvsync={}\nborderless={}\nui_scale_pct={}\nminimap_scale_pct={}\nminimap_left={}\ncursor_scale_pct={}\nshadows={}\nanimated_env={}\neco_unfocused={}\ncast_q={}\ncast_w={}\ncast_e={}\ncast_r={}\nattack_move_cursor={}\ntco_toggle={}\nminimap_move={}\nname_label={}\nkey_q={}\nkey_w={}\nkey_e={}\nkey_r={}\nkey_attack_move={}\nkey_attack_move_click={}\nkey_tco={}\nkey_show_range={}\nkey_stop={}\nkey_ping_wheel={}\nkey_center_cam={}\nkey_lock_cam={}\nrecent_servers={}\nplayer_name={}\nclient_token={}\nkey_push_to_talk={}\nvoice_volume_pct={}\nmic_volume_pct={}\nmic_device={}\nspeaker_device={}\n",
             self.language.code(),
             self.fps_limit.clamp(Self::FPS_MIN, Self::FPS_MAX),
             u8::from(self.fps_unlimited),
@@ -602,6 +617,9 @@ impl GameSettings {
             self.client_token,
             self.keys.push_to_talk,
             self.voice_volume_pct,
+            self.mic_volume_pct,
+            self.mic_device,
+            self.speaker_device,
         )
     }
 
@@ -652,6 +670,8 @@ mod tests {
         s.player_name = "Daffy =Main=".to_string();
         s.minimap_scale_pct = 135;
         s.voice_volume_pct = 40;
+        s.mic_volume_pct = 150;
+        s.mic_device = "USB Mic = Stereo".to_string();
         s.keys.push_to_talk = 66;
         s.minimap_left = true;
         s.ui_scale_pct = 115;
@@ -661,6 +681,9 @@ mod tests {
         assert_eq!(back.player_name, "Daffy =Main=");
         assert_eq!(back.minimap_scale_pct, 135);
         assert_eq!(back.voice_volume_pct, 40);
+        assert_eq!(back.mic_volume_pct, 150);
+        assert_eq!(back.mic_device, "USB Mic = Stereo");
+        assert_eq!(back.speaker_device, "");
         assert_eq!(back.keys.push_to_talk, 66);
         assert!(back.minimap_left);
         assert_eq!(back.ui_scale_pct, 115);

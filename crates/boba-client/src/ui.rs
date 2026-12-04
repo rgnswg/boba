@@ -957,11 +957,13 @@ pub fn draw_voice_panel(fonts: &UiFonts, loc: &Locale, voice: &VoiceChat, net: &
     let sc = |v: f32| (v * s).round() as i32;
     let x = sc(12.0);
     let mut y = sc(150.0);
-    let mut row = |text: &str, dot: Color| {
+    // The bar is the actual loudness: a name with an empty bar is sending silence.
+    let mut row = |text: &str, dot: Color, level: f32| {
         let w = fonts.measure_bold(text, 14.0 * s) as i32 + sc(34.0);
         unsafe {
             DrawRectangle(x, y, w, sc(24.0), Color::rgba(22, 18, 16, 215));
             DrawRectangleLines(x, y, w, sc(24.0), BRONZE);
+            DrawRectangle(x, y + sc(21.0), (w as f32 * level.sqrt()) as i32, sc(3.0), Color::rgb(86, 206, 108));
             DrawCircle(x + sc(13.0), y + sc(12.0), 5.0 * s, dot);
         }
         fonts.draw_bold(text, (x + sc(25.0)) as f32, (y + sc(4.0)) as f32, 14.0 * s, Color::WHITE);
@@ -969,15 +971,21 @@ pub fn draw_voice_panel(fonts: &UiFonts, loc: &Locale, voice: &VoiceChat, net: &
     };
     if voice.talking() {
         if voice.mic_failed() {
-            row(loc.voice_no_mic, Color::rgb(150, 140, 130));
+            row(loc.voice_no_mic, Color::rgb(150, 140, 130), 0.0);
         } else {
-            row(loc.voice_talking, Color::rgb(240, 70, 60));
+            row(loc.voice_talking, Color::rgb(240, 70, 60), voice.mic_level());
+            if voice.mic_silent() {
+                row(loc.voice_mic_silent, Color::rgb(240, 190, 70), 0.0);
+            }
         }
     }
-    voice.for_each_speaking(|net_id| {
+    if voice.speaker_failed() {
+        row(loc.voice_no_speaker, Color::rgb(150, 140, 130), 0.0);
+    }
+    voice.for_each_speaking(|net_id, level| {
         if let Some(p) = net.roster.iter().find(|r| r.net_id == net_id) {
             let ally = p.team == net.player_team;
-            row(&p.name, if ally { Color::rgb(86, 170, 255) } else { Color::rgb(240, 96, 80) });
+            row(&p.name, if ally { Color::rgb(86, 170, 255) } else { Color::rgb(240, 96, 80) }, level);
         }
     });
 }

@@ -5,7 +5,7 @@
 
 use boba_protocol::{VOICE_FRAME_BYTES, VOICE_FRAME_SAMPLES, VOICE_SAMPLE_RATE};
 use std::collections::VecDeque;
-use std::ffi::{c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -95,6 +95,106 @@ fn decode_frame(frame: &VoiceFrame, mut emit: impl FnMut(i16)) {
     }
 }
 
+// --------------------------------------------------------------- microphone
+
+/// Loudness speech is leveled to (RMS of a 16-bit sample).
+const TARGET_RMS: f32 = 4000.0;
+/// Many microphones pop when they open; that part is silenced.
+const MIC_SETTLE_SAMPLES: usize = VOICE_SAMPLE_RATE as usize / 8;
+/// Below this raw loudness the microphone is considered dead or muted.
+const DEAD_MIC_RMS: f32 = 25.0;
+
+/// Cleans and levels the microphone: removes DC offset and rumble, then brings quiet and loud
+/// microphones to a similar loudness without amplifying background noise between words.
+struct Mic {
+    out: VecDeque<i16>,
+    block: Vec<f32>,
+    hp: [(f32, f32); 2],
+    since_open: usize,
+    noise_floor: f32,
+    agc: f32,
+    user_gain: f32,
+    /// Output loudness of the last block, 0..1, for level meters.
+    level: f32,
+    /// Loudest raw block since the microphone opened.
+    loudest_raw: f32,
+}
+
+impl Default for Mic {
+    fn default() -> Self {
+        Self {
+            out: VecDeque::with_capacity(MAX_MIC_SAMPLES + VOICE_FRAME_SAMPLES),
+            block: Vec::with_capacity(VOICE_FRAME_SAMPLES),
+            hp: [(0.0, 0.0); 2],
+            since_open: 0,
+            noise_floor: 100.0,
+            agc: 1.0,
+            user_gain: 1.0,
+            level: 0.0,
+            loudest_raw: 0.0,
+        }
+    }
+}
+
+impl Mic {
+    /// Called when the microphone opens. The learned gain is kept between key presses.
+    fn reopen(&mut self) {
+        self.out.clear();
+        self.block.clear();
+        self.hp = [(0.0, 0.0); 2];
+        self.since_open = 0;
+        self.level = 0.0;
+        self.loudest_raw = 0.0;
+    }
+
+    fn process(&mut self, pcm: &[i16]) {
+        // One-pole high-pass at about 110 Hz, applied twice.
+        const K: f32 = 0.958;
+        for &s in pcm {
+            let mut x = s as f32;
+            if self.since_open == 0 {
+                self.hp[0].0 = x;
+            }
+            for (prev_in, prev_out) in &mut self.hp {
+                let y = K * (*prev_out + x - *prev_in);
+                *prev_in = x;
+                *prev_out = y;
+                x = y;
+            }
+            self.since_open += 1;
+            self.block.push(if self.since_open > MIC_SETTLE_SAMPLES { x } else { 0.0 });
+            if self.block.len() == VOICE_FRAME_SAMPLES {
+                self.finish_block();
+            }
+        }
+        let excess = self.out.len().saturating_sub(MAX_MIC_SAMPLES);
+        self.out.drain(..excess);
+    }
+
+    fn finish_block(&mut self) {
+        let rms = rms(self.block.iter().copied());
+        if self.since_open > MIC_SETTLE_SAMPLES + VOICE_FRAME_SAMPLES {
+            self.loudest_raw = self.loudest_raw.max(rms);
+            self.noise_floor = (self.noise_floor * 1.005).min(rms).max(5.0);
+            if rms > (self.noise_floor * 3.0).max(60.0) {
+                let wanted = (TARGET_RMS / rms).clamp(0.25, 16.0);
+                self.agc += (wanted - self.agc) * if wanted < self.agc { 0.3 } else { 0.06 };
+            }
+        }
+        let gain = self.agc * self.user_gain;
+        self.level = (rms * gain / 8000.0).min(1.0);
+        for x in self.block.drain(..) {
+            // Soft limiter: loud peaks are rounded off, not clipped.
+            self.out.push_back(((x * gain / 30000.0).tanh() * 30000.0) as i16);
+        }
+    }
+}
+
+fn rms(samples: impl ExactSizeIterator<Item = f32>) -> f32 {
+    let n = samples.len().max(1) as f32;
+    (samples.map(|x| x * x).sum::<f32>() / n).sqrt()
+}
+
 // -------------------------------------------------------------------- mixer
 
 struct Speaker {
@@ -102,6 +202,8 @@ struct Speaker {
     pcm: VecDeque<i16>,
     playing: bool,
     last_heard: Instant,
+    /// Loudness of the last received frame, 0..1.
+    level: f32,
 }
 
 #[derive(Default)]
@@ -118,12 +220,18 @@ impl Mixer {
                 pcm: VecDeque::with_capacity(MAX_BUFFER_SAMPLES + VOICE_FRAME_SAMPLES),
                 playing: false,
                 last_heard: now,
+                level: 0.0,
             });
             self.speakers.len() - 1
         });
         let s = &mut self.speakers[i];
         s.last_heard = now;
-        decode_frame(frame, |v| s.pcm.push_back(v));
+        let mut energy = 0f32;
+        decode_frame(frame, |v| {
+            energy += (v as f32).powi(2);
+            s.pcm.push_back(v);
+        });
+        s.level = ((energy / VOICE_FRAME_SAMPLES as f32).sqrt() / 8000.0).min(1.0);
         if s.pcm.len() > MAX_BUFFER_SAMPLES {
             let excess = s.pcm.len() - PREBUFFER_SAMPLES;
             s.pcm.drain(..excess);
@@ -156,20 +264,31 @@ impl Mixer {
 unsafe extern "C" {
     fn boba_audio_open(
         capture: c_int,
+        name: *const c_char,
         sample_rate: u32,
         cb: extern "C" fn(*mut c_void, *mut i16, *const i16, u32),
         user: *mut c_void,
     ) -> *mut c_void;
+    fn boba_audio_list(capture: c_int, names: *mut [c_char; 256], max: c_int) -> c_int;
     fn boba_audio_start(device: *mut c_void) -> c_int;
     fn boba_audio_stop(device: *mut c_void);
     fn boba_audio_close(device: *mut c_void);
 }
 
+/// Names of the available devices, filled in by the worker thread.
+#[derive(Default, Clone)]
+pub struct DeviceLists {
+    pub mics: Vec<String>,
+    pub speakers: Vec<String>,
+}
+
 #[derive(Default)]
 struct Shared {
-    mic: Mutex<VecDeque<i16>>,
+    mic: Mutex<Mic>,
     mixer: Mutex<Mixer>,
+    devices: Mutex<DeviceLists>,
     mic_failed: AtomicBool,
+    speaker_failed: AtomicBool,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -182,10 +301,7 @@ extern "C" fn on_capture(user: *mut c_void, _out: *mut i16, input: *const i16, f
     }
     // Safety: `user` is the `Shared` kept alive by `Device`, `input` holds `frames` mono samples.
     let (shared, pcm) = unsafe { (&*(user as *const Shared), std::slice::from_raw_parts(input, frames as usize)) };
-    let mut mic = lock(&shared.mic);
-    mic.extend(pcm);
-    let excess = mic.len().saturating_sub(MAX_MIC_SAMPLES);
-    mic.drain(..excess);
+    lock(&shared.mic).process(pcm);
 }
 
 extern "C" fn on_playback(user: *mut c_void, out: *mut i16, _input: *const i16, frames: u32) {
@@ -204,10 +320,13 @@ struct Device {
 }
 
 impl Device {
-    fn open(capture: bool, shared: &Arc<Shared>) -> Option<Self> {
+    /// An empty or unknown `name` opens the system default.
+    fn open(capture: bool, name: &str, shared: &Arc<Shared>) -> Option<Self> {
         let cb = if capture { on_capture } else { on_playback };
         let user = Arc::as_ptr(shared) as *mut c_void;
-        let raw = unsafe { boba_audio_open(capture as c_int, VOICE_SAMPLE_RATE, cb, user) };
+        let name = CString::new(name).ok().filter(|n| !n.is_empty());
+        let name_ptr = name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr());
+        let raw = unsafe { boba_audio_open(capture as c_int, name_ptr, VOICE_SAMPLE_RATE, cb, user) };
         (!raw.is_null()).then(|| Self { raw, _shared: shared.clone() })
     }
 
@@ -225,28 +344,72 @@ impl Drop for Device {
     }
 }
 
+fn list_devices(capture: bool) -> Vec<String> {
+    const MAX: usize = 32;
+    let mut names = [[0 as c_char; 256]; MAX];
+    let n = unsafe { boba_audio_list(capture as c_int, names.as_mut_ptr(), MAX as c_int) };
+    names[..n.clamp(0, MAX as c_int) as usize]
+        .iter()
+        // Safety: the shim always NUL-terminates each name.
+        .map(|n| unsafe { CStr::from_ptr(n.as_ptr()) }.to_string_lossy().into_owned())
+        // PulseAudio lists speaker monitors as microphones; they would send the game's own sound.
+        .filter(|n| !n.is_empty() && !(capture && n.starts_with("Monitor of ")))
+        .collect()
+}
+
 enum Cmd {
     Talk(bool),
     StartPlayback,
+    ListDevices,
+    SelectDevices { mic: String, speaker: String },
 }
 
 /// Opening and starting devices can block for tens of milliseconds, so it never
 /// happens on the render thread. Exits when the `Sender` is dropped.
 fn run_devices(rx: Receiver<Cmd>, shared: Arc<Shared>) {
+    let (mut mic_name, mut speaker_name) = (String::new(), String::new());
     let mut mic: Option<Device> = None;
     let mut speaker: Option<Device> = None;
+    let open_mic = |name: &str| {
+        lock(&shared.mic).reopen();
+        let d = Device::open(true, name, &shared).filter(Device::start);
+        shared.mic_failed.store(d.is_none(), Ordering::Relaxed);
+        d
+    };
+    let open_speaker = |name: &str| {
+        let d = Device::open(false, name, &shared).filter(Device::start);
+        shared.speaker_failed.store(d.is_none(), Ordering::Relaxed);
+        d
+    };
     while let Ok(cmd) = rx.recv() {
         match cmd {
             Cmd::Talk(true) => {
-                lock(&shared.mic).clear();
-                mic = Device::open(true, &shared).filter(Device::start);
-                shared.mic_failed.store(mic.is_none(), Ordering::Relaxed);
+                drop(mic.take());
+                mic = open_mic(&mic_name);
             }
             // Closing (not just pausing) releases the microphone at OS level.
             Cmd::Talk(false) => mic = None,
             Cmd::StartPlayback => {
                 if speaker.is_none() {
-                    speaker = Device::open(false, &shared).filter(Device::start);
+                    speaker = open_speaker(&speaker_name);
+                }
+            }
+            Cmd::ListDevices => {
+                let lists = DeviceLists { mics: list_devices(true), speakers: list_devices(false) };
+                *lock(&shared.devices) = lists;
+            }
+            Cmd::SelectDevices { mic: m, speaker: sp } => {
+                if m != mic_name {
+                    mic_name = m;
+                    if mic.take().is_some() {
+                        mic = open_mic(&mic_name);
+                    }
+                }
+                if sp != speaker_name {
+                    speaker_name = sp;
+                    if speaker.take().is_some() || shared.speaker_failed.load(Ordering::Relaxed) {
+                        speaker = open_speaker(&speaker_name);
+                    }
                 }
             }
         }
@@ -257,6 +420,26 @@ fn run_devices(rx: Receiver<Cmd>, shared: Arc<Shared>) {
 
 // --------------------------------------------------------------- public API
 
+/// Speaker id used for local test sounds (never a real unit).
+const TEST_ID: u32 = u32::MAX;
+const TEST_SECS: f32 = 3.0;
+
+/// Device test: record the microphone, then play it back. Never both at once, so
+/// laptop speakers cannot feed back into the microphone.
+enum AudioTest {
+    Idle,
+    Recording { start: Instant, frames: Vec<VoiceFrame> },
+    Playing { start: Instant, sent: usize, frames: Vec<VoiceFrame> },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum TestStatus {
+    Idle,
+    /// Seconds left to speak.
+    Recording(f32),
+    Playing,
+}
+
 pub struct VoiceChat {
     shared: Arc<Shared>,
     tx: Option<Sender<Cmd>>,
@@ -264,6 +447,8 @@ pub struct VoiceChat {
     talking: bool,
     playback_requested: bool,
     encoder: Adpcm,
+    selected: (String, String),
+    test: AudioTest,
 }
 
 impl VoiceChat {
@@ -275,7 +460,16 @@ impl VoiceChat {
             .name("boba-voice".to_string())
             .spawn(move || run_devices(rx, worker_shared))
             .ok();
-        Self { shared, tx: Some(tx), worker, talking: false, playback_requested: false, encoder: Adpcm::default() }
+        Self {
+            shared,
+            tx: Some(tx),
+            worker,
+            talking: false,
+            playback_requested: false,
+            encoder: Adpcm::default(),
+            selected: Default::default(),
+            test: AudioTest::Idle,
+        }
     }
 
     fn send(&self, cmd: Cmd) {
@@ -302,8 +496,104 @@ impl VoiceChat {
         self.shared.mic_failed.load(Ordering::Relaxed)
     }
 
-    pub fn set_volume_pct(&mut self, pct: u16) {
-        lock(&self.shared.mixer).volume = pct as f32 / 100.0;
+    pub fn speaker_failed(&self) -> bool {
+        self.shared.speaker_failed.load(Ordering::Relaxed)
+    }
+
+    /// Microphone loudness as others hear it, 0..1.
+    pub fn mic_level(&self) -> f32 {
+        if self.talking { lock(&self.shared.mic).level } else { 0.0 }
+    }
+
+    /// The microphone has been open for a while and only delivers silence.
+    pub fn mic_silent(&self) -> bool {
+        let mic = lock(&self.shared.mic);
+        self.talking && mic.since_open > VOICE_SAMPLE_RATE as usize * 3 / 2 && mic.loudest_raw < DEAD_MIC_RMS
+    }
+
+    /// Applies volumes and device choices; cheap enough to call every frame.
+    pub fn configure(&mut self, mic: &str, speaker: &str, mic_volume_pct: u16, volume_pct: u16) {
+        lock(&self.shared.mic).user_gain = mic_volume_pct as f32 / 100.0;
+        lock(&self.shared.mixer).volume = volume_pct as f32 / 100.0;
+        if self.selected.0 != mic || self.selected.1 != speaker {
+            self.selected = (mic.to_string(), speaker.to_string());
+            self.send(Cmd::SelectDevices { mic: mic.to_string(), speaker: speaker.to_string() });
+        }
+    }
+
+    pub fn refresh_devices(&self) {
+        self.send(Cmd::ListDevices);
+    }
+
+    pub fn devices(&self) -> DeviceLists {
+        lock(&self.shared.devices).clone()
+    }
+
+    pub fn start_mic_test(&mut self) {
+        self.set_talking(true);
+        self.test = AudioTest::Recording { start: Instant::now(), frames: Vec::with_capacity(160) };
+    }
+
+    pub fn start_speaker_test(&mut self) {
+        self.stop_test();
+        let mut enc = Adpcm::default();
+        let frames = (0..40)
+            .map(|n| {
+                let pcm = std::array::from_fn(|i| {
+                    let t = (n * VOICE_FRAME_SAMPLES + i) as f32 / VOICE_SAMPLE_RATE as f32;
+                    let hz = if n < 20 { 523.0 } else { 784.0 };
+                    ((t * hz * std::f32::consts::TAU).sin() * 6000.0) as i16
+                });
+                encode_frame(&mut enc, &pcm)
+            })
+            .collect();
+        self.test = AudioTest::Playing { start: Instant::now(), sent: 0, frames };
+    }
+
+    pub fn stop_test(&mut self) {
+        if matches!(self.test, AudioTest::Recording { .. }) {
+            self.set_talking(false);
+        }
+        self.test = AudioTest::Idle;
+    }
+
+    pub fn test_status(&self) -> TestStatus {
+        match &self.test {
+            AudioTest::Idle => TestStatus::Idle,
+            AudioTest::Recording { start, .. } => {
+                TestStatus::Recording((TEST_SECS - start.elapsed().as_secs_f32()).max(0.0))
+            }
+            AudioTest::Playing { .. } => TestStatus::Playing,
+        }
+    }
+
+    /// Advances a running device test; call once per frame.
+    pub fn update_test(&mut self) {
+        match std::mem::replace(&mut self.test, AudioTest::Idle) {
+            AudioTest::Idle => {}
+            AudioTest::Recording { start, mut frames } => {
+                while let Some(f) = self.next_frame() {
+                    frames.push(f);
+                }
+                self.test = if start.elapsed().as_secs_f32() < TEST_SECS {
+                    AudioTest::Recording { start, frames }
+                } else {
+                    self.set_talking(false);
+                    AudioTest::Playing { start: Instant::now(), sent: 0, frames }
+                };
+            }
+            AudioTest::Playing { start, mut sent, frames } => {
+                let due = (start.elapsed().as_millis() / 20) as usize + 1;
+                while sent < due.min(frames.len()) {
+                    self.receive(TEST_ID, &frames[sent]);
+                    sent += 1;
+                }
+                // Stay in this state until the buffered tail has been heard.
+                if due < frames.len() + 10 {
+                    self.test = AudioTest::Playing { start, sent, frames };
+                }
+            }
+        }
     }
 
     /// Next captured frame ready to send, while talking.
@@ -314,10 +604,10 @@ impl VoiceChat {
         let mut pcm = [0i16; VOICE_FRAME_SAMPLES];
         {
             let mut mic = lock(&self.shared.mic);
-            if mic.len() < VOICE_FRAME_SAMPLES {
+            if mic.out.len() < VOICE_FRAME_SAMPLES {
                 return None;
             }
-            for (dst, src) in pcm.iter_mut().zip(mic.drain(..VOICE_FRAME_SAMPLES)) {
+            for (dst, src) in pcm.iter_mut().zip(mic.out.drain(..VOICE_FRAME_SAMPLES)) {
                 *dst = src;
             }
         }
@@ -332,12 +622,12 @@ impl VoiceChat {
         lock(&self.shared.mixer).push(net_id, frame, Instant::now());
     }
 
-    /// Calls `f` with the net id of everyone heard in the last moments.
-    pub fn for_each_speaking(&self, mut f: impl FnMut(u32)) {
+    /// Calls `f` with the net id and loudness (0..1) of everyone heard in the last moments.
+    pub fn for_each_speaking(&self, mut f: impl FnMut(u32, f32)) {
         let now = Instant::now();
         for s in &lock(&self.shared.mixer).speakers {
             if now.duration_since(s.last_heard) < SPEAKING_HOLD {
-                f(s.net_id);
+                f(s.net_id, s.level);
             }
         }
     }
@@ -425,5 +715,59 @@ mod tests {
         m.volume = 0.0;
         m.mix(&mut out, now);
         assert!(out.iter().all(|&v| v == 0));
+    }
+
+    /// Feeds `secs` of a 300 Hz tone with the given amplitude and DC offset, returns the output.
+    fn run_mic(mic: &mut Mic, amplitude: f32, offset: f32, secs: f32) -> Vec<f32> {
+        let mut out = Vec::new();
+        for n in 0..(secs * 50.0) as usize {
+            let pcm: Vec<i16> = (0..VOICE_FRAME_SAMPLES)
+                .map(|i| {
+                    let t = (n * VOICE_FRAME_SAMPLES + i) as f32 / VOICE_SAMPLE_RATE as f32;
+                    // Syllables: 200 ms on, 100 ms off, so the noise floor can be learned.
+                    let on = if t % 0.3 < 0.2 { 1.0 } else { 0.02 };
+                    (offset + (t * 300.0 * std::f32::consts::TAU).sin() * amplitude * on) as i16
+                })
+                .collect();
+            mic.process(&pcm);
+            out.extend(mic.out.drain(..).map(|v| v as f32));
+        }
+        out
+    }
+
+    #[test]
+    fn mic_removes_offset_and_levels_quiet_and_loud_voices() {
+        for (amplitude, offset) in [(500.0, -9000.0), (500.0, 0.0), (20000.0, 0.0)] {
+            let mut mic = Mic::default();
+            let out = run_mic(&mut mic, amplitude, offset, 6.0);
+            let tail = &out[out.len() - VOICE_SAMPLE_RATE as usize * 3 / 2..];
+            let mean = tail.iter().sum::<f32>() / tail.len() as f32;
+            let loud = rms(tail.iter().copied());
+            assert!(mean.abs() < 60.0, "offset left: {mean}");
+            assert!((1800.0..5500.0).contains(&loud), "amplitude {amplitude}: rms {loud}");
+        }
+    }
+
+    #[test]
+    fn mic_does_not_amplify_steady_noise_and_reports_dead_input() {
+        let mut mic = Mic::default();
+        let mut seed = 1u32;
+        for _ in 0..300 {
+            let pcm: Vec<i16> = (0..VOICE_FRAME_SAMPLES)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    ((seed >> 16) as i16) / 100
+                })
+                .collect();
+            mic.process(&pcm);
+        }
+        assert!(mic.agc < 2.0, "noise was amplified by {}", mic.agc);
+        assert!(mic.loudest_raw > DEAD_MIC_RMS);
+
+        mic.reopen();
+        for _ in 0..100 {
+            mic.process(&[0; VOICE_FRAME_SAMPLES]);
+        }
+        assert!(mic.loudest_raw < DEAD_MIC_RMS);
     }
 }

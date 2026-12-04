@@ -13,6 +13,7 @@ use crate::text_edit::TextCursor;
 use std::ffi::{CStr, c_int};
 use crate::i18n::{Language, Locale};
 use crate::lan_browser::DiscoveredServer;
+use crate::voice::{TestStatus, VoiceChat};
 use crate::settings::{BindAction, CastMode, GameSettings, KeyBindings, key_name};
 use boba_protocol::{
     DEFAULT_PORT, LobbyState, MatchPlayerInfo, NetUnit, ServerOptions, SurrenderStatus, SurrenderVoteInfo,
@@ -31,6 +32,7 @@ pub enum SettingsTab {
     Ui,
     Controls,
     Gameplay,
+    Audio,
 }
 
 #[derive(Debug, Clone)]
@@ -493,6 +495,7 @@ const PCT_SLIDER_UI_SCALE: u8 = 0;
 const PCT_SLIDER_MINIMAP: u8 = 1;
 const PCT_SLIDER_CURSOR: u8 = 2;
 const PCT_SLIDER_VOICE: u8 = 3;
+const PCT_SLIDER_MIC: u8 = 4;
 
 /// Value a percent slider currently shows (its pending drag value, if dragging).
 fn pct_slider_value(ui_state: &SettingsUiState, id: u8, value: u16) -> u16 {
@@ -566,6 +569,17 @@ fn draw_pct_slider(
     let lx = (x + w - label_w) as f32 + (label_w as f32 - lw) * 0.5;
     fonts.draw_medium(label, lx, cy as f32 - size * 0.55, size, if dragging { GOLD_TEXT } else { Color::WHITE });
     committed
+}
+
+/// Shortens `text` with "..." until it fits `max_w`.
+fn fit_text(fonts: &UiFonts, text: &str, size: f32, max_w: f32) -> String {
+    let mut out = text.to_string();
+    let mut keep = text.chars().count();
+    while keep > 0 && fonts.measure_bold(&out, size) > max_w {
+        keep -= 1;
+        out = text.chars().take(keep).collect::<String>() + "...";
+    }
+    out
 }
 
 fn draw_button(
@@ -1144,6 +1158,7 @@ pub fn draw_settings_modal(
     fonts: &UiFonts,
     settings: &mut GameSettings,
     ui_state: &mut SettingsUiState,
+    voice: Option<&mut VoiceChat>,
     ui_scale: f32,
 ) -> SettingsAction {
     let sw = unsafe { GetScreenWidth() };
@@ -1215,18 +1230,19 @@ pub fn draw_settings_modal(
     let tw = fonts.measure_bold(loc.settings_title, 22.0 * s);
     fonts.draw_bold(loc.settings_title, px as f32 + (pw as f32 - tw) * 0.5, py as f32 + 12.0 * s, 22.0 * s, GOLD_TEXT);
 
-    // 4 Tabs: GRAPHICS | UI | CONTROLS | GAMEPLAY
+    // 5 Tabs: GRAPHICS | UI | CONTROLS | GAMEPLAY | AUDIO
     let tab_y = py + sc(42.0);
     let tab_h = sc(32.0);
     let tab_gap = sc(8.0);
     let tab_x = px + sc(24.0);
-    let tab_w = (pw - sc(48.0) - tab_gap * 3) / 4;
+    let tab_w = (pw - sc(48.0) - tab_gap * 4) / 5;
 
     for (idx, (tab, lbl)) in [
         (SettingsTab::Graphics, loc.tab_graphics),
         (SettingsTab::Ui, loc.tab_ui),
         (SettingsTab::Controls, loc.tab_controls),
         (SettingsTab::Gameplay, loc.tab_gameplay),
+        (SettingsTab::Audio, loc.tab_audio),
     ]
     .iter()
     .enumerate()
@@ -1239,7 +1255,7 @@ pub fn draw_settings_modal(
             tab_w,
             tab_h,
             lbl,
-            14.5 * s,
+            13.5 * s,
             if ui_state.tab == *tab {
                 Color::rgb(82, 66, 36)
             } else {
@@ -1600,6 +1616,96 @@ pub fn draw_settings_modal(
             }
         }
 
+        SettingsTab::Audio => {
+            let bx = px + sc(216.0);
+            let bw = pw - sc(240.0);
+            let rh = sc(36.0);
+            let step = sc(46.0);
+            let mut ry = tab_y + tab_h + sc(18.0);
+            let label_col = Color::rgb(228, 220, 204);
+            let devices = voice.as_ref().map(|v| v.devices()).unwrap_or_default();
+
+            // 1-2. Devices: click cycles through the system default and every device found
+            for (label, list, chosen) in [
+                (loc.set_mic_device, &devices.mics, &mut settings.mic_device),
+                (loc.set_speaker_device, &devices.speakers, &mut settings.speaker_device),
+            ] {
+                fonts.draw_medium(label, lx, ry as f32 + 9.0 * s, lfs, label_col);
+                let shown = if chosen.is_empty() { loc.set_device_default } else { chosen.as_str() };
+                let shown = fit_text(fonts, shown, 13.0 * s, (bw - sc(16.0)) as f32);
+                if draw_button(fonts, bx, ry, bw, rh, &shown, 13.0 * s, Color::rgb(52, 58, 74), mouse, clicked) {
+                    let next = list.iter().position(|d| d == chosen).map_or(0, |i| i + 1);
+                    *chosen = list.get(next).cloned().unwrap_or_default();
+                    changed = true;
+                    should_save = true;
+                }
+                ry += step;
+            }
+
+            // 3-4. Volumes
+            for (id, label, value, max) in [
+                (PCT_SLIDER_MIC, loc.set_mic_volume, &mut settings.mic_volume_pct, GameSettings::MIC_VOLUME_MAX),
+                (PCT_SLIDER_VOICE, loc.set_voice_volume, &mut settings.voice_volume_pct, GameSettings::VOICE_VOLUME_MAX),
+            ] {
+                fonts.draw_medium(label, lx, ry as f32 + 8.0 * s, lfs, label_col);
+                let lbl = format!("{}%", pct_slider_value(ui_state, id, *value));
+                if let Some(v) = draw_pct_slider(
+                    fonts, ui_state, id, bx, ry, bw, rh, *value, 0, max, &lbl, mouse, clicked, mouse_down, s,
+                ) {
+                    *value = v;
+                    changed = true;
+                    should_save = true;
+                }
+                ry += step;
+            }
+
+            // 5. Tests and live microphone level
+            if let Some(v) = voice {
+                ry += sc(8.0);
+                let status = v.test_status();
+                let half = (pw - sc(60.0)) / 2;
+                let left = px + sc(24.0);
+                let recording = matches!(status, TestStatus::Recording(_));
+                let mic_col = if recording { Color::rgb(150, 48, 40) } else { Color::rgb(46, 82, 54) };
+                if draw_button(fonts, left, ry, half, rh, loc.set_mic_test, bfs, mic_col, mouse, clicked)
+                    && status == TestStatus::Idle
+                {
+                    v.start_mic_test();
+                }
+                if draw_button(fonts, left + half + sc(12.0), ry, half, rh, loc.set_speaker_test, bfs, Color::rgb(46, 66, 94), mouse, clicked)
+                    && status == TestStatus::Idle
+                {
+                    v.start_speaker_test();
+                }
+                ry += step;
+
+                let meter_w = pw - sc(48.0);
+                let level = v.mic_level().sqrt();
+                unsafe {
+                    DrawRectangle(left, ry, meter_w, sc(16.0), Color::rgb(28, 25, 22));
+                    DrawRectangle(left, ry, (meter_w as f32 * level) as i32, sc(16.0), Color::rgb(86, 206, 108));
+                    DrawRectangleLines(left, ry, meter_w, sc(16.0), BRONZE);
+                }
+                ry += sc(24.0);
+
+                let warn = Color::rgb(240, 120, 96);
+                let (text, col) = if v.mic_failed() {
+                    (loc.voice_no_mic.to_string(), warn)
+                } else if v.speaker_failed() {
+                    (loc.voice_no_speaker.to_string(), warn)
+                } else if v.mic_silent() {
+                    (loc.voice_mic_silent.to_string(), warn)
+                } else {
+                    match status {
+                        TestStatus::Recording(left) => (format!("{} {:.0}", loc.set_test_recording, left.ceil()), GOLD_TEXT),
+                        TestStatus::Playing => (loc.set_test_playing.to_string(), GOLD_TEXT),
+                        TestStatus::Idle => (loc.set_test_help.to_string(), Color::rgb(174, 166, 148)),
+                    }
+                };
+                fonts.draw_medium(&text, lx, ry as f32, 13.5 * s, col);
+            }
+        }
+
         SettingsTab::Ui => {
             let bx = px + sc(296.0);
             let bw = pw - sc(320.0);
@@ -1672,19 +1778,6 @@ pub fn draw_settings_modal(
                 GameSettings::CURSOR_SCALE_MIN, GameSettings::CURSOR_SCALE_MAX, &cur_lbl, mouse, clicked, mouse_down, s,
             ) {
                 settings.cursor_scale_pct = v;
-                changed = true;
-                should_save = true;
-            }
-            ry += step;
-
-            // 6. Voice Chat Volume
-            fonts.draw_medium(loc.set_voice_volume, lx, ry as f32 + 8.0 * s, lfs, Color::rgb(228, 220, 204));
-            let voice_lbl = format!("{}%", pct_slider_value(ui_state, PCT_SLIDER_VOICE, settings.voice_volume_pct));
-            if let Some(v) = draw_pct_slider(
-                fonts, ui_state, PCT_SLIDER_VOICE, bx, ry, bw, rh, settings.voice_volume_pct,
-                0, GameSettings::VOICE_VOLUME_MAX, &voice_lbl, mouse, clicked, mouse_down, s,
-            ) {
-                settings.voice_volume_pct = v;
                 changed = true;
                 should_save = true;
             }

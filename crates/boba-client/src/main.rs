@@ -29,7 +29,7 @@ use boba_sim::{
     StructureType, Team, UnitId, UnitKind, World,
 };
 use camera::MobaCamera;
-use voice::VoiceChat;
+use voice::{TestStatus, VoiceChat};
 use ffi::{
     BeginDrawing, BeginMode3D, CAMERA_PERSPECTIVE, Camera3D, ClearBackground, ClearWindowState,
     CloseWindow, Color, DrawLine3D, EndDrawing, EndMode3D, FLAG_MSAA_4X_HINT, FLAG_VSYNC_HINT,
@@ -219,6 +219,7 @@ struct CliArgs {
     sandbox: bool,
     open_settings: bool,
     open_controls: bool,
+    open_audio: bool,
     open_browser: bool,
     show_range: bool,
     name: Option<String>,
@@ -232,6 +233,7 @@ fn parse_cli_args() -> CliArgs {
         sandbox: false,
         open_settings: false,
         open_controls: false,
+        open_audio: false,
         open_browser: false,
         show_range: false,
         name: None,
@@ -260,6 +262,10 @@ fn parse_cli_args() -> CliArgs {
             "--controls" => {
                 out.open_settings = true;
                 out.open_controls = true;
+            }
+            "--audio" => {
+                out.open_settings = true;
+                out.open_audio = true;
             }
             "--browser" => {
                 out.open_browser = true;
@@ -391,6 +397,9 @@ fn main() {
     if cli.open_controls {
         settings_ui.tab = SettingsTab::Controls;
     }
+    if cli.open_audio {
+        settings_ui.tab = SettingsTab::Audio;
+    }
     let mut lan_browser = LanBrowser::new();
     let mut minimap = MinimapRenderer::new(&shared_map);
     let mut tco_toggled = false;
@@ -399,8 +408,10 @@ fn main() {
     let mut mouse_over_hud_prev = false;
     let mut mouse_over_minimap_prev = false;
     let mut recap_expanded = true;
-    // Alive only during an online match; dropping it closes the audio devices.
+    // Alive only during an online match or while the audio settings are open;
+    // dropping it closes the audio devices.
     let mut voice: Option<VoiceChat> = None;
+    let mut audio_tab_was_open = false;
 
     let world_shader = WorldShader::load();
     let fonts = UiFonts::load();
@@ -453,6 +464,34 @@ fn main() {
 
         // Compute responsive UI scale for current window resolution (720p / 1080p / 1440p / 4K)
         let ui_scale = unsafe { settings.effective_ui_scale(GetScreenWidth(), GetScreenHeight()) };
+
+        // Audio settings tab: device list, level meter and tests
+        let audio_tab_open = settings_ui.tab == SettingsTab::Audio
+            && match &screen {
+                AppScreen::MainMenu => menu_state.settings_open,
+                AppScreen::InGame { paused, .. } => *paused && pause_settings_open,
+                _ => false,
+            };
+        if audio_tab_open {
+            let vc = voice.get_or_insert_with(VoiceChat::new);
+            if !audio_tab_was_open {
+                vc.refresh_devices();
+            }
+            vc.update_test();
+        } else if !matches!(&screen, AppScreen::InGame { mode: GameMode::Online { .. }, .. }) {
+            voice = None;
+        } else if let Some(vc) = &mut voice {
+            vc.stop_test();
+        }
+        audio_tab_was_open = audio_tab_open;
+        if let Some(vc) = &mut voice {
+            vc.configure(
+                &settings.mic_device,
+                &settings.speaker_device,
+                settings.mic_volume_pct,
+                settings.voice_volume_pct,
+            );
+        }
 
         // Global display hotkeys (F4 VSync, F11 Borderless Fullscreen)
         unsafe {
@@ -642,7 +681,7 @@ fn main() {
                     let close_via_esc =
                         !settings_ui.is_capturing_key() && unsafe { IsKeyPressed(KEY_ESCAPE) };
                     if close_via_esc
-                        || draw_settings_modal(&fonts, &mut settings, &mut settings_ui, ui_scale)
+                        || draw_settings_modal(&fonts, &mut settings, &mut settings_ui, voice.as_mut(), ui_scale)
                             == SettingsAction::Closed
                     {
                         settings_ui.reset_transient();
@@ -1233,11 +1272,13 @@ fn main() {
                             disconnected_now = true;
                         }
                         let vc = voice.get_or_insert_with(VoiceChat::new);
-                        vc.set_volume_pct(settings.voice_volume_pct);
-                        let talk_key = settings.keys.push_to_talk;
-                        vc.set_talking(!*paused && talk_key != 0 && unsafe { IsKeyDown(talk_key) });
-                        while let Some(frame) = vc.next_frame() {
-                            net.send_voice(&frame);
+                        // A microphone test owns the microphone and is never sent to anyone.
+                        if vc.test_status() == TestStatus::Idle {
+                            let talk_key = settings.keys.push_to_talk;
+                            vc.set_talking(!*paused && talk_key != 0 && unsafe { IsKeyDown(talk_key) });
+                            while let Some(frame) = vc.next_frame() {
+                                net.send_voice(&frame);
+                            }
                         }
                         for (net_id, frame) in net.pending_voice.drain(..) {
                             vc.receive(net_id, &frame);
@@ -2084,7 +2125,7 @@ fn main() {
                     }
                 } else if *paused {
                     if pause_settings_open {
-                        if draw_settings_modal(&fonts, &mut settings, &mut settings_ui, ui_scale)
+                        if draw_settings_modal(&fonts, &mut settings, &mut settings_ui, voice.as_mut(), ui_scale)
                             == SettingsAction::Closed
                         {
                             pause_settings_open = false;

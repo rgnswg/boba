@@ -1,7 +1,8 @@
 use boba_net::{NetEvent, NetEventRef, NetHost, PeerHandle};
 use boba_protocol::{
     CHANNEL_RELIABLE, CHANNEL_UNRELIABLE, ClientMessage, LobbyState, MatchPlayerInfo, NUM_CHANNELS,
-    NetProjectile, NetUnit, PingKind, PlayerCommand, ServerMessage, WorldSnapshot, decode,
+    NetProjectile, NetUnit, PingKind, PlayerCommand, ServerMessage, ServerOptions, WorldSnapshot,
+    decode,
     encode_into,
 };
 use boba_sim::{
@@ -35,6 +36,8 @@ pub struct NetClient {
     pub lobby: Option<LobbyState>,
     pub in_match: bool,
     pub roster: Vec<MatchPlayerInfo>,
+    /// Host-chosen match rules (mid-match champion / team swaps).
+    pub options: ServerOptions,
     pub disconnected: bool,
 
     // Reliable combat events, team pings & death recap
@@ -65,7 +68,13 @@ pub struct NetClient {
 }
 
 impl NetClient {
-    pub fn connect(addr: &str, port: u16, player_name: &str, map: &GameMap) -> Result<Self, String> {
+    pub fn connect(
+        addr: &str,
+        port: u16,
+        player_name: &str,
+        token: u64,
+        map: &GameMap,
+    ) -> Result<Self, String> {
         let mut host = NetHost::new_client(NUM_CHANNELS)?;
         let server = host.connect(addr, port, NUM_CHANNELS)?;
 
@@ -89,6 +98,7 @@ impl NetClient {
             lobby: None,
             in_match: false,
             roster: Vec::new(),
+            options: ServerOptions::default(),
             disconnected: false,
             pending_events: Vec::with_capacity(32),
             pending_pings: Vec::with_capacity(8),
@@ -112,6 +122,7 @@ impl NetClient {
 
         client.send_reliable(&ClientMessage::Hello {
             name: player_name.to_string(),
+            token,
         });
         Ok(client)
     }
@@ -140,6 +151,11 @@ impl NetClient {
 
     pub fn lobby_set_fill_bots(&mut self, enabled: bool) {
         self.send_reliable(&ClientMessage::LobbySetFillBots(enabled));
+    }
+
+    /// Host-only (the server ignores it from anyone else).
+    pub fn lobby_set_options(&mut self, options: ServerOptions) {
+        self.send_reliable(&ClientMessage::LobbySetServerOptions(options));
     }
 
     pub fn send_ping(&mut self, kind: PingKind, pos: Vec2) {
@@ -244,10 +260,12 @@ impl NetClient {
                         team,
                         server_tick,
                         roster,
+                        options,
                     } => {
                         self.player_net_id = Some(player_net_id);
                         self.player_team = team;
                         self.roster = roster;
+                        self.options = options;
                         self.in_match = true;
                         self.snapshots.clear();
                         self.render_tick = server_tick as f64;
@@ -272,6 +290,9 @@ impl NetClient {
                     }
                     ServerMessage::DeathRecap(recap) => {
                         self.last_death_recap = Some(recap);
+                    }
+                    ServerMessage::RosterUpdate(roster) => {
+                        self.roster = roster;
                     }
                     ServerMessage::Pong { client_time_ms, .. } => {
                         let now_ms = self.start_instant.elapsed().as_millis() as u32;

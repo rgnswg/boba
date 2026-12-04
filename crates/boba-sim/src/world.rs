@@ -860,6 +860,26 @@ impl World {
         }
     }
 
+    /// Mid-match champion swap for online play: unlike [`Self::set_champion`]
+    /// (sandbox, full reset) this keeps the unit's HP/mana percentages, and a dead
+    /// unit stays dead with its respawn timer, so swapping never heals or revives.
+    pub fn swap_champion_keep_state(&mut self, id: UnitId, champ: ChampionId) {
+        let Some(u) = self.units.get(id) else { return };
+        if !u.kind.is_champion() {
+            return;
+        }
+        let hp_pct = (u.hp / u.stats.max_hp.max(1.0)).clamp(0.0, 1.0);
+        let mana_pct = (u.mana / u.stats.max_mana.max(1.0)).clamp(0.0, 1.0);
+        let (alive, respawn_timer) = (u.alive, u.respawn_timer);
+        self.set_champion(id, champ);
+        if let Some(u) = self.units.get_mut(id) {
+            u.hp = if alive { (u.stats.max_hp * hp_pct).max(1.0) } else { 0.0 };
+            u.mana = u.stats.max_mana * mana_pct;
+            u.alive = alive;
+            u.respawn_timer = respawn_timer;
+        }
+    }
+
     pub fn find_by_net_id(&self, net_id: u32) -> Option<UnitId> {
         self.units
             .iter()
@@ -3862,6 +3882,53 @@ mod tests {
     use super::*;
     use crate::FIXED_DT;
     use std::time::Instant;
+
+    #[test]
+    fn swap_champion_keep_state_never_heals_or_revives() {
+        let mut world = World::new(GameMap::aram_bridge());
+        let id = world.spawn_champion(ChampionId::Mongo, Team::Blue, Vec2::new(-40.0, -40.0));
+
+        // Alive at 50% HP: keeps 50% of the new champion's max HP.
+        let max = world.units[id].stats.max_hp;
+        world.units[id].hp = max * 0.5;
+        world.swap_champion_keep_state(id, ChampionId::Valkor);
+        let u = &world.units[id];
+        assert_eq!(u.kind, UnitKind::Champion(ChampionId::Valkor));
+        assert!(u.alive);
+        assert!((u.hp / u.stats.max_hp - 0.5).abs() < 1e-3);
+
+        // Dead with 7 s left: stays dead with the same timer.
+        world.units[id].alive = false;
+        world.units[id].hp = 0.0;
+        world.units[id].respawn_timer = 7.0;
+        world.swap_champion_keep_state(id, ChampionId::Sylva);
+        let u = &world.units[id];
+        assert_eq!(u.kind, UnitKind::Champion(ChampionId::Sylva));
+        assert!(!u.alive);
+        assert_eq!(u.hp, 0.0);
+        assert_eq!(u.respawn_timer, 7.0);
+    }
+
+    #[test]
+    fn releasing_a_human_unit_hands_it_to_the_bot_ai() {
+        let mut world = World::new(GameMap::aram_bridge());
+        world.spawn_map_objectives();
+        world.sparring_ai = true;
+        let spawn = world.map.blue_spawns[0];
+        let id = world.spawn_champion(ChampionId::Mongo, Team::Blue, spawn);
+        world.human_units.push(id);
+        for _ in 0..120 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[id].pos.distance(spawn) < 0.01, "human-controlled unit must not move by itself");
+
+        // Player leaves: removing it from human_units lets the AI drive it.
+        world.human_units.retain(|&h| h != id);
+        for _ in 0..600 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[id].pos.distance(spawn) > 1.0, "bot AI should take over the released unit");
+    }
 
     #[test]
     fn champion_respawn_scales_with_game_time_and_caps() {

@@ -4,7 +4,7 @@ use boba_protocol::{
     LanDiscoveryPing, LanDiscoveryPong, LobbySlotInfo, LobbyState, MatchPlayerInfo, MyPlayerState,
     NET_FLAG_ALIVE, NET_FLAG_HIT_FLASH, NET_FLAG_MARKED, NET_FLAG_MOVING, NET_FLAG_STRUCT_INVULN,
     NET_FLAG_TURRET_REINFORCED, NUM_CHANNELS, NetCc, NetChampExtra, NetProjectile, NetRelic,
-    NetTurretExtra, NetUnit, NetZone, PlayerCommand, ServerMessage, TEAM_SIZE_3V3,
+    NetTurretExtra, NetUnit, NetZone, PlayerCommand, ServerMessage, ServerOptions, TEAM_SIZE_3V3,
     WorldSnapshotRef, decode, encode, encode_combat_events_into, encode_into, encode_snapshot_into,
     quant_angle, quant_height, quant_radius_cm, quant_u16_cm, quant_u16_ds, quant_u16_int,
     quant_vec2_pos,
@@ -29,16 +29,58 @@ enum MatchPhase {
     InGame,
 }
 
+/// With bots off, a disconnected player's champion stands idle this long
+/// (match seconds) waiting for them to reconnect before it is removed.
+const RECONNECT_HOLD_SECS: f32 = 60.0;
+
+const STARTERS: [ChampionId; 3] = [ChampionId::Mongo, ChampionId::Sylva, ChampionId::Valkor];
+const BOT_POOL: [ChampionId; 3] = [ChampionId::Valkor, ChampionId::Sylva, ChampionId::Mongo];
+
 struct PeerSession {
     slot_id: u32,
+    /// Client identity from `Hello` (0 = unknown, never matches anything).
+    token: u64,
     name: String,
     team: Team,
     champion: ChampionId,
     ready: bool,
+    /// `Hello` received. Mid-match joiners are only placed after it, so a
+    /// reconnecting player can be matched to their old champion.
+    greeted: bool,
     unit_id: Option<UnitId>,
     net_id: u32,
     last_cmd_seq: u32,
     ping_timestamps: VecDeque<Instant>,
+}
+
+/// A player who left mid-match. Their champion stays in the world (bot-driven,
+/// or idle when bots are off) so the same token can reclaim it.
+struct DepartedPlayer {
+    token: u64,
+    unit_id: UnitId,
+    left_at_secs: f32,
+}
+
+/// Server settings fixed at creation. Only the host (if any) may change
+/// `fill_bots` and `options` afterwards, and only in the lobby.
+#[derive(Debug, Clone)]
+pub struct ServerConfig {
+    pub server_name: String,
+    pub fill_bots: bool,
+    pub options: ServerOptions,
+    /// Token of the player who created the server; `None` for dedicated servers.
+    pub host_token: Option<u64>,
+}
+
+impl ServerConfig {
+    pub fn new(server_name: impl Into<String>) -> Self {
+        Self {
+            server_name: server_name.into(),
+            fill_bots: true,
+            options: ServerOptions::default(),
+            host_token: None,
+        }
+    }
 }
 
 pub struct EmbeddedServer {
@@ -49,19 +91,19 @@ pub struct EmbeddedServer {
 }
 
 impl EmbeddedServer {
-    pub fn spawn(port: u16, server_name: impl Into<String>) -> Result<Self, String> {
-        let server_name = sanitize_server_name(&server_name.into());
+    pub fn spawn(port: u16, mut config: ServerConfig) -> Result<Self, String> {
+        config.server_name = sanitize_server_name(&config.server_name);
         // Bind eagerly on caller thread so port-bind errors are returned immediately!
         let host = NetHost::bind_server(port, MAX_PEERS, NUM_CHANNELS)?;
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = stop.clone();
-        let name_bg = server_name.clone();
+        let server_name = config.server_name.clone();
 
         // Safety: NetHost is exclusively owned by the server thread once moved in.
         let handle = std::thread::Builder::new()
             .name(format!("boba-server-{port}"))
             .spawn(move || {
-                run_server_with_host(host, port, name_bg, stop_bg, true);
+                run_server_with_host(host, port, config, stop_bg, true);
             })
             .map_err(|e| format!("Failed to spawn embedded server thread: {e}"))?;
 
@@ -87,43 +129,682 @@ impl Drop for EmbeddedServer {
     }
 }
 
-pub fn run_dedicated_server(port: u16, server_name: impl Into<String>) {
-    let server_name = sanitize_server_name(&server_name.into());
+pub fn run_dedicated_server(port: u16, mut config: ServerConfig) {
+    config.server_name = sanitize_server_name(&config.server_name);
     let host = NetHost::bind_server(port, MAX_PEERS, NUM_CHANNELS)
         .expect("Failed to start ENet server");
     let stop = Arc::new(AtomicBool::new(false));
-    run_server_with_host(host, port, server_name, stop, false);
+    run_server_with_host(host, port, config, stop, false);
+}
+
+/// Session, lobby and match-membership state. Snapshot encoding stays in the
+/// tick loop; everything about who controls which champion lives here.
+struct Server {
+    host: NetHost,
+    server_name: String,
+    host_token: Option<u64>,
+    quiet: bool,
+    phase: MatchPhase,
+    fill_bots: bool,
+    options: ServerOptions,
+    countdown: Option<f32>,
+    next_slot_id: u32,
+    sessions: HashMap<PeerHandle, PeerSession>,
+    world: World,
+    roster: Vec<MatchPlayerInfo>,
+    departed: Vec<DepartedPlayer>,
+    /// Lobby picks of players who left the lobby, restored if they come back.
+    lobby_memory: HashMap<u64, (Team, ChampionId)>,
+    match_time_secs: f32,
+    lobby_dirty: bool,
+}
+
+impl Server {
+    fn new(host: NetHost, config: ServerConfig, quiet: bool) -> Self {
+        Self {
+            host,
+            server_name: config.server_name,
+            host_token: config.host_token.filter(|&t| t != 0),
+            quiet,
+            phase: MatchPhase::Lobby,
+            fill_bots: config.fill_bots,
+            options: config.options,
+            countdown: None,
+            next_slot_id: 1,
+            sessions: HashMap::new(),
+            world: World::new(GameMap::aram_bridge()),
+            roster: Vec::new(),
+            departed: Vec::new(),
+            lobby_memory: HashMap::new(),
+            match_time_secs: 0.0,
+            lobby_dirty: false,
+        }
+    }
+
+    fn log(&self, msg: impl FnOnce() -> String) {
+        if !self.quiet {
+            println!("[BOBA-SERVER] {}", msg());
+        }
+    }
+
+    fn is_host(&self, peer: PeerHandle) -> bool {
+        match (self.host_token, self.sessions.get(&peer)) {
+            (Some(t), Some(s)) => s.token == t,
+            _ => false,
+        }
+    }
+
+    // ---------------------------------------------------------------- connect
+
+    fn on_connect(&mut self, peer: PeerHandle) {
+        let slot_id = self.next_slot_id;
+        self.next_slot_id += 1;
+        let (blue_n, red_n) = team_counts(&self.sessions);
+        let team = if blue_n <= red_n { Team::Blue } else { Team::Red };
+        self.sessions.insert(
+            peer,
+            PeerSession {
+                slot_id,
+                token: 0,
+                name: format!("Player {slot_id}"),
+                team,
+                champion: STARTERS[(slot_id as usize - 1) % STARTERS.len()],
+                ready: false,
+                greeted: false,
+                unit_id: None,
+                net_id: 0,
+                last_cmd_seq: 0,
+                ping_timestamps: VecDeque::with_capacity(8),
+            },
+        );
+        send_msg_reliable(
+            &mut self.host,
+            peer,
+            &ServerMessage::Welcome {
+                player_slot_id: slot_id,
+                team,
+                server_tick: self.world.tick,
+            },
+        );
+        if self.phase == MatchPhase::Lobby {
+            self.countdown = None;
+            self.lobby_dirty = true;
+        }
+        self.log(|| format!("Peer connected slot={slot_id} ({}/{MAX_PEERS})", self.sessions.len()));
+    }
+
+    fn on_hello(&mut self, peer: PeerHandle, name: &str, token: u64) {
+        // Same identity already connected (e.g. client crashed and ENet has not
+        // timed the old peer out yet): drop the stale session first.
+        if token != 0 {
+            let stale: Vec<PeerHandle> = self
+                .sessions
+                .iter()
+                .filter(|(p, s)| **p != peer && s.token == token)
+                .map(|(p, _)| *p)
+                .collect();
+            for old in stale {
+                self.on_disconnect(old);
+                self.host.disconnect(old);
+            }
+        }
+
+        let clean = sanitize_name(name);
+        let (blue_n, red_n) = team_counts(&self.sessions);
+        let Some(s) = self.sessions.get_mut(&peer) else { return };
+        if !clean.is_empty() {
+            s.name = clean;
+        }
+        s.token = token;
+        s.greeted = true;
+
+        match self.phase {
+            MatchPhase::Lobby => {
+                if let Some(&(team, champ)) = self.lobby_memory.get(&token) {
+                    s.champion = champ;
+                    // Restore the old team only if it has room (this session is
+                    // currently counted on `s.team`).
+                    let room = match team {
+                        Team::Blue => blue_n - usize::from(s.team == Team::Blue) < TEAM_SIZE_3V3,
+                        Team::Red => red_n - usize::from(s.team == Team::Red) < TEAM_SIZE_3V3,
+                        Team::Neutral => false,
+                    };
+                    if room {
+                        s.team = team;
+                    }
+                }
+                self.lobby_dirty = true;
+            }
+            MatchPhase::InGame => {
+                if s.unit_id.is_none() && !self.place_in_match(peer) {
+                    self.log(|| "Match full of human players, refusing join".to_string());
+                    self.sessions.remove(&peer);
+                    self.host.disconnect(peer);
+                }
+            }
+        }
+    }
+
+    fn on_disconnect(&mut self, peer: PeerHandle) {
+        let Some(sess) = self.sessions.remove(&peer) else { return };
+        match self.phase {
+            MatchPhase::Lobby => {
+                if sess.token != 0 {
+                    self.lobby_memory.insert(sess.token, (sess.team, sess.champion));
+                }
+                self.countdown = None;
+                self.lobby_dirty = true;
+            }
+            MatchPhase::InGame => {
+                if let Some(uid) = sess.unit_id {
+                    if sess.token == 0 && !self.fill_bots {
+                        // Nobody can reclaim it and no bot can drive it.
+                        self.remove_champion(uid);
+                    } else {
+                        self.release_to_bot(uid);
+                        if sess.token != 0 {
+                            self.departed.push(DepartedPlayer {
+                                token: sess.token,
+                                unit_id: uid,
+                                left_at_secs: self.match_time_secs,
+                            });
+                        }
+                    }
+                    self.broadcast_roster(None);
+                }
+            }
+        }
+        self.log(|| format!("Peer disconnected slot={} ({}/{MAX_PEERS})", sess.slot_id, self.sessions.len()));
+
+        // Return to a fresh Lobby when all humans leave.
+        if self.sessions.is_empty() && self.phase == MatchPhase::InGame {
+            self.phase = MatchPhase::Lobby;
+            self.world = World::new(GameMap::aram_bridge());
+            self.roster.clear();
+            self.departed.clear();
+            self.match_time_secs = 0.0;
+            self.log(|| "Match empty, reset to Lobby.".to_string());
+        }
+    }
+
+    // ------------------------------------------------------- match membership
+
+    /// Champion units on `team` that no human controls, in deterministic order.
+    fn bot_units(&self, team: Team, reserved: bool) -> Option<UnitId> {
+        self.world
+            .units
+            .iter()
+            .filter(|(id, u)| {
+                u.team == team && u.kind.is_champion() && !self.world.human_units.contains(id)
+            })
+            .map(|(id, _)| id)
+            .find(|id| self.departed.iter().any(|d| d.unit_id == *id) == reserved)
+    }
+
+    fn champion_count(&self, team: Team) -> usize {
+        self.world
+            .units
+            .values()
+            .filter(|u| u.team == team && u.kind.is_champion())
+            .count()
+    }
+
+    fn human_count(&self, team: Team) -> usize {
+        self.sessions
+            .values()
+            .filter(|s| s.unit_id.is_some() && s.team == team)
+            .count()
+    }
+
+    /// Puts a greeted session into the running match. Order: reclaim own
+    /// champion, take a free bot, spawn into a team with room, and last take a
+    /// champion still reserved for a disconnected player. Returns false if full.
+    fn place_in_match(&mut self, peer: PeerHandle) -> bool {
+        let Some(token) = self.sessions.get(&peer).map(|s| s.token) else { return false };
+        if token != 0 {
+            if let Some(i) = self.departed.iter().position(|d| d.token == token) {
+                let d = self.departed.remove(i);
+                if self.world.units.contains_key(d.unit_id) && !self.world.human_units.contains(&d.unit_id) {
+                    self.take_over(peer, d.unit_id);
+                    return true;
+                }
+            }
+        }
+
+        let order = if self.human_count(Team::Blue) <= self.human_count(Team::Red) {
+            [Team::Blue, Team::Red]
+        } else {
+            [Team::Red, Team::Blue]
+        };
+        for team in order {
+            if let Some(uid) = self.bot_units(team, false) {
+                self.take_over(peer, uid);
+                return true;
+            }
+        }
+        for team in order {
+            if self.champion_count(team) < TEAM_SIZE_3V3 {
+                self.spawn_for(peer, team);
+                return true;
+            }
+        }
+        for team in order {
+            if let Some(uid) = self.bot_units(team, true) {
+                self.take_over(peer, uid);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Gives `peer` control of an existing champion and tells everyone.
+    fn take_over(&mut self, peer: PeerHandle, uid: UnitId) {
+        self.departed.retain(|d| d.unit_id != uid);
+        if !self.world.human_units.contains(&uid) {
+            self.world.human_units.push(uid);
+        }
+        self.world.order_stop(uid);
+        let (team, net_id, champion) = {
+            let u = &self.world.units[uid];
+            let champ = match u.kind {
+                boba_sim::UnitKind::Champion(c) => c,
+                _ => ChampionId::Mongo,
+            };
+            (u.team, u.net_id, champ)
+        };
+        let Some(s) = self.sessions.get_mut(&peer) else { return };
+        s.unit_id = Some(uid);
+        s.net_id = net_id;
+        s.team = team;
+        s.champion = champion;
+        s.last_cmd_seq = 0;
+        let info = MatchPlayerInfo { net_id, name: s.name.clone(), team, champion, is_bot: false };
+        match self.roster.iter_mut().find(|r| r.net_id == net_id) {
+            Some(r) => *r = info,
+            None => self.roster.push(info),
+        }
+        self.send_match_started(peer);
+        self.broadcast_roster(Some(peer));
+        self.log(|| format!("Player took control of net_id={net_id} ({team:?})"));
+    }
+
+    /// Spawns a new champion for `peer` on `team` and gives them control.
+    fn spawn_for(&mut self, peer: PeerHandle, team: Team) {
+        let Some(champ) = self.sessions.get(&peer).map(|s| s.champion) else { return };
+        let idx = self.champion_count(team);
+        let spawn = pick_spawn(&self.world.map, team, idx);
+        let uid = self.world.spawn_champion(champ, team, spawn);
+        self.take_over(peer, uid);
+    }
+
+    /// The human controlling `uid` leaves it: the bot AI drives it from now on
+    /// (when bots are off it stands idle). Same champion, level, HP and spot.
+    fn release_to_bot(&mut self, uid: UnitId) {
+        self.world.human_units.retain(|&h| h != uid);
+        let Some(u) = self.world.units.get(uid) else { return };
+        let net_id = u.net_id;
+        if let Some(r) = self.roster.iter_mut().find(|r| r.net_id == net_id) {
+            r.name = format!("{} (Bot)", r.champion.meta().name);
+            r.is_bot = true;
+        }
+    }
+
+    fn remove_champion(&mut self, uid: UnitId) {
+        self.world.human_units.retain(|&h| h != uid);
+        if let Some(u) = self.world.units.get(uid) {
+            let net_id = u.net_id;
+            self.roster.retain(|r| r.net_id != net_id);
+        }
+        self.departed.retain(|d| d.unit_id != uid);
+        self.world.remove_unit(uid);
+    }
+
+    /// Mid-match champion swap (host option). Never heals or revives.
+    fn swap_champion(&mut self, peer: PeerHandle, champ: ChampionId) {
+        if !self.options.allow_champion_swap {
+            return;
+        }
+        let Some(s) = self.sessions.get_mut(&peer) else { return };
+        let Some(uid) = s.unit_id else { return };
+        if s.champion == champ {
+            return;
+        }
+        s.champion = champ;
+        let net_id = s.net_id;
+        self.world.swap_champion_keep_state(uid, champ);
+        if let Some(r) = self.roster.iter_mut().find(|r| r.net_id == net_id) {
+            r.champion = champ;
+        }
+        self.broadcast_roster(None);
+    }
+
+    /// Mid-match team swap (host option): take a bot on the other team (or
+    /// spawn there if it has room). The old champion goes to a bot, or is
+    /// removed when bots are off. Refused if the other team is full of humans.
+    fn swap_team(&mut self, peer: PeerHandle) {
+        if !self.options.allow_team_swap {
+            return;
+        }
+        let Some((old_uid, team)) = self.sessions.get(&peer).and_then(|s| Some((s.unit_id?, s.team))) else {
+            return;
+        };
+        let other = match team {
+            Team::Blue => Team::Red,
+            _ => Team::Blue,
+        };
+        let target = self.bot_units(other, false).or_else(|| self.bot_units(other, true));
+        let has_room = self.champion_count(other) < TEAM_SIZE_3V3;
+        if target.is_none() && !has_room {
+            return;
+        }
+        if self.fill_bots {
+            self.release_to_bot(old_uid);
+        } else {
+            self.remove_champion(old_uid);
+        }
+        match target {
+            Some(uid) => self.take_over(peer, uid),
+            None => self.spawn_for(peer, other),
+        }
+    }
+
+    /// With bots off, idle champions of players who never came back are removed.
+    fn expire_departed(&mut self) {
+        if self.fill_bots {
+            return;
+        }
+        let now = self.match_time_secs;
+        let expired: Vec<UnitId> = self
+            .departed
+            .iter()
+            .filter(|d| now - d.left_at_secs >= RECONNECT_HOLD_SECS)
+            .map(|d| d.unit_id)
+            .collect();
+        if expired.is_empty() {
+            return;
+        }
+        for uid in expired {
+            self.remove_champion(uid);
+        }
+        self.broadcast_roster(None);
+    }
+
+    fn send_match_started(&mut self, peer: PeerHandle) {
+        let Some(s) = self.sessions.get(&peer) else { return };
+        let msg = ServerMessage::MatchStarted {
+            player_net_id: s.net_id,
+            team: s.team,
+            server_tick: self.world.tick,
+            roster: self.roster.clone(),
+            options: self.options,
+        };
+        send_msg_reliable(&mut self.host, peer, &msg);
+    }
+
+    /// Sends the roster to every in-match player (optionally skipping one who
+    /// just got it inside `MatchStarted`).
+    fn broadcast_roster(&mut self, except: Option<PeerHandle>) {
+        let Ok(bytes) = encode(&ServerMessage::RosterUpdate(self.roster.clone())) else { return };
+        for (&peer, s) in &self.sessions {
+            if s.unit_id.is_some() && Some(peer) != except {
+                self.host.send_reliable(peer, CHANNEL_RELIABLE, &bytes);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ lobby
+
+    fn on_message(&mut self, peer: PeerHandle, msg: ClientMessage, encode_buf: &mut Vec<u8>) {
+        match msg {
+            ClientMessage::Ping { client_time_ms } => {
+                let pong = ServerMessage::Pong { client_time_ms, server_tick: self.world.tick };
+                if encode_into(&pong, encode_buf).is_ok() {
+                    self.host.send_unreliable_sequenced(peer, CHANNEL_UNRELIABLE, encode_buf);
+                }
+            }
+            ClientMessage::Hello { name, token } => self.on_hello(peer, &name, token),
+            ClientMessage::LobbySelectChampion(champ) => {
+                if self.phase == MatchPhase::Lobby {
+                    if let Some(s) = self.sessions.get_mut(&peer) {
+                        s.champion = champ;
+                        s.ready = false;
+                    }
+                    self.countdown = None;
+                    self.lobby_dirty = true;
+                }
+            }
+            ClientMessage::LobbySwitchTeam => {
+                if self.phase == MatchPhase::Lobby {
+                    let (blue_n, red_n) = team_counts(&self.sessions);
+                    if let Some(s) = self.sessions.get_mut(&peer) {
+                        match s.team {
+                            Team::Blue if red_n < TEAM_SIZE_3V3 => {
+                                s.team = Team::Red;
+                                s.ready = false;
+                            }
+                            Team::Red if blue_n < TEAM_SIZE_3V3 => {
+                                s.team = Team::Blue;
+                                s.ready = false;
+                            }
+                            _ => {}
+                        }
+                    }
+                    self.countdown = None;
+                    self.lobby_dirty = true;
+                }
+            }
+            ClientMessage::LobbyToggleReady => {
+                if self.phase == MatchPhase::Lobby {
+                    if let Some(s) = self.sessions.get_mut(&peer) {
+                        s.ready = !s.ready;
+                    }
+                    self.countdown = if !self.sessions.is_empty() && self.sessions.values().all(|s| s.ready) {
+                        Some(2.5)
+                    } else {
+                        None
+                    };
+                    self.lobby_dirty = true;
+                }
+            }
+            ClientMessage::LobbySetFillBots(enabled) => {
+                if self.phase == MatchPhase::Lobby && self.is_host(peer) {
+                    self.fill_bots = enabled;
+                    self.lobby_dirty = true;
+                }
+            }
+            ClientMessage::LobbySetServerOptions(options) => {
+                if self.phase == MatchPhase::Lobby && self.is_host(peer) {
+                    self.options = options;
+                    self.lobby_dirty = true;
+                }
+            }
+            ClientMessage::Command { seq, cmd } => {
+                if self.phase != MatchPhase::InGame {
+                    return;
+                }
+                let Some(sess) = self.sessions.get_mut(&peer) else { return };
+                let Some(uid) = sess.unit_id else { return };
+                if seq <= sess.last_cmd_seq {
+                    return;
+                }
+                sess.last_cmd_seq = seq;
+                match cmd {
+                    PlayerCommand::SelectChampion(champ) => self.swap_champion(peer, champ),
+                    PlayerCommand::SwitchTeam => self.swap_team(peer),
+                    other => apply_player_command(&mut self.world, uid, other),
+                }
+            }
+            ClientMessage::SendPing { kind, pos } => {
+                if self.phase != MatchPhase::InGame {
+                    return;
+                }
+                let now_i = Instant::now();
+                let relay_info = self.sessions.get_mut(&peer).and_then(|sess| {
+                    while sess
+                        .ping_timestamps
+                        .front()
+                        .is_some_and(|&t| now_i.duration_since(t) > Duration::from_secs(6))
+                    {
+                        sess.ping_timestamps.pop_front();
+                    }
+                    if sess.ping_timestamps.len() >= 5 || sess.unit_id.is_none() {
+                        return None;
+                    }
+                    sess.ping_timestamps.push_back(now_i);
+                    Some((sess.net_id, sess.team))
+                });
+                if let Some((sender_net_id, team)) = relay_info {
+                    let pmsg = ServerMessage::TeamPing { sender_net_id, team, kind, pos };
+                    let targets: Vec<PeerHandle> = self
+                        .sessions
+                        .iter()
+                        .filter(|(_, s)| s.team == team && s.unit_id.is_some())
+                        .map(|(p, _)| *p)
+                        .collect();
+                    for p in targets {
+                        send_msg_reliable(&mut self.host, p, &pmsg);
+                    }
+                }
+            }
+        }
+    }
+
+    fn start_match(&mut self) {
+        self.world = World::new(GameMap::aram_bridge());
+        self.world.spawn_map_objectives();
+        self.world.enable_waves = true;
+        self.world.sparring_ai = self.fill_bots;
+        self.roster.clear();
+        self.departed.clear();
+        self.match_time_secs = 0.0;
+
+        // Sort peers deterministically by slot_id
+        let mut ordered: Vec<PeerHandle> = self.sessions.keys().copied().collect();
+        ordered.sort_by_key(|p| self.sessions[p].slot_id);
+
+        let mut blue_idx = 0usize;
+        let mut red_idx = 0usize;
+        for peer in &ordered {
+            let sess = self.sessions.get_mut(peer).unwrap();
+            let idx = match sess.team {
+                Team::Blue => {
+                    blue_idx += 1;
+                    blue_idx - 1
+                }
+                _ => {
+                    red_idx += 1;
+                    red_idx - 1
+                }
+            };
+            let spawn = pick_spawn(&self.world.map, sess.team, idx);
+            let uid = self.world.spawn_champion(sess.champion, sess.team, spawn);
+            self.world.human_units.push(uid);
+            let nid = self.world.units[uid].net_id;
+            sess.unit_id = Some(uid);
+            sess.net_id = nid;
+            sess.last_cmd_seq = 0;
+            self.roster.push(MatchPlayerInfo {
+                net_id: nid,
+                name: sess.name.clone(),
+                team: sess.team,
+                champion: sess.champion,
+                is_bot: false,
+            });
+        }
+
+        // Fill remaining 3v3 slots with full-kit AI bots so matches feel alive immediately!
+        if self.fill_bots {
+            for (team, idx) in [(Team::Blue, &mut blue_idx), (Team::Red, &mut red_idx)] {
+                while *idx < TEAM_SIZE_3V3 {
+                    let champ = BOT_POOL[*idx % BOT_POOL.len()];
+                    let spawn = pick_spawn(&self.world.map, team, *idx);
+                    let uid = self.world.spawn_champion(champ, team, spawn);
+                    self.roster.push(MatchPlayerInfo {
+                        net_id: self.world.units[uid].net_id,
+                        name: format!("{} (Bot)", champ.meta().name),
+                        team,
+                        champion: champ,
+                        is_bot: true,
+                    });
+                    *idx += 1;
+                }
+            }
+        }
+
+        self.phase = MatchPhase::InGame;
+        self.lobby_dirty = false;
+        for peer in ordered {
+            self.send_match_started(peer);
+        }
+        self.host.flush();
+        self.log(|| format!("Match started! ({} human players, fill_bots={})", self.sessions.len(), self.fill_bots));
+    }
+
+    fn build_lobby_state(&self) -> LobbyState {
+        let mut slots: Vec<LobbySlotInfo> = self
+            .sessions
+            .values()
+            .map(|s| LobbySlotInfo {
+                slot_id: s.slot_id,
+                name: s.name.clone(),
+                team: s.team,
+                champion: s.champion,
+                ready: s.ready,
+                is_bot: false,
+            })
+            .collect();
+        slots.sort_by_key(|s| s.slot_id);
+
+        if self.fill_bots {
+            let (mut blue_n, mut red_n) = team_counts(&self.sessions);
+            let mut bot_id = 100_000u32;
+            for (team, n) in [(Team::Blue, &mut blue_n), (Team::Red, &mut red_n)] {
+                while *n < TEAM_SIZE_3V3 {
+                    let c = BOT_POOL[*n % BOT_POOL.len()];
+                    slots.push(LobbySlotInfo {
+                        slot_id: bot_id,
+                        name: format!("{} (Bot)", c.meta().name),
+                        team,
+                        champion: c,
+                        ready: true,
+                        is_bot: true,
+                    });
+                    bot_id += 1;
+                    *n += 1;
+                }
+            }
+        }
+
+        let host_slot_id = self
+            .host_token
+            .and_then(|t| self.sessions.values().find(|s| s.token == t))
+            .map(|s| s.slot_id);
+        LobbyState {
+            server_name: self.server_name.clone(),
+            slots,
+            fill_bots: self.fill_bots,
+            countdown_secs: self.countdown,
+            options: self.options,
+            host_slot_id,
+        }
+    }
 }
 
 fn run_server_with_host(
-    mut host: NetHost,
+    host: NetHost,
     port: u16,
-    server_name: String,
+    config: ServerConfig,
     stop: Arc<AtomicBool>,
     quiet: bool,
 ) {
-    if !quiet {
-        println!(
-            "[BOBA-SERVER] \"{server_name}\" listening on UDP :{port} ({TICK_RATE} Hz)"
-        );
-    }
+    let mut srv = Server::new(host, config, quiet);
+    srv.log(|| format!("\"{}\" listening on UDP :{port} ({TICK_RATE} Hz)", srv.server_name));
 
     // Optional non-blocking LAN discovery responder on UDP 7778
     let discovery_sock = UdpSocket::bind(("0.0.0.0", DISCOVERY_PORT))
         .ok()
         .and_then(|s| s.set_nonblocking(true).ok().map(|_| s));
     let mut disc_buf = [0u8; 256];
-
-    let mut phase = MatchPhase::Lobby;
-    let mut fill_bots = true;
-    let mut countdown: Option<f32> = None;
-    let mut next_slot_id: u32 = 1;
-
-    let mut sessions: HashMap<PeerHandle, PeerSession> = HashMap::new();
-    let mut world = World::new(GameMap::aram_bridge());
-    let mut roster: Vec<MatchPlayerInfo> = Vec::new();
-    let mut match_time_secs: f32 = 0.0;
-    let mut lobby_dirty = false;
 
     // Pre-allocated zero-clone scratch buffers reused across all 60 Hz ticks!
     enum IncomingNet {
@@ -151,13 +832,13 @@ fn run_server_with_host(
                     if ping.magic == LAN_DISCOVERY_MAGIC {
                         let pong = LanDiscoveryPong {
                             magic: LAN_DISCOVERY_MAGIC,
-                            server_name: server_name.clone(),
+                            server_name: srv.server_name.clone(),
                             game_port: port,
-                            in_game: phase == MatchPhase::InGame,
-                            human_players: sessions.len().min(255) as u8,
+                            in_game: srv.phase == MatchPhase::InGame,
+                            human_players: srv.sessions.len().min(255) as u8,
                             max_players: (TEAM_SIZE_3V3 * 2) as u8,
-                            fill_bots,
-                            match_time_secs: match_time_secs as u16,
+                            fill_bots: srv.fill_bots,
+                            match_time_secs: srv.match_time_secs as u16,
                             client_time_ms: ping.client_time_ms,
                         };
                         if encode_into(&pong, &mut encode_buf).is_ok() {
@@ -170,7 +851,7 @@ fn run_server_with_host(
 
         // 1. Drain ENet events with zero per-packet Vec<u8> heap allocation
         incoming_scratch.clear();
-        while host.poll_with(0, |event| match event {
+        while srv.host.poll_with(0, |event| match event {
             NetEventRef::Connect { peer } => incoming_scratch.push(IncomingNet::Connect(peer)),
             NetEventRef::Disconnect { peer } => {
                 incoming_scratch.push(IncomingNet::Disconnect(peer))
@@ -184,313 +865,66 @@ fn run_server_with_host(
 
         for event in incoming_scratch.drain(..) {
             match event {
-                IncomingNet::Connect(peer) => {
-                    let slot_id = next_slot_id;
-                    next_slot_id += 1;
-
-                    let (blue_n, red_n) = team_counts(&sessions);
-                    let team = if blue_n <= red_n {
-                        Team::Blue
-                    } else {
-                        Team::Red
-                    };
-
-                    // Pick an initial full-kit champion based on join order
-                    const STARTERS: [ChampionId; 3] = [
-                        ChampionId::Mongo,
-                        ChampionId::Sylva,
-                        ChampionId::Valkor,
-                    ];
-                    let default_champ = STARTERS[(slot_id as usize - 1) % STARTERS.len()];
-
-                    sessions.insert(
-                        peer,
-                        PeerSession {
-                            slot_id,
-                            name: format!("Player {slot_id}"),
-                            team,
-                            champion: default_champ,
-                            ready: false,
-                            unit_id: None,
-                            net_id: 0,
-                            last_cmd_seq: 0,
-                            ping_timestamps: VecDeque::with_capacity(8),
-                        },
-                    );
-
-                    send_msg_reliable(
-                        &mut host,
-                        peer,
-                        &ServerMessage::Welcome {
-                            player_slot_id: slot_id,
-                            team,
-                            server_tick: world.tick,
-                        },
-                    );
-
-                    match phase {
-                        MatchPhase::Lobby => {
-                            countdown = None;
-                            lobby_dirty = true;
-                        }
-                        MatchPhase::InGame => {
-                            // Late joiner: spawn straight into the ongoing ARAM match
-                            let spawn = pick_spawn(&world.map, team, slot_id as usize);
-                            let uid = world.spawn_champion(default_champ, team, spawn);
-                            world.human_units.push(uid);
-                            let nid = world.units[uid].net_id;
-                            if let Some(s) = sessions.get_mut(&peer) {
-                                s.unit_id = Some(uid);
-                                s.net_id = nid;
-                                roster.push(MatchPlayerInfo {
-                                    net_id: nid,
-                                    name: s.name.clone(),
-                                    team,
-                                    champion: default_champ,
-                                    is_bot: false,
-                                });
-                            }
-                            send_msg_reliable(
-                                &mut host,
-                                peer,
-                                &ServerMessage::MatchStarted {
-                                    player_net_id: nid,
-                                    team,
-                                    server_tick: world.tick,
-                                    roster: roster.clone(),
-                                },
-                            );
-                        }
-                    }
-
-                    if !quiet {
-                        println!(
-                            "[BOBA-SERVER] Peer connected slot={slot_id} team={team:?} ({}/{MAX_PEERS})",
-                            sessions.len()
-                        );
-                    }
-                }
-                IncomingNet::Disconnect(peer) => {
-                    if let Some(sess) = sessions.remove(&peer) {
-                        if let Some(uid) = sess.unit_id {
-                            world.human_units.retain(|&id| id != uid);
-                            world.remove_unit(uid);
-                        }
-                        countdown = None;
-                        lobby_dirty = true;
-                        if !quiet {
-                            println!(
-                                "[BOBA-SERVER] Peer disconnected slot={} ({}/{MAX_PEERS})",
-                                sess.slot_id,
-                                sessions.len()
-                            );
-                        }
-                        // Return to fresh Lobby automatically when all humans leave
-                        if sessions.is_empty() && phase == MatchPhase::InGame {
-                            phase = MatchPhase::Lobby;
-                            world = World::new(GameMap::aram_bridge());
-                            roster.clear();
-                            match_time_secs = 0.0;
-                            if !quiet {
-                                println!("[BOBA-SERVER] Match empty — reset to Lobby.");
-                            }
-                        }
-                    }
-                }
-                IncomingNet::Message(peer, msg) => {
-                    match msg {
-                        ClientMessage::Ping { client_time_ms } => {
-                            if encode_into(
-                                &ServerMessage::Pong {
-                                    client_time_ms,
-                                    server_tick: world.tick,
-                                },
-                                &mut encode_buf,
-                            )
-                            .is_ok()
-                            {
-                                host.send_unreliable_sequenced(
-                                    peer,
-                                    CHANNEL_UNRELIABLE,
-                                    &encode_buf,
-                                );
-                            }
-                        }
-                        ClientMessage::Hello { name } => {
-                            let clean = sanitize_name(&name);
-                            if let Some(s) = sessions.get_mut(&peer) {
-                                if !clean.is_empty() {
-                                    s.name = clean;
-                                }
-                            }
-                            lobby_dirty = true;
-                        }
-                        ClientMessage::LobbySelectChampion(champ) => {
-                            if phase == MatchPhase::Lobby {
-                                if let Some(s) = sessions.get_mut(&peer) {
-                                    s.champion = champ;
-                                    s.ready = false;
-                                }
-                                countdown = None;
-                                lobby_dirty = true;
-                            }
-                        }
-                        ClientMessage::LobbySwitchTeam => {
-                            if phase == MatchPhase::Lobby {
-                                let (blue_n, red_n) = team_counts(&sessions);
-                                if let Some(s) = sessions.get_mut(&peer) {
-                                    match s.team {
-                                        Team::Blue if red_n < TEAM_SIZE_3V3 => {
-                                            s.team = Team::Red;
-                                            s.ready = false;
-                                        }
-                                        Team::Red if blue_n < TEAM_SIZE_3V3 => {
-                                            s.team = Team::Blue;
-                                            s.ready = false;
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                                countdown = None;
-                                lobby_dirty = true;
-                            }
-                        }
-                        ClientMessage::LobbyToggleReady => {
-                            if phase == MatchPhase::Lobby {
-                                if let Some(s) = sessions.get_mut(&peer) {
-                                    s.ready = !s.ready;
-                                }
-                                if !sessions.is_empty() && sessions.values().all(|s| s.ready) {
-                                    countdown = Some(2.5);
-                                } else {
-                                    countdown = None;
-                                }
-                                lobby_dirty = true;
-                            }
-                        }
-                        ClientMessage::LobbySetFillBots(enabled) => {
-                            if phase == MatchPhase::Lobby {
-                                fill_bots = enabled;
-                                lobby_dirty = true;
-                            }
-                        }
-                        ClientMessage::Command { seq, cmd } => {
-                            if phase != MatchPhase::InGame {
-                                continue;
-                            }
-                            let Some(sess) = sessions.get_mut(&peer) else {
-                                continue;
-                            };
-                            let Some(uid) = sess.unit_id else {
-                                continue;
-                            };
-                            if seq > sess.last_cmd_seq {
-                                sess.last_cmd_seq = seq;
-                                apply_player_command(&mut world, uid, cmd);
-                            }
-                        }
-                        ClientMessage::SendPing { kind, pos } => {
-                            if phase != MatchPhase::InGame {
-                                continue;
-                            }
-                            let now_i = Instant::now();
-                            let relay_info = sessions.get_mut(&peer).and_then(|sess| {
-                                while sess
-                                    .ping_timestamps
-                                    .front()
-                                    .is_some_and(|&t| now_i.duration_since(t) > Duration::from_secs(6))
-                                {
-                                    sess.ping_timestamps.pop_front();
-                                }
-                                if sess.ping_timestamps.len() >= 5 {
-                                    return None;
-                                }
-                                sess.ping_timestamps.push_back(now_i);
-                                Some((sess.net_id, sess.team))
-                            });
-                            if let Some((sender_net_id, team)) = relay_info {
-                                let pmsg = ServerMessage::TeamPing {
-                                    sender_net_id,
-                                    team,
-                                    kind,
-                                    pos,
-                                };
-                                for (&other_peer, other_sess) in &sessions {
-                                    if other_sess.team == team {
-                                        send_msg_reliable(&mut host, other_peer, &pmsg);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                IncomingNet::Connect(peer) => srv.on_connect(peer),
+                IncomingNet::Disconnect(peer) => srv.on_disconnect(peer),
+                IncomingNet::Message(peer, msg) => srv.on_message(peer, msg, &mut encode_buf),
             }
         }
 
         // 2. Phase step
-        match phase {
+        match srv.phase {
             MatchPhase::Lobby => {
-                if let Some(rem) = &mut countdown {
+                if let Some(rem) = &mut srv.countdown {
                     *rem -= FIXED_DT;
                     // Broadcast lobby countdown roughly every 0.25s
-                    if world.tick % 15 == 0 {
-                        lobby_dirty = true;
+                    if srv.world.tick % 15 == 0 {
+                        srv.lobby_dirty = true;
                     }
                     if *rem <= 0.0 {
-                        countdown = None;
-                        start_aram_match(
-                            &mut host,
-                            &mut world,
-                            &mut sessions,
-                            &mut roster,
-                            fill_bots,
-                        );
-                        phase = MatchPhase::InGame;
-                        match_time_secs = 0.0;
-                        lobby_dirty = false;
-                        if !quiet {
-                            println!(
-                                "[BOBA-SERVER] Match started! ({} human players, fill_bots={fill_bots})",
-                                sessions.len()
-                            );
-                        }
+                        srv.countdown = None;
+                        srv.start_match();
                     }
                 }
 
-                if lobby_dirty && !sessions.is_empty() {
-                    let state = build_lobby_state(&server_name, &sessions, fill_bots, countdown);
-                    let msg = ServerMessage::LobbyUpdate(state);
-                    for &peer in sessions.keys() {
-                        send_msg_reliable(&mut host, peer, &msg);
+                if srv.lobby_dirty && !srv.sessions.is_empty() {
+                    let msg = ServerMessage::LobbyUpdate(srv.build_lobby_state());
+                    let peers: Vec<PeerHandle> = srv.sessions.keys().copied().collect();
+                    for peer in peers {
+                        send_msg_reliable(&mut srv.host, peer, &msg);
                     }
-                    host.flush();
-                    lobby_dirty = false;
+                    srv.host.flush();
+                    srv.lobby_dirty = false;
                 }
-                world.tick += 1;
+                srv.world.tick += 1;
             }
             MatchPhase::InGame => {
-                match_time_secs += FIXED_DT;
-                world.step(FIXED_DT);
+                srv.match_time_secs += FIXED_DT;
+                srv.world.step(FIXED_DT);
+                srv.expire_departed();
 
+                let Server { host, world, sessions, match_time_secs, .. } = &mut srv;
+                let match_time_secs = *match_time_secs;
                 if !sessions.is_empty() {
                     // 3a. Reliable CombatEvents (zero-clone borrowed encoding!)
                     if !world.events.is_empty() {
                         if encode_combat_events_into(world.tick, &world.events, &mut encode_buf)
                             .is_ok()
                         {
-                            for &peer in sessions.keys() {
-                                host.send_reliable(peer, CHANNEL_RELIABLE, &encode_buf);
+                            for (&peer, sess) in sessions.iter() {
+                                if sess.unit_id.is_some() {
+                                    host.send_reliable(peer, CHANNEL_RELIABLE, &encode_buf);
+                                }
                             }
                         }
                         // Send DeathRecap reliably to any human champion who died on this tick!
                         for ev in &world.events {
                             if let SimEvent::UnitDied { victim_net_id, .. } = *ev {
-                                for (&peer, sess) in &sessions {
+                                for (&peer, sess) in sessions.iter() {
                                     if sess.net_id == victim_net_id {
                                         if let Some(uid) = sess.unit_id {
                                             if let Some(ref recap) = world.units[uid].last_death_recap {
                                                 send_msg_reliable(
-                                                    &mut host,
+                                                    host,
                                                     peer,
                                                     &ServerMessage::DeathRecap(recap.clone()),
                                                 );
@@ -503,12 +937,12 @@ fn run_server_with_host(
                     }
 
                     // 3b. Unreliable Sequenced 60 Hz WorldSnapshot (zero-clone, zero-alloc, <1 MTU!)
-                    let (blue_kills, red_kills) = compute_team_kills(&world);
-                    fill_net_units_for_team(&world, Team::Blue, &mut blue_units);
-                    fill_net_units_for_team(&world, Team::Red, &mut red_units);
-                    fill_net_projectiles_for_team(&world, Team::Blue, &mut blue_projs);
-                    fill_net_projectiles_for_team(&world, Team::Red, &mut red_projs);
-                    fill_net_zones(&world, &mut zones_buf);
+                    let (blue_kills, red_kills) = compute_team_kills(world);
+                    fill_net_units_for_team(world, Team::Blue, &mut blue_units);
+                    fill_net_units_for_team(world, Team::Red, &mut red_units);
+                    fill_net_projectiles_for_team(world, Team::Blue, &mut blue_projs);
+                    fill_net_projectiles_for_team(world, Team::Red, &mut red_projs);
+                    fill_net_zones(world, &mut zones_buf);
                     relics_buf.clear();
                     for r in &world.relics {
                         relics_buf.push(NetRelic {
@@ -518,11 +952,10 @@ fn run_server_with_host(
                         });
                     }
 
-                    for (&peer, sess) in &sessions {
-                        let my_state = sess
-                            .unit_id
-                            .map(|uid| build_my_player_state(&world, uid))
-                            .unwrap_or_default();
+                    for (&peer, sess) in sessions.iter() {
+                        // Not placed yet (mid-match joiner waiting for Hello): no team view.
+                        let Some(uid) = sess.unit_id else { continue };
+                        let my_state = build_my_player_state(world, uid);
                         let (team_units, team_projs) = match sess.team {
                             Team::Red => (red_units.as_slice(), red_projs.as_slice()),
                             _ => (blue_units.as_slice(), blue_projs.as_slice()),
@@ -545,8 +978,8 @@ fn run_server_with_host(
                             host.send_unreliable_sequenced(peer, CHANNEL_UNRELIABLE, &encode_buf);
                         }
                     }
-                    host.flush();
                 }
+                host.flush();
             }
         }
 
@@ -566,162 +999,6 @@ fn run_server_with_host(
             // Anti-spiral clamp after OS stall/suspend
             next_tick = now;
         }
-    }
-}
-
-fn start_aram_match(
-    host: &mut NetHost,
-    world: &mut World,
-    sessions: &mut HashMap<PeerHandle, PeerSession>,
-    roster: &mut Vec<MatchPlayerInfo>,
-    fill_bots: bool,
-) {
-    *world = World::new(GameMap::aram_bridge());
-    world.spawn_map_objectives();
-    world.enable_waves = true;
-    world.sparring_ai = fill_bots;
-    roster.clear();
-
-    // Sort peers deterministically by slot_id
-    let mut ordered_peers: Vec<PeerHandle> = sessions.keys().copied().collect();
-    ordered_peers.sort_by_key(|p| sessions[p].slot_id);
-
-    let mut blue_idx = 0usize;
-    let mut red_idx = 0usize;
-
-    for peer in ordered_peers {
-        let sess = sessions.get_mut(&peer).unwrap();
-        let spawn = match sess.team {
-            Team::Blue => {
-                let p = pick_spawn(&world.map, Team::Blue, blue_idx);
-                blue_idx += 1;
-                p
-            }
-            _ => {
-                let p = pick_spawn(&world.map, Team::Red, red_idx);
-                red_idx += 1;
-                p
-            }
-        };
-        let uid = world.spawn_champion(sess.champion, sess.team, spawn);
-        world.human_units.push(uid);
-        let nid = world.units[uid].net_id;
-        sess.unit_id = Some(uid);
-        sess.net_id = nid;
-        sess.last_cmd_seq = 0;
-
-        roster.push(MatchPlayerInfo {
-            net_id: nid,
-            name: sess.name.clone(),
-            team: sess.team,
-            champion: sess.champion,
-            is_bot: false,
-        });
-    }
-
-    // Fill remaining 3v3 slots with full-kit AI bots so matches feel alive immediately!
-    if fill_bots {
-        const BOT_POOL: [ChampionId; 3] = [ChampionId::Valkor, ChampionId::Sylva, ChampionId::Mongo];
-        while blue_idx < TEAM_SIZE_3V3 {
-            let champ = BOT_POOL[blue_idx % BOT_POOL.len()];
-            let spawn = pick_spawn(&world.map, Team::Blue, blue_idx);
-            let uid = world.spawn_champion(champ, Team::Blue, spawn);
-            roster.push(MatchPlayerInfo {
-                net_id: world.units[uid].net_id,
-                name: format!("{} (Bot)", champ.meta().name),
-                team: Team::Blue,
-                champion: champ,
-                is_bot: true,
-            });
-            blue_idx += 1;
-        }
-        while red_idx < TEAM_SIZE_3V3 {
-            let champ = BOT_POOL[red_idx % BOT_POOL.len()];
-            let spawn = pick_spawn(&world.map, Team::Red, red_idx);
-            let uid = world.spawn_champion(champ, Team::Red, spawn);
-            roster.push(MatchPlayerInfo {
-                net_id: world.units[uid].net_id,
-                name: format!("{} (Bot)", champ.meta().name),
-                team: Team::Red,
-                champion: champ,
-                is_bot: true,
-            });
-            red_idx += 1;
-        }
-    }
-
-    // Notify every connected player with their assigned net_id & full match roster
-    for (&peer, sess) in sessions.iter() {
-        send_msg_reliable(
-            host,
-            peer,
-            &ServerMessage::MatchStarted {
-                player_net_id: sess.net_id,
-                team: sess.team,
-                server_tick: world.tick,
-                roster: roster.clone(),
-            },
-        );
-    }
-    host.flush();
-}
-
-fn build_lobby_state(
-    server_name: &str,
-    sessions: &HashMap<PeerHandle, PeerSession>,
-    fill_bots: bool,
-    countdown: Option<f32>,
-) -> LobbyState {
-    let mut slots: Vec<LobbySlotInfo> = sessions
-        .values()
-        .map(|s| LobbySlotInfo {
-            slot_id: s.slot_id,
-            name: s.name.clone(),
-            team: s.team,
-            champion: s.champion,
-            ready: s.ready,
-            is_bot: false,
-        })
-        .collect();
-    slots.sort_by_key(|s| s.slot_id);
-
-    if fill_bots {
-        let (mut blue_n, mut red_n) = team_counts(sessions);
-        const BOT_POOL: [ChampionId; 3] = [ChampionId::Valkor, ChampionId::Sylva, ChampionId::Mongo];
-        let mut bot_id = 100u32;
-        while blue_n < TEAM_SIZE_3V3 {
-            let c = BOT_POOL[blue_n % BOT_POOL.len()];
-            slots.push(LobbySlotInfo {
-                slot_id: bot_id,
-                name: format!("{} (Bot)", c.meta().name),
-                team: Team::Blue,
-                champion: c,
-                ready: true,
-                is_bot: true,
-            });
-            bot_id += 1;
-            blue_n += 1;
-        }
-        while red_n < TEAM_SIZE_3V3 {
-            let c = BOT_POOL[red_n % BOT_POOL.len()];
-            slots.push(LobbySlotInfo {
-                slot_id: bot_id,
-                name: format!("{} (Bot)", c.meta().name),
-                team: Team::Red,
-                champion: c,
-                ready: true,
-                is_bot: true,
-            });
-            bot_id += 1;
-            red_n += 1;
-        }
-    }
-
-    LobbyState {
-        server_name: server_name.to_string(),
-        slots,
-        fill_bots,
-        countdown_secs: countdown,
     }
 }
 
@@ -749,9 +1026,8 @@ fn apply_player_command(world: &mut World, uid: UnitId, cmd: PlayerCommand) {
             let tid = target_net_id.and_then(|nid| world.find_by_net_id(nid));
             world.order_cast_spell(uid, slot, target_pos, tid);
         }
-        PlayerCommand::SelectChampion(champ) => {
-            world.set_champion(uid, champ);
-        }
+        // Membership changes are handled by `Server` (host options, roster).
+        PlayerCommand::SelectChampion(_) | PlayerCommand::SwitchTeam => {}
     }
 }
 
@@ -1007,7 +1283,7 @@ mod tests {
     fn two_clients_complete_lobby_and_play_authoritative_match() {
         let port = 18777;
         let mut server =
-            EmbeddedServer::spawn(port, "Test Bridge").expect("spawn embedded server");
+            EmbeddedServer::spawn(port, ServerConfig::new("Test Bridge")).expect("spawn embedded server");
 
         let mut c1 = NetHost::new_client(NUM_CHANNELS).unwrap();
         let p1 = c1.connect("127.0.0.1", port, NUM_CHANNELS).unwrap();
@@ -1028,7 +1304,7 @@ mod tests {
                 match ev {
                     NetEvent::Connect { .. } => {
                         c1_conn = true;
-                        c1.send_reliable(p1, CHANNEL_RELIABLE, &encode(&ClientMessage::Hello { name: "Pujas".into() }).unwrap());
+                        c1.send_reliable(p1, CHANNEL_RELIABLE, &encode(&ClientMessage::Hello { name: "Pujas".into(), token: 1 }).unwrap());
                         c1.send_reliable(p1, CHANNEL_RELIABLE, &encode(&ClientMessage::LobbySelectChampion(ChampionId::Sylva)).unwrap());
                         c1.send_reliable(p1, CHANNEL_RELIABLE, &encode(&ClientMessage::LobbyToggleReady).unwrap());
                         c1.send_unreliable_sequenced(p1, CHANNEL_UNRELIABLE, &encode(&ClientMessage::Ping { client_time_ms: 42 }).unwrap());
@@ -1080,7 +1356,7 @@ mod tests {
                 match ev {
                     NetEvent::Connect { .. } => {
                         c2_conn = true;
-                        c2.send_reliable(p2, CHANNEL_RELIABLE, &encode(&ClientMessage::Hello { name: "Amigo".into() }).unwrap());
+                        c2.send_reliable(p2, CHANNEL_RELIABLE, &encode(&ClientMessage::Hello { name: "Amigo".into(), token: 2 }).unwrap());
                         c2.send_reliable(p2, CHANNEL_RELIABLE, &encode(&ClientMessage::LobbySelectChampion(ChampionId::Valkor)).unwrap());
                         c2.send_reliable(p2, CHANNEL_RELIABLE, &encode(&ClientMessage::LobbyToggleReady).unwrap());
                         c2.flush();
@@ -1121,6 +1397,241 @@ mod tests {
         }
         assert!(c3_got_lobby, "server should reset back to Lobby once all humans disconnect");
 
+        server.stop();
+    }
+
+    // ------------------------------------------------------------------
+    // Session / bot takeover tests (small blocking test client helper)
+    // ------------------------------------------------------------------
+
+    struct TestClient {
+        host: NetHost,
+        peer: PeerHandle,
+        name: &'static str,
+        token: u64,
+        connected: bool,
+        my_net_id: Option<u32>,
+        my_team: Option<Team>,
+        roster: Vec<MatchPlayerInfo>,
+        lobby: Option<LobbyState>,
+        match_started_count: u32,
+        cmd_seq: u32,
+    }
+
+    impl TestClient {
+        fn connect(port: u16, name: &'static str, token: u64) -> Self {
+            let mut host = NetHost::new_client(NUM_CHANNELS).unwrap();
+            let peer = host.connect("127.0.0.1", port, NUM_CHANNELS).unwrap();
+            Self {
+                host,
+                peer,
+                name,
+                token,
+                connected: false,
+                my_net_id: None,
+                my_team: None,
+                roster: Vec::new(),
+                lobby: None,
+                match_started_count: 0,
+                cmd_seq: 0,
+            }
+        }
+
+        fn send(&mut self, msg: &ClientMessage) {
+            self.host.send_reliable(self.peer, CHANNEL_RELIABLE, &encode(msg).unwrap());
+            self.host.flush();
+        }
+
+        fn command(&mut self, cmd: PlayerCommand) {
+            self.cmd_seq += 1;
+            let seq = self.cmd_seq;
+            self.send(&ClientMessage::Command { seq, cmd });
+        }
+
+        fn poll(&mut self) {
+            while let Some(ev) = self.host.poll(0) {
+                match ev {
+                    NetEvent::Connect { .. } => {
+                        self.connected = true;
+                        let hello = ClientMessage::Hello { name: self.name.into(), token: self.token };
+                        self.send(&hello);
+                    }
+                    NetEvent::Receive { data, .. } => match decode::<ServerMessage>(&data) {
+                        Ok(ServerMessage::MatchStarted { player_net_id, team, roster, .. }) => {
+                            self.my_net_id = Some(player_net_id);
+                            self.my_team = Some(team);
+                            self.roster = roster;
+                            self.match_started_count += 1;
+                        }
+                        Ok(ServerMessage::RosterUpdate(r)) => self.roster = r,
+                        Ok(ServerMessage::LobbyUpdate(l)) => self.lobby = Some(l),
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+        }
+
+        fn me(&self) -> Option<&MatchPlayerInfo> {
+            let id = self.my_net_id?;
+            self.roster.iter().find(|r| r.net_id == id)
+        }
+
+        fn leave(mut self) {
+            self.host.disconnect(self.peer);
+            self.host.flush();
+            for _ in 0..20 {
+                self.host.poll(5);
+            }
+        }
+    }
+
+    /// Polls all clients until `done` holds or `secs` elapse.
+    fn pump(cs: &mut [&mut TestClient], secs: f32, mut done: impl FnMut(&[&mut TestClient]) -> bool) -> bool {
+        let dl = Instant::now() + Duration::from_secs_f32(secs);
+        while Instant::now() < dl {
+            for c in cs.iter_mut() {
+                c.poll();
+            }
+            if done(cs) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    fn ready_up(c: &mut TestClient, champ: ChampionId) {
+        c.send(&ClientMessage::LobbySelectChampion(champ));
+        c.send(&ClientMessage::LobbyToggleReady);
+    }
+
+    #[test]
+    fn disconnect_hands_champion_to_bot_and_reconnect_reclaims_it() {
+        let port = 18781;
+        let mut server = EmbeddedServer::spawn(port, ServerConfig::new("Takeover")).unwrap();
+        let mut a = TestClient::connect(port, "Alice", 11);
+        let mut b = TestClient::connect(port, "Bob", 22);
+        assert!(pump(&mut [&mut a, &mut b], 3.0, |c| c[0].lobby.is_some() && c[1].lobby.is_some()));
+        ready_up(&mut a, ChampionId::Sylva);
+        ready_up(&mut b, ChampionId::Valkor);
+        assert!(pump(&mut [&mut a, &mut b], 6.0, |c| c[0].my_net_id.is_some() && c[1].my_net_id.is_some()));
+        let alice_net_id = a.my_net_id.unwrap();
+        assert_eq!(a.me().unwrap().champion, ChampionId::Sylva);
+
+        // Alice leaves: her Sylva stays and becomes a bot, still 6 champions.
+        a.leave();
+        assert!(pump(&mut [&mut b], 3.0, |c| c[0].roster.iter().any(|r| r.net_id == alice_net_id && r.is_bot)));
+        assert_eq!(b.roster.len(), 6);
+        let bot = b.roster.iter().find(|r| r.net_id == alice_net_id).unwrap();
+        assert_eq!(bot.champion, ChampionId::Sylva);
+
+        // Alice comes back with the same token: same champion, not a random one.
+        let mut a2 = TestClient::connect(port, "Alice", 11);
+        assert!(pump(&mut [&mut a2, &mut b], 3.0, |c| c[0].my_net_id.is_some()));
+        assert_eq!(a2.my_net_id, Some(alice_net_id));
+        assert_eq!(a2.me().unwrap().champion, ChampionId::Sylva);
+        assert!(!a2.me().unwrap().is_bot);
+        assert_eq!(a2.roster.len(), 6);
+        assert!(pump(&mut [&mut b], 2.0, |c| c[0].roster.iter().any(|r| r.net_id == alice_net_id && !r.is_bot)));
+
+        a2.leave();
+        b.leave();
+        server.stop();
+    }
+
+    #[test]
+    fn mid_match_join_takes_over_a_bot_instead_of_adding_one() {
+        let port = 18782;
+        let mut server = EmbeddedServer::spawn(port, ServerConfig::new("Join")).unwrap();
+        let mut a = TestClient::connect(port, "Alice", 11);
+        assert!(pump(&mut [&mut a], 3.0, |c| c[0].lobby.is_some()));
+        ready_up(&mut a, ChampionId::Mongo);
+        assert!(pump(&mut [&mut a], 6.0, |c| c[0].my_net_id.is_some()));
+        assert_eq!(a.roster.len(), 6);
+        let bot_ids: Vec<u32> = a.roster.iter().filter(|r| r.is_bot).map(|r| r.net_id).collect();
+
+        let mut b = TestClient::connect(port, "Bob", 22);
+        assert!(pump(&mut [&mut a, &mut b], 3.0, |c| c[1].my_net_id.is_some()));
+        assert_eq!(b.roster.len(), 6, "joiner must replace a bot, not add a 7th champion");
+        assert!(bot_ids.contains(&b.my_net_id.unwrap()), "joiner should control a former bot");
+        assert!(pump(&mut [&mut a], 2.0, |c| c[0].roster.iter().filter(|r| !r.is_bot).count() == 2));
+        assert_eq!(a.roster.len(), 6);
+
+        a.leave();
+        b.leave();
+        server.stop();
+    }
+
+    #[test]
+    fn swaps_are_refused_unless_host_enables_them() {
+        // Options off (default): champion and team swaps are ignored.
+        let port = 18783;
+        let mut server = EmbeddedServer::spawn(port, ServerConfig::new("Strict")).unwrap();
+        let mut a = TestClient::connect(port, "Alice", 11);
+        assert!(pump(&mut [&mut a], 3.0, |c| c[0].lobby.is_some()));
+        ready_up(&mut a, ChampionId::Mongo);
+        assert!(pump(&mut [&mut a], 6.0, |c| c[0].my_net_id.is_some()));
+        a.command(PlayerCommand::SelectChampion(ChampionId::Valkor));
+        a.command(PlayerCommand::SwitchTeam);
+        pump(&mut [&mut a], 0.5, |_| false);
+        assert_eq!(a.me().unwrap().champion, ChampionId::Mongo);
+        assert_eq!(a.my_team, Some(Team::Blue));
+        assert_eq!(a.match_started_count, 1);
+        a.leave();
+        server.stop();
+
+        // Options on: both work, and the roster stays at 6 champions.
+        let port = 18784;
+        let mut cfg = ServerConfig::new("Relaxed");
+        cfg.options = ServerOptions { allow_champion_swap: true, allow_team_swap: true };
+        let mut server = EmbeddedServer::spawn(port, cfg).unwrap();
+        let mut a = TestClient::connect(port, "Alice", 11);
+        assert!(pump(&mut [&mut a], 3.0, |c| c[0].lobby.is_some()));
+        ready_up(&mut a, ChampionId::Mongo);
+        assert!(pump(&mut [&mut a], 6.0, |c| c[0].my_net_id.is_some()));
+        a.command(PlayerCommand::SelectChampion(ChampionId::Valkor));
+        assert!(pump(&mut [&mut a], 2.0, |c| c[0].me().is_some_and(|m| m.champion == ChampionId::Valkor)));
+        let blue_net_id = a.my_net_id.unwrap();
+        a.command(PlayerCommand::SwitchTeam);
+        assert!(pump(&mut [&mut a], 2.0, |c| c[0].my_team == Some(Team::Red)));
+        assert_ne!(a.my_net_id, Some(blue_net_id), "team swap takes over a Red bot");
+        assert_eq!(a.roster.len(), 6);
+        let old = a.roster.iter().find(|r| r.net_id == blue_net_id).unwrap();
+        assert!(old.is_bot && old.team == Team::Blue, "old champion is handed to a bot");
+        a.leave();
+        server.stop();
+    }
+
+    #[test]
+    fn only_the_host_can_change_server_settings() {
+        let port = 18785;
+        let mut cfg = ServerConfig::new("Hosted");
+        cfg.host_token = Some(77);
+        let mut server = EmbeddedServer::spawn(port, cfg).unwrap();
+        let mut host_c = TestClient::connect(port, "Host", 77);
+        let mut guest = TestClient::connect(port, "Guest", 5);
+        assert!(pump(&mut [&mut host_c, &mut guest], 3.0, |c| c[0].lobby.is_some() && c[1].lobby.is_some()));
+
+        guest.send(&ClientMessage::LobbySetFillBots(false));
+        guest.send(&ClientMessage::LobbySetServerOptions(ServerOptions { allow_champion_swap: true, allow_team_swap: true }));
+        pump(&mut [&mut host_c, &mut guest], 0.4, |_| false);
+        let l = guest.lobby.as_ref().unwrap();
+        assert!(l.fill_bots, "guest must not change fill bots");
+        assert_eq!(l.options, ServerOptions::default(), "guest must not change options");
+
+        host_c.send(&ClientMessage::LobbySetServerOptions(ServerOptions { allow_champion_swap: true, allow_team_swap: false }));
+        host_c.send(&ClientMessage::LobbySetFillBots(false));
+        assert!(pump(&mut [&mut host_c, &mut guest], 2.0, |c| c[1]
+            .lobby
+            .as_ref()
+            .is_some_and(|l| !l.fill_bots && l.options.allow_champion_swap)));
+        let l = guest.lobby.as_ref().unwrap();
+        let host_slot = l.slots.iter().find(|s| s.name == "Host").unwrap().slot_id;
+        assert_eq!(l.host_slot_id, Some(host_slot));
+
+        host_c.leave();
+        guest.leave();
         server.stop();
     }
 }

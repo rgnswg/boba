@@ -22,7 +22,7 @@ mod ui;
 mod vfx;
 
 use boba_protocol::{DEFAULT_PORT, PlayerCommand};
-use boba_server::EmbeddedServer;
+use boba_server::{EmbeddedServer, ServerConfig};
 use boba_sim::{
     AnimState, BuffKind, ChampionId, FIXED_DT, GameMap, ProjectileKind, SpellSlot, StatusFlags,
     StructureType, Team, UnitId, UnitKind, World,
@@ -347,7 +347,7 @@ fn main() {
         }
     } else if let Some((host, port)) = cli.connect {
         println!("[BOBA-CLIENT] Connecting to {host}:{port}...");
-        match NetClient::connect(&host, port, &menu_state.player_name, &shared_map) {
+        match NetClient::connect(&host, port, &menu_state.player_name, settings.client_token, &shared_map) {
             Ok(net) => AppScreen::Lobby {
                 net,
                 hosted_server: None,
@@ -552,18 +552,27 @@ fn main() {
                         server_name,
                         port,
                         fill_bots,
+                        options,
                     } => {
                         menu_state.status_error = None;
-                        match EmbeddedServer::spawn(port, server_name) {
+                        // The creator's identity token makes them the host: only
+                        // they can change these settings later in the lobby.
+                        let config = ServerConfig {
+                            server_name,
+                            fill_bots,
+                            options,
+                            host_token: Some(settings.client_token),
+                        };
+                        match EmbeddedServer::spawn(port, config) {
                             Ok(srv) => {
                                 match NetClient::connect(
                                     "127.0.0.1",
                                     port,
                                     &menu_state.player_name,
+                                    settings.client_token,
                                     &shared_map,
                                 ) {
-                                    Ok(mut net) => {
-                                        net.lobby_set_fill_bots(fill_bots);
+                                    Ok(net) => {
                                         next_screen = Some(AppScreen::Lobby {
                                             net,
                                             hosted_server: Some(srv),
@@ -586,6 +595,7 @@ fn main() {
                             &host,
                             port,
                             &menu_state.player_name,
+                            settings.client_token,
                             &shared_map,
                         ) {
                             Ok(net) => {
@@ -739,6 +749,7 @@ fn main() {
                         let cur = net.lobby.as_ref().map_or(true, |l| l.fill_bots);
                         net.lobby_set_fill_bots(!cur);
                     }
+                    LobbyAction::SetOptions(options) => net.lobby_set_options(options),
                     LobbyAction::LeaveLobby => {
                         next_screen = Some(AppScreen::MainMenu);
                     }
@@ -1126,6 +1137,11 @@ fn main() {
                                 },
                                 &shared_map,
                             );
+                        }
+                        // Number keys swap champion mid-match when the host allows it.
+                        if let Some(champ) = selected_champ.filter(|_| net.options.allow_champion_swap) {
+                            net.send_command(PlayerCommand::SelectChampion(champ), &shared_map);
+                            aiming_slot = None;
                         }
                         if let Some((kind, ppos)) = submitted_ping {
                             net.send_ping(kind, ppos);
@@ -2036,7 +2052,8 @@ fn main() {
                             pause_settings_open = false;
                         }
                     } else {
-                        match draw_pause_menu(&fonts, loc, ui_scale) {
+                        let team_swap = matches!(mode, GameMode::Online { net, .. } if net.options.allow_team_swap);
+                        match draw_pause_menu(&fonts, loc, ui_scale, team_swap) {
                             PauseAction::None => {}
                             PauseAction::Resume => {
                                 *paused = false;
@@ -2048,6 +2065,12 @@ fn main() {
                             PauseAction::MainMenu => {
                                 pause_settings_open = false;
                                 next_screen = Some(AppScreen::MainMenu);
+                            }
+                            PauseAction::SwitchTeam => {
+                                if let GameMode::Online { net, .. } = mode {
+                                    net.send_command(PlayerCommand::SwitchTeam, &shared_map);
+                                }
+                                *paused = false;
                             }
                             PauseAction::Quit => should_quit = true,
                         }

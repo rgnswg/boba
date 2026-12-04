@@ -145,11 +145,17 @@ pub struct LanDiscoveryPong {
 pub enum ClientMessage {
     Hello {
         name: String,
+        /// Random per-install identity (persisted by the client). Lets the server
+        /// recognize reconnecting players and the host. Never 0.
+        token: u64,
     },
     LobbySelectChampion(ChampionId),
     LobbySwitchTeam,
     LobbyToggleReady,
+    /// Host-only.
     LobbySetFillBots(bool),
+    /// Host-only.
+    LobbySetServerOptions(ServerOptions),
     Command {
         seq: u32,
         cmd: PlayerCommand,
@@ -179,7 +185,18 @@ pub enum PlayerCommand {
         target_pos: Vec2,
         target_net_id: Option<u32>,
     },
+    /// Mid-match champion swap; ignored unless `ServerOptions::allow_champion_swap`.
     SelectChampion(ChampionId),
+    /// Mid-match team swap (takes over a bot slot on the other team); ignored
+    /// unless `ServerOptions::allow_team_swap`.
+    SwitchTeam,
+}
+
+/// Host-controlled match rules. Everything defaults to off.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerOptions {
+    pub allow_champion_swap: bool,
+    pub allow_team_swap: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -198,6 +215,9 @@ pub struct LobbyState {
     pub slots: Vec<LobbySlotInfo>,
     pub fill_bots: bool,
     pub countdown_secs: Option<f32>,
+    pub options: ServerOptions,
+    /// Slot of the player allowed to change server settings (`None` on dedicated servers).
+    pub host_slot_id: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -217,11 +237,14 @@ pub enum ServerMessage {
         server_tick: u64,
     },
     LobbyUpdate(LobbyState),
+    /// Sent when the player is placed into the match: at match start, on a
+    /// mid-match join/reconnect, and after a team swap (new unit and/or team).
     MatchStarted {
         player_net_id: u32,
         team: Team,
         server_tick: u64,
         roster: Vec<MatchPlayerInfo>,
+        options: ServerOptions,
     },
     /// Sent over CHANNEL_RELIABLE so combat popups, kills & VFX bursts are never lost.
     CombatEvents {
@@ -243,6 +266,9 @@ pub enum ServerMessage {
         client_time_ms: u32,
         server_tick: u64,
     },
+    /// Full roster after a player joins, leaves (bot takes over) or swaps.
+    /// Appended last: `ServerMessageRef` mirrors the variant order above.
+    RosterUpdate(Vec<MatchPlayerInfo>),
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]

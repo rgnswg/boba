@@ -14,7 +14,7 @@ use std::ffi::{CStr, c_int};
 use crate::i18n::{Language, Locale};
 use crate::lan_browser::DiscoveredServer;
 use crate::settings::{BindAction, CastMode, GameSettings, KeyBindings, key_name};
-use boba_protocol::{DEFAULT_PORT, LobbyState, MatchPlayerInfo, NetUnit};
+use boba_protocol::{DEFAULT_PORT, LobbyState, MatchPlayerInfo, NetUnit, ServerOptions};
 use boba_sim::{ChampionId, Team};
 
 const STONE_BG: Color = Color::rgba(34, 30, 26, 238);
@@ -98,6 +98,8 @@ pub struct MainMenuState {
     pub host_server_name: String,
     pub host_port_str: String,
     pub host_fill_bots: bool,
+    /// Host rules picked on the Host screen (both off by default).
+    pub host_options: ServerOptions,
     pub server_name_idx: usize,
     pub focus: TextFieldFocus,
     pub status_error: Option<String>,
@@ -170,6 +172,7 @@ impl MainMenuState {
                 .to_string(),
             host_port_str: DEFAULT_PORT.to_string(),
             host_fill_bots: true,
+            host_options: ServerOptions::default(),
             server_name_idx: 0,
             focus: TextFieldFocus::None,
             status_error: None,
@@ -362,6 +365,7 @@ pub enum MainMenuAction {
         server_name: String,
         port: u16,
         fill_bots: bool,
+        options: ServerOptions,
     },
     JoinAddr(String),
     ScanLan,
@@ -377,6 +381,7 @@ pub enum LobbyAction {
     SwitchTeam,
     ToggleReady,
     ToggleFillBots,
+    SetOptions(ServerOptions),
     LeaveLobby,
 }
 
@@ -386,6 +391,7 @@ pub enum PauseAction {
     Resume,
     OpenSettings,
     MainMenu,
+    SwitchTeam,
     Quit,
 }
 
@@ -961,7 +967,7 @@ pub fn draw_main_menu(
 
         MenuSubView::HostSetup => {
             let pw = sc(486.0);
-            let ph = sc(394.0);
+            let ph = sc(486.0);
             let px = (sw - pw) / 2;
             let py = (sh - ph) / 2;
 
@@ -1040,6 +1046,35 @@ pub fn draw_main_menu(
                 state.host_fill_bots = !state.host_fill_bots;
             }
 
+            // Host rules: mid-game champion / team swaps (off by default)
+            let toggles = [
+                (loc.host_champ_swap, state.host_options.allow_champion_swap, 0),
+                (loc.host_team_swap, state.host_options.allow_team_swap, 1),
+            ];
+            for (i, (label, on, which)) in toggles.into_iter().enumerate() {
+                let ty = bots_y + sc(46.0) * (i as i32 + 1);
+                fonts.draw_medium(label, fx as f32, ty as f32 + 9.0 * s, 15.0 * s, Color::rgb(228, 220, 204));
+                if draw_button(
+                    fonts,
+                    fx + fw - sc(130.0),
+                    ty,
+                    sc(130.0),
+                    sc(36.0),
+                    if on { loc.set_on } else { loc.set_off },
+                    15.0 * s,
+                    if on { Color::rgb(46, 86, 54) } else { Color::rgb(58, 52, 46) },
+                    mouse,
+                    clicked,
+                ) {
+                    let o = &mut state.host_options;
+                    if which == 0 {
+                        o.allow_champion_swap = !o.allow_champion_swap;
+                    } else {
+                        o.allow_team_swap = !o.allow_team_swap;
+                    }
+                }
+            }
+
             if let Some(ref err) = state.status_error {
                 let ew = fonts.measure_medium(err, 13.5 * s);
                 fonts.draw_medium(err, px as f32 + (pw as f32 - ew) * 0.5, (py + ph - sc(84.0)) as f32, 13.5 * s, Color::rgb(255, 112, 98));
@@ -1067,6 +1102,7 @@ pub fn draw_main_menu(
                     server_name: state.host_server_name.clone(),
                     port,
                     fill_bots: state.host_fill_bots,
+                    options: state.host_options,
                 };
             }
         }
@@ -1705,16 +1741,19 @@ pub fn draw_lobby_screen(
         action = LobbyAction::LeaveLobby;
     }
 
-    let (my_champ, my_ready, fill_bots) = lobby
+    let (my_champ, my_ready, fill_bots, options) = lobby
         .map(|l| {
             let mine = my_slot_id.and_then(|sid| l.slots.iter().find(|s| s.slot_id == sid));
             (
                 mine.map_or(ChampionId::Mongo, |s| s.champion),
                 mine.is_some_and(|s| s.ready),
                 l.fill_bots,
+                l.options,
             )
         })
-        .unwrap_or((ChampionId::Mongo, false, true));
+        .unwrap_or((ChampionId::Mongo, false, true, ServerOptions::default()));
+    // Only the player who created the server may change its settings.
+    let settings_host = lobby.is_some_and(|l| l.host_slot_id.is_some() && l.host_slot_id == my_slot_id);
 
     let col_w = sc(276.0).min((sw / 3) - 24);
     let col_y = top_h + sc(16.0);
@@ -1800,12 +1839,29 @@ pub fn draw_lobby_screen(
 
     let ctrl_y = bar_y + sc(96.0);
     let ctrl_h = sc(38.0);
-    if draw_button(fonts, bar_x + sc(14.0), ctrl_y, sc(184.0), ctrl_h, loc.lobby_switch_team, 15.5 * s, Color::rgb(52, 62, 86), mouse, clicked) {
+    // Switch Team + three server-setting buttons share the space left of READY.
+    // Settings buttons only react for the host; everyone else sees them read-only.
+    let gap = sc(10.0);
+    let left_w = bar_w - sc(258.0) - sc(14.0) - sc(14.0);
+    let btn_w = ((left_w - gap * 3) / 4).min(sc(190.0));
+    let btn_fs = (15.0 * s).min(btn_w as f32 * 0.085);
+    let bx = |i: i32| bar_x + sc(14.0) + i * (btn_w + gap);
+    if draw_button(fonts, bx(0), ctrl_y, btn_w, ctrl_h, loc.lobby_switch_team, btn_fs, Color::rgb(52, 62, 86), mouse, clicked) {
         action = LobbyAction::SwitchTeam;
     }
+    let host_clicked = clicked && settings_host;
+    let on_off = |on: bool| if on { Color::rgb(52, 74, 58) } else { Color::rgb(58, 50, 44) };
     let bots_lbl = if fill_bots { loc.lobby_bots_yes } else { loc.lobby_bots_no };
-    if draw_button(fonts, bar_x + sc(210.0), ctrl_y, sc(172.0), ctrl_h, bots_lbl, 15.5 * s, if fill_bots { Color::rgb(52, 74, 58) } else { Color::rgb(58, 50, 44) }, mouse, clicked) {
+    if draw_button(fonts, bx(1), ctrl_y, btn_w, ctrl_h, bots_lbl, btn_fs, on_off(fill_bots), mouse, host_clicked) {
         action = LobbyAction::ToggleFillBots;
+    }
+    let champ_lbl = if options.allow_champion_swap { loc.lobby_champ_swap_on } else { loc.lobby_champ_swap_off };
+    if draw_button(fonts, bx(2), ctrl_y, btn_w, ctrl_h, champ_lbl, btn_fs, on_off(options.allow_champion_swap), mouse, host_clicked) {
+        action = LobbyAction::SetOptions(ServerOptions { allow_champion_swap: !options.allow_champion_swap, ..options });
+    }
+    let team_lbl = if options.allow_team_swap { loc.lobby_team_swap_on } else { loc.lobby_team_swap_off };
+    if draw_button(fonts, bx(3), ctrl_y, btn_w, ctrl_h, team_lbl, btn_fs, on_off(options.allow_team_swap), mouse, host_clicked) {
+        action = LobbyAction::SetOptions(ServerOptions { allow_team_swap: !options.allow_team_swap, ..options });
     }
     let ready_lbl = if my_ready { loc.lobby_cancel_ready } else { loc.lobby_ready_btn };
     let ready_bg = if my_ready { Color::rgb(118, 68, 32) } else { Color::rgb(42, 108, 56) };
@@ -1853,7 +1909,13 @@ fn draw_team_column(
         if let Some(slot) = team_slots.get(i) {
             let is_me = my_slot_id == Some(slot.slot_id);
             let name_col = if is_me { GOLD_TEXT } else if slot.is_bot { Color::rgb(174, 182, 194) } else { Color::WHITE };
-            let label = if is_me { format!("{} {}", slot.name, loc.lobby_you_tag) } else { slot.name.clone() };
+            let is_host = lobby.is_some_and(|l| l.host_slot_id == Some(slot.slot_id));
+            let label = match (is_me, is_host) {
+                (true, true) => format!("{} {} {}", slot.name, loc.lobby_host_tag, loc.lobby_you_tag),
+                (true, false) => format!("{} {}", slot.name, loc.lobby_you_tag),
+                (false, true) => format!("{} {}", slot.name, loc.lobby_host_tag),
+                (false, false) => slot.name.clone(),
+            };
             fonts.draw_bold(&label, (x + sc(18.0)) as f32, (sy + sc(8.0)) as f32, 15.0 * s, name_col);
             fonts.draw_medium(slot.champion.meta().name, (x + sc(18.0)) as f32, (sy + sc(32.0)) as f32, 14.0 * s, Color::rgb(206, 196, 174));
             let status = if slot.is_bot {
@@ -2003,7 +2065,8 @@ pub fn draw_scoreboard(fonts: &UiFonts, loc: &Locale, rows: &[ScoreboardRow], ui
     }
 }
 
-pub fn draw_pause_menu(fonts: &UiFonts, loc: &Locale, ui_scale: f32) -> PauseAction {
+/// `team_swap`: show "Switch Team" (online match where the host allows it).
+pub fn draw_pause_menu(fonts: &UiFonts, loc: &Locale, ui_scale: f32, team_swap: bool) -> PauseAction {
     let sw = unsafe { GetScreenWidth() };
     let sh = unsafe { GetScreenHeight() };
     let mouse = unsafe { GetMousePosition() };
@@ -2015,7 +2078,8 @@ pub fn draw_pause_menu(fonts: &UiFonts, loc: &Locale, ui_scale: f32) -> PauseAct
         DrawRectangle(0, 0, sw, sh, Color::rgba(6, 8, 12, 150));
     }
     let pw = sc(330.0);
-    let ph = sc(292.0);
+    let extra = if team_swap { sc(52.0) } else { 0 };
+    let ph = sc(292.0) + extra;
     let px = (sw - pw) / 2;
     let py = (sh - ph) / 2;
     unsafe {
@@ -2037,10 +2101,13 @@ pub fn draw_pause_menu(fonts: &UiFonts, loc: &Locale, ui_scale: f32) -> PauseAct
     if draw_button(fonts, bx, py + sc(116.0), bw, bh, loc.pause_settings, bfs, Color::rgb(52, 60, 76), mouse, clicked) {
         return PauseAction::OpenSettings;
     }
-    if draw_button(fonts, bx, py + sc(168.0), bw, bh, loc.pause_main_menu, bfs, Color::rgb(64, 58, 52), mouse, clicked) {
+    if team_swap && draw_button(fonts, bx, py + sc(168.0), bw, bh, loc.pause_switch_team, bfs, Color::rgb(52, 62, 86), mouse, clicked) {
+        return PauseAction::SwitchTeam;
+    }
+    if draw_button(fonts, bx, py + sc(168.0) + extra, bw, bh, loc.pause_main_menu, bfs, Color::rgb(64, 58, 52), mouse, clicked) {
         return PauseAction::MainMenu;
     }
-    if draw_button(fonts, bx, py + sc(220.0), bw, bh, loc.pause_quit, bfs, Color::rgb(88, 36, 34), mouse, clicked) {
+    if draw_button(fonts, bx, py + sc(220.0) + extra, bw, bh, loc.pause_quit, bfs, Color::rgb(88, 36, 34), mouse, clicked) {
         return PauseAction::Quit;
     }
     PauseAction::None

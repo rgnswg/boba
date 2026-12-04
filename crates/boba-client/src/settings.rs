@@ -341,6 +341,10 @@ pub struct GameSettings {
     pub recent_servers: Vec<String>,
     /// Last used player name; empty means "use the language's default name".
     pub player_name: String,
+    /// Random per-install identity sent to servers so they can recognize this
+    /// player on reconnect and as the host of a server they created. Never 0
+    /// after `load()`.
+    pub client_token: u64,
 }
 
 impl Default for GameSettings {
@@ -366,6 +370,7 @@ impl Default for GameSettings {
             keys: KeyBindings::default(),
             recent_servers: Vec::new(),
             player_name: String::new(),
+            client_token: 0,
         }
     }
 }
@@ -411,10 +416,15 @@ impl GameSettings {
     }
 
     pub fn load() -> Self {
-        match fs::read_to_string(Self::config_path()) {
+        let mut s = match fs::read_to_string(Self::config_path()) {
             Ok(txt) => Self::parse(&txt),
             Err(_) => Self::default(),
+        };
+        if s.client_token == 0 {
+            s.client_token = new_client_token();
+            s.save();
         }
+        s
     }
 
     /// Parses `key=value` config text; unknown keys and bad values are ignored.
@@ -498,6 +508,11 @@ impl GameSettings {
                 "key_ping_wheel" => if let Ok(n) = v.parse::<i32>() { s.keys.ping_wheel = n.max(0); },
                 "key_center_cam" => if let Ok(n) = v.parse::<i32>() { s.keys.center_camera = n.max(0); },
                 "key_lock_cam" => if let Ok(n) = v.parse::<i32>() { s.keys.toggle_camera_lock = n.max(0); },
+                "client_token" => {
+                    if let Ok(t) = v.parse::<u64>() {
+                        s.client_token = t;
+                    }
+                }
                 "player_name" => {
                     s.player_name = v
                         .chars()
@@ -529,7 +544,7 @@ impl GameSettings {
     pub fn to_cfg_string(&self) -> String {
         let recents = self.recent_servers.join(",");
         format!(
-            "lang={}\nfps_limit={}\nfps_unlimited={}\nvsync={}\nborderless={}\nui_scale_pct={}\nminimap_scale_pct={}\nminimap_left={}\ncursor_scale_pct={}\nshadows={}\nanimated_env={}\neco_unfocused={}\ncast_q={}\ncast_w={}\ncast_e={}\ncast_r={}\nattack_move_cursor={}\ntco_toggle={}\nminimap_move={}\nname_display={}\nkey_q={}\nkey_w={}\nkey_e={}\nkey_r={}\nkey_attack_move={}\nkey_attack_move_click={}\nkey_tco={}\nkey_show_range={}\nkey_stop={}\nkey_ping_wheel={}\nkey_center_cam={}\nkey_lock_cam={}\nrecent_servers={}\nplayer_name={}\n",
+            "lang={}\nfps_limit={}\nfps_unlimited={}\nvsync={}\nborderless={}\nui_scale_pct={}\nminimap_scale_pct={}\nminimap_left={}\ncursor_scale_pct={}\nshadows={}\nanimated_env={}\neco_unfocused={}\ncast_q={}\ncast_w={}\ncast_e={}\ncast_r={}\nattack_move_cursor={}\ntco_toggle={}\nminimap_move={}\nname_display={}\nkey_q={}\nkey_w={}\nkey_e={}\nkey_r={}\nkey_attack_move={}\nkey_attack_move_click={}\nkey_tco={}\nkey_show_range={}\nkey_stop={}\nkey_ping_wheel={}\nkey_center_cam={}\nkey_lock_cam={}\nrecent_servers={}\nplayer_name={}\nclient_token={}\n",
             self.language.code(),
             self.fps_limit.clamp(Self::FPS_MIN, Self::FPS_MAX),
             u8::from(self.fps_unlimited),
@@ -564,6 +579,7 @@ impl GameSettings {
             self.keys.toggle_camera_lock,
             recents,
             self.player_name,
+            self.client_token,
         )
     }
 
@@ -591,6 +607,19 @@ impl GameSettings {
     }
 }
 
+/// Random non-zero token from std's randomly seeded hasher (no extra crates).
+fn new_client_token() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
+    );
+    h.write_u32(std::process::id());
+    h.finish() | 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -602,7 +631,9 @@ mod tests {
         s.minimap_scale_pct = 135;
         s.minimap_left = true;
         s.ui_scale_pct = 115;
+        s.client_token = 0xDEAD_BEEF_1234;
         let back = GameSettings::parse(&s.to_cfg_string());
+        assert_eq!(back.client_token, 0xDEAD_BEEF_1234);
         assert_eq!(back.player_name, "Daffy =Main=");
         assert_eq!(back.minimap_scale_pct, 135);
         assert!(back.minimap_left);

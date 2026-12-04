@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_PORT: u16 = 7777;
 pub const DISCOVERY_PORT: u16 = 7778;
+/// Fixed UDP port LAN browsers listen on for discovery replies. Replies to a
+/// broadcast are not matched by stateful firewalls (e.g. the NixOS default), so
+/// a known port lets players open it; clients fall back to an ephemeral port if taken.
+pub const DISCOVERY_REPLY_PORT: u16 = 7779;
 pub const LAN_DISCOVERY_MAGIC: [u8; 8] = *b"BOBALAN1";
 pub const CHANNEL_RELIABLE: u8 = 0;
 pub const CHANNEL_UNRELIABLE: u8 = 1;

@@ -1,5 +1,5 @@
 use boba_protocol::{
-    DISCOVERY_PORT, LAN_DISCOVERY_MAGIC, LanDiscoveryPing, LanDiscoveryPong, decode, encode,
+    DISCOVERY_PORT, DISCOVERY_REPLY_PORT, LAN_DISCOVERY_MAGIC, LanDiscoveryPing, LanDiscoveryPong, decode, encode,
 };
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
@@ -35,10 +35,15 @@ pub struct LanBrowser {
 
 impl LanBrowser {
     pub fn new() -> Self {
-        let sock = UdpSocket::bind("0.0.0.0:0").ok().and_then(|s| {
-            let _ = s.set_broadcast(true);
-            s.set_nonblocking(true).ok().map(|_| s)
-        });
+        // Prefer the fixed reply port (firewall-friendly); fall back to an
+        // ephemeral one when another client on this machine already holds it.
+        let sock = UdpSocket::bind(("0.0.0.0", DISCOVERY_REPLY_PORT))
+            .or_else(|_| UdpSocket::bind("0.0.0.0:0"))
+            .ok()
+            .and_then(|s| {
+                let _ = s.set_broadcast(true);
+                s.set_nonblocking(true).ok().map(|_| s)
+            });
         let now = Instant::now();
         Self {
             sock,

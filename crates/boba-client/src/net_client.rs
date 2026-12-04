@@ -1,5 +1,5 @@
 use crate::voice::VoiceFrame;
-use boba_net::{NetEvent, NetEventRef, NetHost, PeerHandle};
+use boba_net::{NetEventRef, NetHost, PeerHandle};
 use boba_protocol::{
     CHANNEL_RELIABLE, CHANNEL_UNRELIABLE, CHANNEL_VOICE, ClientMessage, LobbyState, MatchPlayerInfo, NUM_CHANNELS,
     NetProjectile, NetUnit, PingKind, PlayerCommand, ServerMessage, ServerOptions, SurrenderVoteInfo, VOICE_RELAY_BYTES, WorldSnapshot,
@@ -11,6 +11,8 @@ use boba_sim::{
 };
 use glam::Vec2;
 use std::collections::VecDeque;
+use std::net::ToSocketAddrs;
+use std::sync::mpsc::{self, Receiver};
 use std::time::Instant;
 
 #[derive(Debug, Clone, Copy)]
@@ -22,6 +24,8 @@ pub struct IncomingPing {
 
 const SNAPSHOT_BUFFER_CAP: usize = 16;
 const BASE_INTERP_DELAY_TICKS: f64 = 2.4;
+/// Give up on a server that has not answered the handshake by then.
+const CONNECT_TIMEOUT_SECS: f32 = 5.0;
 
 /// Authoritative multiplayer client with:
 /// - Ring-buffered server-tick interpolation (units, heights, shortest-angle facing & projectiles)
@@ -30,7 +34,21 @@ const BASE_INTERP_DELAY_TICKS: f64 = 2.4;
 /// - Reliable CombatEvents & Lobby state machine + live RTT ping measurement
 pub struct NetClient {
     host: NetHost,
-    server: PeerHandle,
+    /// `None` while a hostname is still being resolved in the background.
+    server: Option<PeerHandle>,
+    resolve_rx: Option<Receiver<Result<String, String>>>,
+    port: u16,
+    /// "host:port" as typed, for status and error messages.
+    pub server_addr: String,
+    /// Handshake finished; the window never blocks waiting for it.
+    pub connected: bool,
+    /// Set with `disconnected` when the server never answered.
+    pub connect_failed: bool,
+    /// True for the one poll in which the handshake completed.
+    pub newly_connected: bool,
+    connect_started: Instant,
+    /// Sent once the handshake completes.
+    hello: Option<ClientMessage>,
     pub player_slot_id: Option<u32>,
     pub player_net_id: Option<u32>,
     pub player_team: Team,
@@ -81,22 +99,39 @@ impl NetClient {
         map: &GameMap,
     ) -> Result<Self, String> {
         let mut host = NetHost::new_client(NUM_CHANNELS)?;
-        let server = host.connect(addr, port, NUM_CHANNELS)?;
+        // IP literals connect right away; hostnames resolve on a helper thread
+        // so a slow DNS lookup never freezes the window.
+        let (server, resolve_rx) = if addr.parse::<std::net::IpAddr>().is_ok() {
+            (Some(host.connect(addr, port, NUM_CHANNELS)?), None)
+        } else {
+            let (tx, rx) = mpsc::channel();
+            let name = addr.to_string();
+            std::thread::spawn(move || {
+                let res = (name.as_str(), port)
+                    .to_socket_addrs()
+                    .ok()
+                    .and_then(|mut it| it.find(|a| a.is_ipv4()))
+                    .map(|a| a.ip().to_string())
+                    .ok_or_else(|| format!("Failed to resolve host '{name}'"));
+                let _ = tx.send(res);
+            });
+            (None, Some(rx))
+        };
 
-        let mut connected = false;
-        for _ in 0..30 {
-            if let Some(NetEvent::Connect { .. }) = host.poll(100) {
-                connected = true;
-                break;
-            }
-        }
-        if !connected {
-            return Err(format!("Timed out connecting to {addr}:{port}"));
-        }
-
-        let mut client = Self {
+        let client = Self {
             host,
             server,
+            resolve_rx,
+            port,
+            server_addr: format!("{addr}:{port}"),
+            connected: false,
+            connect_failed: false,
+            newly_connected: false,
+            connect_started: Instant::now(),
+            hello: Some(ClientMessage::Hello {
+                name: player_name.to_string(),
+                token,
+            }),
             player_slot_id: None,
             player_net_id: None,
             player_team: Team::Blue,
@@ -127,19 +162,52 @@ impl NetClient {
             encode_buf: Vec::with_capacity(256),
         };
 
-        client.send_reliable(&ClientMessage::Hello {
-            name: player_name.to_string(),
-            token,
-        });
         Ok(client)
     }
 
+    /// The server peer once the handshake is done (nothing is sent before).
+    fn live_peer(&self) -> Option<PeerHandle> {
+        self.server.filter(|_| self.connected)
+    }
+
     fn send_reliable(&mut self, msg: &ClientMessage) {
+        let Some(peer) = self.live_peer() else { return };
         if encode_into(msg, &mut self.encode_buf).is_ok() {
-            self.host
-                .send_reliable(self.server, CHANNEL_RELIABLE, &self.encode_buf);
+            self.host.send_reliable(peer, CHANNEL_RELIABLE, &self.encode_buf);
             self.host.flush();
         }
+    }
+
+    /// Advances the handshake without blocking: finishes hostname resolution
+    /// and gives up after `CONNECT_TIMEOUT_SECS`.
+    fn update_connecting(&mut self) {
+        if self.connected || self.disconnected {
+            return;
+        }
+        if let Some(rx) = &self.resolve_rx {
+            match rx.try_recv() {
+                Ok(Ok(ip)) => {
+                    self.resolve_rx = None;
+                    match self.host.connect(&ip, self.port, NUM_CHANNELS) {
+                        Ok(peer) => self.server = Some(peer),
+                        Err(_) => self.fail_connect(),
+                    }
+                }
+                Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => {
+                    self.resolve_rx = None;
+                    self.fail_connect();
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if !self.disconnected && self.connect_started.elapsed().as_secs_f32() > CONNECT_TIMEOUT_SECS {
+            self.fail_connect();
+        }
+    }
+
+    fn fail_connect(&mut self) {
+        self.connect_failed = true;
+        self.disconnected = true;
     }
 
     // ---- Lobby Actions ----
@@ -170,7 +238,9 @@ impl NetClient {
     }
 
     pub fn send_voice(&mut self, frame: &VoiceFrame) {
-        self.host.send_unreliable_sequenced(self.server, CHANNEL_VOICE, frame);
+        if let Some(peer) = self.live_peer() {
+            self.host.send_unreliable_sequenced(peer, CHANNEL_VOICE, frame);
+        }
     }
 
     // ---- In-Game Commands + Instant Local Movement Prediction ----
@@ -212,9 +282,10 @@ impl NetClient {
     }
 
     pub fn poll(&mut self, dt: f32, map: &GameMap) {
+        self.update_connecting();
         // Periodic RTT ping every 0.5s
         self.ping_timer += dt;
-        if self.ping_timer >= 0.5 {
+        if let Some(peer) = self.live_peer().filter(|_| self.ping_timer >= 0.5) {
             self.ping_timer = 0.0;
             let now_ms = self.start_instant.elapsed().as_millis() as u32;
             if encode_into(
@@ -226,7 +297,7 @@ impl NetClient {
             .is_ok()
             {
                 self.host.send_unreliable_sequenced(
-                    self.server,
+                    peer,
                     CHANNEL_UNRELIABLE,
                     &self.encode_buf,
                 );
@@ -239,6 +310,7 @@ impl NetClient {
             let mut decoded_msg: Option<ServerMessage> = None;
             let mut got_disconnect = false;
             let pending_voice = &mut self.pending_voice;
+            let mut got_connect = false;
             let had_event = self.host.poll_with(0, |ev| match ev {
                 NetEventRef::Receive { channel: CHANNEL_VOICE, data, .. } => {
                     if data.len() == VOICE_RELAY_BYTES
@@ -254,12 +326,23 @@ impl NetClient {
                 NetEventRef::Disconnect { .. } => {
                     got_disconnect = true;
                 }
-                NetEventRef::Connect { .. } => {}
+                NetEventRef::Connect { .. } => {
+                    got_connect = true;
+                }
             });
             if !had_event {
                 break;
             }
+            if got_connect && !self.connected {
+                self.connected = true;
+                self.newly_connected = true;
+                if let Some(hello) = self.hello.take() {
+                    self.send_reliable(&hello);
+                }
+            }
             if got_disconnect {
+                // ENet reports a refused/timed-out handshake as a disconnect.
+                self.connect_failed |= !self.connected;
                 self.disconnected = true;
             }
             if let Some(msg) = decoded_msg {
@@ -580,8 +663,10 @@ impl NetClient {
 
 impl Drop for NetClient {
     fn drop(&mut self) {
-        self.host.disconnect(self.server);
-        self.host.flush();
+        if let Some(peer) = self.server {
+            self.host.disconnect(peer);
+            self.host.flush();
+        }
     }
 }
 
@@ -594,4 +679,57 @@ fn shortest_angle_lerp(a: f32, b: f32, t: f32) -> f32 {
         diff += std::f32::consts::TAU;
     }
     a + diff * t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Polls like the frame loop does; returns how long the slowest poll took.
+    fn poll_until(net: &mut NetClient, map: &GameMap, secs: f32, done: impl Fn(&NetClient) -> bool) -> Duration {
+        let end = Instant::now() + Duration::from_secs_f32(secs);
+        let mut slowest = Duration::ZERO;
+        while Instant::now() < end && !done(net) {
+            let t = Instant::now();
+            net.poll(1.0 / 60.0, map);
+            slowest = slowest.max(t.elapsed());
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        slowest
+    }
+
+    #[test]
+    fn unreachable_server_fails_without_blocking() {
+        let map = GameMap::aram_bridge();
+        let t = Instant::now();
+        let mut net = NetClient::connect("127.0.0.1", 18790, "A", 1, &map).unwrap();
+        assert!(t.elapsed() < Duration::from_millis(50), "connect must not wait");
+        let slowest = poll_until(&mut net, &map, CONNECT_TIMEOUT_SECS + 2.0, |n| n.disconnected);
+        assert!(net.disconnected && net.connect_failed && !net.connected);
+        assert!(slowest < Duration::from_millis(50), "poll blocked for {slowest:?}");
+    }
+
+    #[test]
+    fn unresolvable_hostname_fails_without_blocking() {
+        let map = GameMap::aram_bridge();
+        let t = Instant::now();
+        let mut net = NetClient::connect("no-such-host.invalid", 7777, "A", 1, &map).unwrap();
+        assert!(t.elapsed() < Duration::from_millis(50), "DNS must not run on the caller");
+        poll_until(&mut net, &map, CONNECT_TIMEOUT_SECS + 2.0, |n| n.disconnected);
+        assert!(net.connect_failed);
+    }
+
+    #[test]
+    fn live_server_connects_and_greets() {
+        let map = GameMap::aram_bridge();
+        let port = 18791;
+        let mut srv = boba_server::EmbeddedServer::spawn(port, boba_server::ServerConfig::new("T")).unwrap();
+        let mut net = NetClient::connect("127.0.0.1", port, "A", 1, &map).unwrap();
+        poll_until(&mut net, &map, 3.0, |n| n.lobby.is_some());
+        assert!(net.connected && !net.disconnected, "handshake + Hello reach the lobby");
+        assert!(net.newly_connected);
+        drop(net);
+        srv.stop();
+    }
 }

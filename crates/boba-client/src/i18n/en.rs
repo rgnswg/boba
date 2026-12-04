@@ -46,6 +46,8 @@ pub static EN: Locale = Locale {
 
     lobby_header_host: "HOST",
     lobby_header_client: "CONNECTED",
+    lobby_connecting: "Connecting to",
+    err_unreachable: "Could not reach",
     lobby_starting_in: "STARTING IN",
     lobby_leave: "LEAVE LOBBY",
     lobby_team_blue: "BLUE TEAM",
@@ -83,6 +85,7 @@ pub static EN: Locale = Locale {
     set_borderless: "Borderless Fullscreen",
     set_ui_scale: "UI Scale:",
     set_cursor_scale: "Cursor Size:",
+    set_lock_mouse: "Lock Mouse to Window:",
     set_shadows: "Shadows:",
     set_shadow_planar: "Planar Silhouette (High)",
     set_shadow_disc: "Simple Disc (Eco)",

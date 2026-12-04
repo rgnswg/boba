@@ -1781,6 +1781,17 @@ pub fn draw_settings_modal(
                 changed = true;
                 should_save = true;
             }
+            ry += step;
+
+            // 6. Lock Mouse to Window (matches only)
+            fonts.draw_medium(loc.set_lock_mouse, lx, ry as f32 + 8.0 * s, lfs, Color::rgb(228, 220, 204));
+            let lock_lbl = if settings.lock_mouse { loc.set_on } else { loc.set_off };
+            let lock_col = if settings.lock_mouse { Color::rgb(46, 86, 54) } else { Color::rgb(58, 52, 46) };
+            if draw_button(fonts, bx, ry, bw, rh, lock_lbl, bfs, lock_col, mouse, clicked) {
+                settings.lock_mouse = !settings.lock_mouse;
+                changed = true;
+                should_save = true;
+            }
         }
     }
 
@@ -1826,6 +1837,7 @@ pub fn draw_lobby_screen(
     is_host: bool,
     host_port: u16,
     ping_ms: u32,
+    connecting_to: Option<&str>,
     ui_scale: f32,
 ) -> LobbyAction {
     let sw = unsafe { GetScreenWidth() };
@@ -1846,7 +1858,9 @@ pub fn draw_lobby_screen(
         .map(|l| l.server_name.as_str())
         .filter(|n| !n.is_empty())
         .unwrap_or("BOBA 3v3 ARAM");
-    let header = if is_host {
+    let header = if let Some(addr) = connecting_to {
+        format!("{} {addr}...", loc.lobby_connecting)
+    } else if is_host {
         format!("{srv_title}  -  {} UDP :{host_port}   |   Ping: {ping_ms} ms", loc.lobby_header_host)
     } else {
         format!("{srv_title}  -  {}   |   Ping: {ping_ms} ms", loc.lobby_header_client)

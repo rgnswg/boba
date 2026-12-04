@@ -45,6 +45,8 @@ pub static ES: Locale = Locale {
     err_connection_lost: "Conexión con el servidor perdida.",
 
     lobby_header_host: "HOST",
+    lobby_connecting: "Conectando a",
+    err_unreachable: "No se pudo conectar a",
     lobby_header_client: "CONECTADO",
     lobby_starting_in: "INICIANDO EN",
     lobby_leave: "SALIR SALA",
@@ -83,6 +85,7 @@ pub static ES: Locale = Locale {
     set_borderless: "Completa Sin Bordes",
     set_ui_scale: "Escala Interfaz (UI):",
     set_cursor_scale: "Tamaño del Cursor:",
+    set_lock_mouse: "Bloquear Mouse en Ventana:",
     set_shadows: "Sombras:",
     set_shadow_planar: "Silueta Real (Alta)",
     set_shadow_disc: "Disco Simple (Eco)",

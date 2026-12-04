@@ -501,6 +501,11 @@ unsafe extern "C" {
     pub fn SetMouseCursor(cursor: c_int);
     pub fn HideCursor();
     pub fn ShowCursor();
+    /// Captures the pointer (GLFW_CURSOR_DISABLED): it can no longer leave the
+    /// window and `GetMousePosition` becomes a virtual, unbounded position.
+    pub fn DisableCursor();
+    pub fn EnableCursor();
+    pub fn SetMousePosition(x: c_int, y: c_int);
     pub fn IsCursorOnScreen() -> bool;
 
     pub fn UploadMesh(mesh: *mut Mesh, dynamic: bool);

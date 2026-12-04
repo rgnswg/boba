@@ -459,14 +459,15 @@ impl Server {
         self.world.remove_unit(uid);
     }
 
-    /// Mid-match champion swap (host option). Never heals or revives.
+    /// Mid-match champion swap (host option). Only while dead or on your own
+    /// fountain, never out on the lane. Never heals or revives.
     fn swap_champion(&mut self, peer: PeerHandle, champ: ChampionId) {
         if !self.options.allow_champion_swap {
             return;
         }
         let Some(s) = self.sessions.get_mut(&peer) else { return };
         let Some(uid) = s.unit_id else { return };
-        if s.champion == champ {
+        if s.champion == champ || !self.world.can_swap_champion(uid) {
             return;
         }
         s.champion = champ;
@@ -1590,8 +1591,15 @@ mod tests {
         assert!(pump(&mut [&mut a], 3.0, |c| c[0].lobby.is_some()));
         ready_up(&mut a, ChampionId::Mongo);
         assert!(pump(&mut [&mut a], 6.0, |c| c[0].my_net_id.is_some()));
+        // Swapping works in base (players spawn on their fountain)...
         a.command(PlayerCommand::SelectChampion(ChampionId::Valkor));
         assert!(pump(&mut [&mut a], 2.0, |c| c[0].me().is_some_and(|m| m.champion == ChampionId::Valkor)));
+        // ...but not after walking out onto the lane.
+        a.command(PlayerCommand::MoveTo(Vec2::ZERO));
+        pump(&mut [&mut a], 2.0, |_| false);
+        a.command(PlayerCommand::SelectChampion(ChampionId::Krag));
+        pump(&mut [&mut a], 0.5, |_| false);
+        assert_eq!(a.me().unwrap().champion, ChampionId::Valkor, "no swapping mid lane");
         let blue_net_id = a.my_net_id.unwrap();
         a.command(PlayerCommand::SwitchTeam);
         assert!(pump(&mut [&mut a], 2.0, |c| c[0].my_team == Some(Team::Red)));

@@ -4,7 +4,7 @@ use crate::events::{
     AnimState, DamageRequest, DamageType, DeathRecapData, DeathRecapSource, DeathSourceKind,
     HealRequest, ProjectileVisual, SimEvent, StatusPopupKind, ZoneVisual,
 };
-use crate::map::{GameMap, StructureType, TileKind};
+use crate::map::{GameMap, StructureType};
 use crate::pathfinding::{Pathfinder, has_line_of_sight};
 use crate::projectiles::{
     Projectile, ProjectileEffect, ProjectileHitFilter, ProjectileId, ProjectileKind,
@@ -860,6 +860,14 @@ impl World {
         }
     }
 
+    /// Overwatch-style swap rule: only while dead, or alive on your own fountain
+    /// (spawn area). Never out on the lane.
+    pub fn can_swap_champion(&self, id: UnitId) -> bool {
+        self.units
+            .get(id)
+            .is_some_and(|u| u.kind.is_champion() && (!u.alive || self.map.on_own_fountain(u.team, u.pos)))
+    }
+
     /// Mid-match champion swap for online play: unlike [`Self::set_champion`]
     /// (sandbox, full reset) this keeps the unit's HP/mana percentages, and a dead
     /// unit stays dead with its respawn timer, so swapping never heals or revives.
@@ -1548,11 +1556,7 @@ impl World {
             }
 
             // Base HP/Mana regen + rapid Fountain healing on home fountain!
-            let (gx, gy) = self.map.world_to_grid(u.pos);
-            let on_own_fountain = matches!(
-                (u.team, self.map.tile_at(gx, gy)),
-                (Team::Blue, TileKind::FountainBlue) | (Team::Red, TileKind::FountainRed)
-            );
+            let on_own_fountain = self.map.on_own_fountain(u.team, u.pos);
             let hp_rate = if on_own_fountain {
                 u.stats.max_hp * 0.18
             } else {
@@ -3907,6 +3911,24 @@ mod tests {
         assert!(!u.alive);
         assert_eq!(u.hp, 0.0);
         assert_eq!(u.respawn_timer, 7.0);
+    }
+
+    #[test]
+    fn champion_swap_only_allowed_in_own_base_or_while_dead() {
+        let mut world = World::new(GameMap::aram_bridge());
+        let blue_spawn = world.map.blue_spawns[0];
+        let id = world.spawn_champion(ChampionId::Mongo, Team::Blue, blue_spawn);
+        assert!(world.can_swap_champion(id), "alive on own fountain");
+
+        world.units[id].pos = Vec2::ZERO; // mid lane
+        assert!(!world.can_swap_champion(id), "alive mid lane");
+
+        world.units[id].pos = world.map.red_spawns[0];
+        assert!(!world.can_swap_champion(id), "alive on the enemy fountain");
+
+        world.units[id].pos = Vec2::ZERO;
+        world.units[id].alive = false;
+        assert!(world.can_swap_champion(id), "dead anywhere");
     }
 
     #[test]

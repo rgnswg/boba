@@ -392,7 +392,15 @@ pub enum PauseAction {
     OpenSettings,
     MainMenu,
     SwitchTeam,
+    ChangeChampion,
     Quit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickerAction {
+    None,
+    Pick(ChampionId),
+    Back,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1798,41 +1806,7 @@ pub fn draw_lobby_screen(
     let cy = bar_y + sc(12.0);
     for (idx, champ) in ChampionId::ALL.iter().enumerate() {
         let cx = bar_x + sc(14.0) + (idx as i32) * (card_w + gap);
-        let selected = *champ == my_champ;
-        let hovered = rect_hit(cx, cy, card_w, card_h, mouse);
-        let cmeta = champ.meta();
-
-        let bg = if selected {
-            Color::rgb(78, 62, 30)
-        } else if hovered {
-            Color::rgb(52, 46, 38)
-        } else {
-            Color::rgb(32, 28, 24)
-        };
-        let border = if selected { GOLD_TEXT } else if hovered { BRONZE_HI } else { Color::rgb(88, 76, 58) };
-
-        unsafe {
-            DrawRectangle(cx, cy, card_w, card_h, bg);
-            DrawRectangle(cx + 2, cy + 2, card_w - 4, sc(8.0), Color::rgb(cmeta.primary_rgb[0], cmeta.primary_rgb[1], cmeta.primary_rgb[2]));
-            DrawRectangleLines(cx, cy, card_w, card_h, border);
-        }
-
-        let nsz = (16.0 * s).min(card_w as f32 * 0.22);
-        let nw = fonts.measure_bold(cmeta.name, nsz);
-        fonts.draw_bold(cmeta.name, cx as f32 + (card_w as f32 - nw) * 0.5, (cy + sc(18.0)) as f32, nsz, if selected { GOLD_TEXT } else { Color::WHITE });
-
-        let tag = if champ.has_full_kit() { loc.lobby_kit_full } else { loc.lobby_kit_basic };
-        let tsz = (12.0 * s).min(card_w as f32 * 0.16);
-        let tgw = fonts.measure_medium(tag, tsz);
-        fonts.draw_medium(
-            tag,
-            cx as f32 + (card_w as f32 - tgw) * 0.5,
-            (cy + sc(44.0)) as f32,
-            tsz,
-            if champ.has_full_kit() { Color::rgb(112, 238, 138) } else { Color::rgb(156, 148, 136) },
-        );
-
-        if hovered && clicked {
+        if draw_champion_card(fonts, loc, *champ, cx, cy, card_w, card_h, *champ == my_champ, true, mouse, clicked, s) {
             action = LobbyAction::SelectChampion(*champ);
         }
     }
@@ -2065,8 +2039,9 @@ pub fn draw_scoreboard(fonts: &UiFonts, loc: &Locale, rows: &[ScoreboardRow], ui
     }
 }
 
-/// `team_swap`: show "Switch Team" (online match where the host allows it).
-pub fn draw_pause_menu(fonts: &UiFonts, loc: &Locale, ui_scale: f32, team_swap: bool) -> PauseAction {
+/// `team_swap` / `champ_swap`: show "Switch Team" / "Change Champion" (online
+/// match where the host allows it).
+pub fn draw_pause_menu(fonts: &UiFonts, loc: &Locale, ui_scale: f32, team_swap: bool, champ_swap: bool) -> PauseAction {
     let sw = unsafe { GetScreenWidth() };
     let sh = unsafe { GetScreenHeight() };
     let mouse = unsafe { GetMousePosition() };
@@ -2078,7 +2053,8 @@ pub fn draw_pause_menu(fonts: &UiFonts, loc: &Locale, ui_scale: f32, team_swap: 
         DrawRectangle(0, 0, sw, sh, Color::rgba(6, 8, 12, 150));
     }
     let pw = sc(330.0);
-    let extra = if team_swap { sc(52.0) } else { 0 };
+    let row = sc(52.0);
+    let extra = row * (i32::from(team_swap) + i32::from(champ_swap));
     let ph = sc(292.0) + extra;
     let px = (sw - pw) / 2;
     let py = (sh - ph) / 2;
@@ -2101,7 +2077,14 @@ pub fn draw_pause_menu(fonts: &UiFonts, loc: &Locale, ui_scale: f32, team_swap: 
     if draw_button(fonts, bx, py + sc(116.0), bw, bh, loc.pause_settings, bfs, Color::rgb(52, 60, 76), mouse, clicked) {
         return PauseAction::OpenSettings;
     }
-    if team_swap && draw_button(fonts, bx, py + sc(168.0), bw, bh, loc.pause_switch_team, bfs, Color::rgb(52, 62, 86), mouse, clicked) {
+    let mut oy = py + sc(168.0);
+    if champ_swap {
+        if draw_button(fonts, bx, oy, bw, bh, loc.pause_change_champion, bfs, Color::rgb(78, 62, 30), mouse, clicked) {
+            return PauseAction::ChangeChampion;
+        }
+        oy += row;
+    }
+    if team_swap && draw_button(fonts, bx, oy, bw, bh, loc.pause_switch_team, bfs, Color::rgb(52, 62, 86), mouse, clicked) {
         return PauseAction::SwitchTeam;
     }
     if draw_button(fonts, bx, py + sc(168.0) + extra, bw, bh, loc.pause_main_menu, bfs, Color::rgb(64, 58, 52), mouse, clicked) {
@@ -2111,6 +2094,119 @@ pub fn draw_pause_menu(fonts: &UiFonts, loc: &Locale, ui_scale: f32, team_swap: 
         return PauseAction::Quit;
     }
     PauseAction::None
+}
+
+/// Mid-match champion picker (Overwatch-style). `can_swap` is false while alive
+/// outside your own base: cards are shown but locked, with an explanation.
+pub fn draw_champion_picker(
+    fonts: &UiFonts,
+    loc: &'static Locale,
+    current: Option<ChampionId>,
+    can_swap: bool,
+    ui_scale: f32,
+) -> PickerAction {
+    let sw = unsafe { GetScreenWidth() };
+    let sh = unsafe { GetScreenHeight() };
+    let mouse = unsafe { GetMousePosition() };
+    let clicked = unsafe { IsMouseButtonPressed(MOUSE_BUTTON_LEFT) };
+    let s = ui_scale.min((sw as f32 - 32.0) / 700.0);
+    let sc = |v: f32| (v * s).round() as i32;
+
+    unsafe {
+        DrawRectangle(0, 0, sw, sh, Color::rgba(6, 8, 12, 170));
+    }
+    let pw = sc(680.0);
+    let ph = sc(340.0);
+    let px = (sw - pw) / 2;
+    let py = (sh - ph) / 2;
+    unsafe {
+        DrawRectangle(px, py, pw, ph, STONE_BG);
+        DrawRectangle(px + 4, py + 4, pw - 8, ph - 8, STONE_INNER);
+        DrawRectangleLines(px, py, pw, ph, BRONZE_HI);
+    }
+    let tw = fonts.measure_bold(loc.picker_title, 24.0 * s);
+    fonts.draw_bold(loc.picker_title, px as f32 + (pw as f32 - tw) * 0.5, (py + sc(14.0)) as f32, 24.0 * s, GOLD_TEXT);
+
+    let mut action = PickerAction::None;
+    let cols = 5;
+    let gap = sc(10.0);
+    let card_w = (pw - sc(40.0) - gap * (cols - 1)) / cols;
+    let card_h = sc(86.0);
+    let grid_y = py + sc(56.0);
+    for (idx, champ) in ChampionId::ALL.iter().enumerate() {
+        let (col, row) = (idx as i32 % cols, idx as i32 / cols);
+        let cx = px + sc(20.0) + col * (card_w + gap);
+        let cy = grid_y + row * (card_h + gap);
+        if draw_champion_card(fonts, loc, *champ, cx, cy, card_w, card_h, current == Some(*champ), can_swap, mouse, clicked, s) {
+            action = PickerAction::Pick(*champ);
+        }
+    }
+
+    let foot_y = py + ph - sc(54.0);
+    if !can_swap {
+        let mw = fonts.measure_medium(loc.picker_locked, 14.0 * s);
+        fonts.draw_medium(loc.picker_locked, px as f32 + (pw as f32 - mw) * 0.5, (foot_y - sc(26.0)) as f32, 14.0 * s, Color::rgb(255, 140, 110));
+    }
+    let bw = sc(180.0);
+    if draw_button(fonts, px + (pw - bw) / 2, foot_y, bw, sc(38.0), loc.picker_back, 15.5 * s, Color::rgb(64, 54, 46), mouse, clicked) {
+        action = PickerAction::Back;
+    }
+    action
+}
+
+/// One champion card (lobby bar and mid-match picker). Returns true when an
+/// enabled card is clicked.
+#[allow(clippy::too_many_arguments)]
+fn draw_champion_card(
+    fonts: &UiFonts,
+    loc: &Locale,
+    champ: ChampionId,
+    cx: i32,
+    cy: i32,
+    card_w: i32,
+    card_h: i32,
+    selected: bool,
+    enabled: bool,
+    mouse: Vector2,
+    clicked: bool,
+    s: f32,
+) -> bool {
+    let sc = |v: f32| (v * s).round() as i32;
+    let hovered = enabled && rect_hit(cx, cy, card_w, card_h, mouse);
+    let cmeta = champ.meta();
+    let bg = if selected {
+        Color::rgb(78, 62, 30)
+    } else if hovered {
+        Color::rgb(52, 46, 38)
+    } else {
+        Color::rgb(32, 28, 24)
+    };
+    let border = if selected { GOLD_TEXT } else if hovered { BRONZE_HI } else { Color::rgb(88, 76, 58) };
+    unsafe {
+        DrawRectangle(cx, cy, card_w, card_h, bg);
+        DrawRectangle(cx + 2, cy + 2, card_w - 4, sc(8.0), Color::rgb(cmeta.primary_rgb[0], cmeta.primary_rgb[1], cmeta.primary_rgb[2]));
+        DrawRectangleLines(cx, cy, card_w, card_h, border);
+    }
+    let nsz = (16.0 * s).min(card_w as f32 * 0.22);
+    let nw = fonts.measure_bold(cmeta.name, nsz);
+    fonts.draw_bold(cmeta.name, cx as f32 + (card_w as f32 - nw) * 0.5, (cy + sc(18.0)) as f32, nsz, if selected { GOLD_TEXT } else { Color::WHITE });
+
+    let tag = if champ.has_full_kit() { loc.lobby_kit_full } else { loc.lobby_kit_basic };
+    let tsz = (12.0 * s).min(card_w as f32 * 0.16);
+    let tgw = fonts.measure_medium(tag, tsz);
+    fonts.draw_medium(
+        tag,
+        cx as f32 + (card_w as f32 - tgw) * 0.5,
+        (cy + sc(44.0)) as f32,
+        tsz,
+        if champ.has_full_kit() { Color::rgb(112, 238, 138) } else { Color::rgb(156, 148, 136) },
+    );
+    if !enabled {
+        unsafe {
+            DrawRectangle(cx, cy, card_w, card_h, Color::rgba(10, 10, 12, 140));
+        }
+    }
+    hovered && clicked
 }
 
 pub fn draw_match_outcome(

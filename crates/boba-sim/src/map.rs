@@ -390,6 +390,17 @@ impl GameMap {
         gy * self.width + gx
     }
 
+    /// Whether `pos` is on `team`'s own fountain (spawn area with fast healing).
+    /// Also the only place a living champion may swap champion mid-match.
+    #[inline]
+    pub fn on_own_fountain(&self, team: Team, pos: Vec2) -> bool {
+        let (gx, gy) = self.world_to_grid(pos);
+        matches!(
+            (team, self.tile_at(gx, gy)),
+            (Team::Blue, TileKind::FountainBlue) | (Team::Red, TileKind::FountainRed)
+        )
+    }
+
     #[inline]
     pub fn tile_at(&self, gx: i32, gy: i32) -> TileKind {
         if !self.in_bounds(gx, gy) {

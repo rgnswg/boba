@@ -54,9 +54,9 @@ use rig::{
     ChampionMeshLibrary, draw_move_click_indicator, draw_simple_disc_shadow, draw_unit_ground_ring,
 };
 use screens::{
-    LobbyAction, MainMenuAction, MainMenuState, MenuSubView, PauseAction, ScoreboardRow,
+    LobbyAction, MainMenuAction, MainMenuState, MenuSubView, PauseAction, PickerAction, ScoreboardRow,
     SettingsAction, SettingsTab, SettingsUiState, build_online_scoreboard, draw_lobby_screen,
-    draw_main_menu, draw_match_outcome, draw_pause_menu, draw_scoreboard, draw_settings_modal,
+    draw_champion_picker, draw_main_menu, draw_match_outcome, draw_pause_menu, draw_scoreboard, draw_settings_modal,
     draw_top_match_banner,
 };
 use settings::{CastMode, GameSettings, NameDisplayMode, ShadowQuality};
@@ -381,6 +381,8 @@ fn main() {
     let mut applied_borderless = settings.borderless;
     let mut visual_facing: HashMap<u32, f32> = HashMap::with_capacity(64);
     let mut pause_settings_open = false;
+    // Mid-match champion picker (online, host allows swaps), opened from pause.
+    let mut champ_picker_open = false;
     let mut settings_ui = SettingsUiState::new();
     if cli.open_controls {
         settings_ui.tab = SettingsTab::Controls;
@@ -793,6 +795,8 @@ fn main() {
                                 settings_ui.reset_transient();
                                 pause_settings_open = false;
                             }
+                        } else if champ_picker_open {
+                            champ_picker_open = false;
                         } else {
                             *paused = !*paused;
                         }
@@ -1137,11 +1141,6 @@ fn main() {
                                 },
                                 &shared_map,
                             );
-                        }
-                        // Number keys swap champion mid-match when the host allows it.
-                        if let Some(champ) = selected_champ.filter(|_| net.options.allow_champion_swap) {
-                            net.send_command(PlayerCommand::SelectChampion(champ), &shared_map);
-                            aiming_slot = None;
                         }
                         if let Some((kind, ppos)) = submitted_ping {
                             net.send_ping(kind, ppos);
@@ -2051,9 +2050,34 @@ fn main() {
                         {
                             pause_settings_open = false;
                         }
+                    } else if champ_picker_open {
+                        if let GameMode::Online { net, .. } = mode {
+                            // Server is authoritative; this only greys out the cards.
+                            let me = net.player_net_id.and_then(|id| {
+                                net.latest_snapshot()?.units.iter().find(|u| u.net_id == id)
+                            });
+                            let current = me.and_then(|u| match u.kind { UnitKind::Champion(c) => Some(c), _ => None });
+                            let can_swap = me.is_some_and(|u| {
+                                !u.alive() || shared_map.on_own_fountain(net.player_team, u.pos())
+                            });
+                            match draw_champion_picker(&fonts, loc, current, can_swap, ui_scale) {
+                                PickerAction::None => {}
+                                PickerAction::Back => champ_picker_open = false,
+                                PickerAction::Pick(champ) => {
+                                    net.send_command(PlayerCommand::SelectChampion(champ), &shared_map);
+                                    champ_picker_open = false;
+                                    *paused = false;
+                                }
+                            }
+                        } else {
+                            champ_picker_open = false;
+                        }
                     } else {
-                        let team_swap = matches!(mode, GameMode::Online { net, .. } if net.options.allow_team_swap);
-                        match draw_pause_menu(&fonts, loc, ui_scale, team_swap) {
+                        let (team_swap, champ_swap) = match mode {
+                            GameMode::Online { net, .. } => (net.options.allow_team_swap, net.options.allow_champion_swap),
+                            _ => (false, false),
+                        };
+                        match draw_pause_menu(&fonts, loc, ui_scale, team_swap, champ_swap) {
                             PauseAction::None => {}
                             PauseAction::Resume => {
                                 *paused = false;
@@ -2066,6 +2090,7 @@ fn main() {
                                 pause_settings_open = false;
                                 next_screen = Some(AppScreen::MainMenu);
                             }
+                            PauseAction::ChangeChampion => champ_picker_open = true,
                             PauseAction::SwitchTeam => {
                                 if let GameMode::Online { net, .. } = mode {
                                     net.send_command(PlayerCommand::SwitchTeam, &shared_map);
@@ -2124,6 +2149,7 @@ fn main() {
             attack_move_mode = false;
             rmb_drag_mode = RmbDragMode::None;
             pause_settings_open = false;
+            champ_picker_open = false;
             ping_wheel = None;
             selected_target_net_id = None;
             tco_toggled = false;

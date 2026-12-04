@@ -604,7 +604,6 @@ fn main() {
                             &shared_map,
                         ) {
                             Ok(net) => {
-                                settings.record_recent_server(&format!("{host}:{port}"));
                                 next_screen = Some(AppScreen::Lobby {
                                     net,
                                     hosted_server: None,
@@ -662,8 +661,16 @@ fn main() {
                 net.poll(dt, &shared_map);
                 let loc = settings.loc();
 
+                // Only servers that actually answered go in the Recent list.
+                if std::mem::take(&mut net.newly_connected) && hosted_server.is_none() {
+                    settings.record_recent_server(&net.server_addr);
+                }
                 if net.disconnected {
-                    menu_state.status_error = Some(loc.err_disconnected.to_string());
+                    menu_state.status_error = Some(if net.connect_failed {
+                        format!("{} {}", loc.err_unreachable, net.server_addr)
+                    } else {
+                        loc.err_disconnected.to_string()
+                    });
                     next_screen = Some(AppScreen::MainMenu);
                 }
 
@@ -744,6 +751,7 @@ fn main() {
                     hosted_server.is_some(),
                     host_port,
                     net.ping_ms,
+                    (!net.connected).then_some(net.server_addr.as_str()),
                     ui_scale,
                 ) {
                     LobbyAction::None => {}

@@ -45,6 +45,8 @@ pub static ES: Locale = Locale {
     err_connection_lost: "Conexión con el servidor perdida.",
 
     lobby_header_host: "HOST",
+    lobby_connecting: "Conectando a",
+    err_unreachable: "No se pudo conectar a",
     lobby_header_client: "CONECTADO",
     lobby_starting_in: "INICIANDO EN",
     lobby_leave: "SALIR SALA",

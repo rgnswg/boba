@@ -117,6 +117,8 @@ pub struct Locale {
     // Lobby
     pub lobby_header_host: &'static str,
     pub lobby_header_client: &'static str,
+    pub lobby_connecting: &'static str,
+    pub err_unreachable: &'static str,
     pub lobby_starting_in: &'static str,
     pub lobby_leave: &'static str,
     pub lobby_team_blue: &'static str,

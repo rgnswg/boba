@@ -1719,6 +1719,7 @@ pub fn draw_lobby_screen(
     is_host: bool,
     host_port: u16,
     ping_ms: u32,
+    connecting_to: Option<&str>,
     ui_scale: f32,
 ) -> LobbyAction {
     let sw = unsafe { GetScreenWidth() };
@@ -1739,7 +1740,9 @@ pub fn draw_lobby_screen(
         .map(|l| l.server_name.as_str())
         .filter(|n| !n.is_empty())
         .unwrap_or("BOBA 3v3 ARAM");
-    let header = if is_host {
+    let header = if let Some(addr) = connecting_to {
+        format!("{} {addr}...", loc.lobby_connecting)
+    } else if is_host {
         format!("{srv_title}  -  {} UDP :{host_port}   |   Ping: {ping_ms} ms", loc.lobby_header_host)
     } else {
         format!("{srv_title}  -  {}   |   Ping: {ping_ms} ms", loc.lobby_header_client)

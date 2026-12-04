@@ -25,8 +25,23 @@ new_key_type! {
 }
 
 const INPUT_BUFFER_WINDOW: f32 = 0.18;
+/// Base champion respawn time (early game).
 const RESPAWN_DURATION: f32 = 5.0;
+/// Game time (seconds) after which champion respawn time starts scaling up.
+const RESPAWN_SCALE_START_SECS: f32 = 180.0;
+/// Extra respawn seconds added per game minute past `RESPAWN_SCALE_START_SECS`.
+const RESPAWN_SCALE_PER_MIN: f32 = 2.0;
+/// Hard cap on champion respawn time.
+const RESPAWN_DURATION_MAX: f32 = 30.0;
 const INHIBITOR_RESPAWN_DURATION: f32 = 90.0;
+/// Champion respawn duration for a death at `game_secs` of game time:
+/// flat `RESPAWN_DURATION` until `RESPAWN_SCALE_START_SECS`, then linear growth
+/// of `RESPAWN_SCALE_PER_MIN` per minute, clamped to `RESPAWN_DURATION_MAX`.
+pub fn champion_respawn_duration(game_secs: f32) -> f32 {
+    let over_min = (game_secs - RESPAWN_SCALE_START_SECS).max(0.0) / 60.0;
+    (RESPAWN_DURATION + over_min * RESPAWN_SCALE_PER_MIN).min(RESPAWN_DURATION_MAX)
+}
+
 const WAVE_FIRST_SPAWN_SECS: f32 = 4.0;
 const WAVE_INTERVAL_SECS: f32 = 22.0;
 /// Unified turret attack & True Sight range (center-to-edge: `pos.distance(turret) <= TURRET_RANGE + target.radius`).
@@ -2984,7 +2999,9 @@ impl World {
                             t.hp = 0.0;
                             t.alive = false;
                             t.respawn_timer = match t.kind {
-                                UnitKind::Champion(_) => RESPAWN_DURATION,
+                                UnitKind::Champion(_) => {
+                                    champion_respawn_duration(self.tick as f32 * crate::FIXED_DT)
+                                }
                                 UnitKind::Inhibitor => INHIBITOR_RESPAWN_DURATION,
                                 _ => 0.0,
                             };
@@ -3845,6 +3862,21 @@ mod tests {
     use super::*;
     use crate::FIXED_DT;
     use std::time::Instant;
+
+    #[test]
+    fn champion_respawn_scales_with_game_time_and_caps() {
+        assert_eq!(champion_respawn_duration(0.0), RESPAWN_DURATION);
+        assert_eq!(champion_respawn_duration(RESPAWN_SCALE_START_SECS), RESPAWN_DURATION);
+        let one_min_later = champion_respawn_duration(RESPAWN_SCALE_START_SECS + 60.0);
+        assert!((one_min_later - (RESPAWN_DURATION + RESPAWN_SCALE_PER_MIN)).abs() < 1e-4);
+        assert_eq!(champion_respawn_duration(60.0 * 60.0), RESPAWN_DURATION_MAX);
+        let mut prev = 0.0;
+        for m in 0..60 {
+            let d = champion_respawn_duration(m as f32 * 60.0);
+            assert!(d >= prev && d <= RESPAWN_DURATION_MAX);
+            prev = d;
+        }
+    }
 
     #[test]
     fn aram_bridge_spawns_and_center_are_walkable() {

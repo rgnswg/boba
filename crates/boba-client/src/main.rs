@@ -20,6 +20,7 @@ mod shader;
 mod text_edit;
 mod ui;
 mod vfx;
+mod voice;
 
 use boba_protocol::{DEFAULT_PORT, PlayerCommand};
 use boba_server::{EmbeddedServer, ServerConfig};
@@ -28,6 +29,7 @@ use boba_sim::{
     StructureType, Team, UnitId, UnitKind, World,
 };
 use camera::MobaCamera;
+use voice::VoiceChat;
 use ffi::{
     BeginDrawing, BeginMode3D, CAMERA_PERSPECTIVE, Camera3D, ClearBackground, ClearWindowState,
     CloseWindow, Color, DrawLine3D, EndDrawing, EndMode3D, FLAG_MSAA_4X_HINT, FLAG_VSYNC_HINT,
@@ -66,7 +68,7 @@ use std::ffi::CString;
 use ui::{
     CursorKind, HealthBarStyle, HudState, PlayerHudSnapshot, TargetFrameData, TeamPortraitData,
     UnitHudData, draw_combat_hud, draw_custom_cursor, draw_ping_wheel, draw_target_frame,
-    draw_team_portraits, pick_ping_wheel_selection,
+    draw_team_portraits, draw_voice_panel, pick_ping_wheel_selection,
 };
 use vfx::{
     CombatVfx, ProjectileMeshes, begin_ground_overlay_batch, draw_ground_disc, draw_ground_ring,
@@ -397,6 +399,8 @@ fn main() {
     let mut mouse_over_hud_prev = false;
     let mut mouse_over_minimap_prev = false;
     let mut recap_expanded = true;
+    // Alive only during an online match; dropping it closes the audio devices.
+    let mut voice: Option<VoiceChat> = None;
 
     let world_shader = WorldShader::load();
     let fonts = UiFonts::load();
@@ -1228,6 +1232,16 @@ fn main() {
                         if net.disconnected {
                             disconnected_now = true;
                         }
+                        let vc = voice.get_or_insert_with(VoiceChat::new);
+                        vc.set_volume_pct(settings.voice_volume_pct);
+                        let talk_key = settings.keys.push_to_talk;
+                        vc.set_talking(!*paused && talk_key != 0 && unsafe { IsKeyDown(talk_key) });
+                        while let Some(frame) = vc.next_frame() {
+                            net.send_voice(&frame);
+                        }
+                        for (net_id, frame) in net.pending_voice.drain(..) {
+                            vc.receive(net_id, &frame);
+                        }
                         if !net.pending_events.is_empty() {
                             let evs: Vec<_> = net.pending_events.drain(..).collect();
                             vfx.ingest_events(&evs, loc);
@@ -1411,6 +1425,9 @@ fn main() {
                                 u.pos
                             };
                             let label_name = match u.kind {
+                                UnitKind::Champion(c) if id == *player_id => {
+                                    format_unit_label(&menu_state.player_name, c.meta().name, settings.name_display)
+                                }
                                 UnitKind::Champion(c) => c.meta().name.to_string(),
                                 UnitKind::Dummy => "Dummy".to_string(),
                                 k if k.is_structure() => structure_label(k, loc).0.to_string(),
@@ -2044,6 +2061,10 @@ fn main() {
                     }
                 }
 
+                if let (GameMode::Online { net, .. }, Some(vc)) = (&*mode, &voice) {
+                    draw_voice_panel(&fonts, loc, vc, net, ui_scale);
+                }
+
                 // 4-Way Radial Ping Wheel overlay
                 if let Some((wheel_center, _, _)) = ping_wheel {
                     let sel = pick_ping_wheel_selection(wheel_center, mouse_pos, ui_scale);
@@ -2172,6 +2193,7 @@ fn main() {
 
         if let Some(ns) = next_screen {
             screen = ns;
+            voice = None;
             aiming_slot = None;
             attack_move_mode = false;
             rmb_drag_mode = RmbDragMode::None;

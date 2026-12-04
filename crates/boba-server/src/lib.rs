@@ -1,11 +1,11 @@
 use boba_net::{NetEventRef, NetHost, PeerHandle};
 use boba_protocol::{
-    CHANNEL_RELIABLE, CHANNEL_UNRELIABLE, ClientMessage, DISCOVERY_PORT, LAN_DISCOVERY_MAGIC,
+    CHANNEL_RELIABLE, CHANNEL_UNRELIABLE, CHANNEL_VOICE, ClientMessage, DISCOVERY_PORT, LAN_DISCOVERY_MAGIC,
     LanDiscoveryPing, LanDiscoveryPong, LobbySlotInfo, LobbyState, MatchPlayerInfo, MyPlayerState,
     NET_FLAG_ALIVE, NET_FLAG_HIT_FLASH, NET_FLAG_MARKED, NET_FLAG_MOVING, NET_FLAG_STRUCT_INVULN,
     NET_FLAG_TURRET_REINFORCED, NUM_CHANNELS, NetCc, NetChampExtra, NetProjectile, NetRelic,
     NetTurretExtra, NetUnit, NetZone, PlayerCommand, ServerMessage, ServerOptions, SurrenderStatus, SurrenderVoteInfo, TEAM_SIZE_3V3,
-    WorldSnapshotRef, decode, encode, encode_combat_events_into, encode_into, encode_snapshot_into,
+    VOICE_FRAME_BYTES, VOICE_RELAY_BYTES, WorldSnapshotRef, decode, encode, encode_combat_events_into, encode_into, encode_snapshot_into,
     quant_angle, quant_height, quant_radius_cm, quant_u16_cm, quant_u16_ds, quant_u16_int,
     quant_vec2_pos,
 };
@@ -33,6 +33,10 @@ enum MatchPhase {
 /// (match seconds) waiting for them to reconnect before it is removed.
 const RECONNECT_HOLD_SECS: f32 = 60.0;
 
+/// A voice stream is 50 packets/s; slightly more is allowed for clock drift.
+const VOICE_PACKETS_PER_SEC: f32 = 60.0;
+const VOICE_BURST_PACKETS: f32 = 20.0;
+
 const STARTERS: [ChampionId; 3] = [ChampionId::Mongo, ChampionId::Sylva, ChampionId::Valkor];
 const BOT_POOL: [ChampionId; 3] = [ChampionId::Valkor, ChampionId::Sylva, ChampionId::Mongo];
 
@@ -51,6 +55,9 @@ struct PeerSession {
     net_id: u32,
     last_cmd_seq: u32,
     ping_timestamps: VecDeque<Instant>,
+    /// Voice packets this player may still send right now, refilled over time.
+    voice_budget: f32,
+    voice_at: Instant,
 }
 
 /// A player who left mid-match. Their champion stays in the world (bot-driven,
@@ -249,6 +256,8 @@ impl Server {
                 net_id: 0,
                 last_cmd_seq: 0,
                 ping_timestamps: VecDeque::with_capacity(8),
+                voice_budget: VOICE_BURST_PACKETS,
+                voice_at: Instant::now(),
             },
         );
         send_msg_reliable(
@@ -698,6 +707,36 @@ impl Server {
         }
     }
 
+    // ------------------------------------------------------------------ voice
+
+    /// Relays a voice frame to every other player in the match, both teams.
+    fn on_voice(&mut self, peer: PeerHandle, frame: &[u8; VOICE_FRAME_BYTES]) {
+        if self.phase != MatchPhase::InGame {
+            return;
+        }
+        let Some(s) = self.sessions.get_mut(&peer) else { return };
+        if s.unit_id.is_none() {
+            return;
+        }
+        let now = Instant::now();
+        let refill = now.duration_since(s.voice_at).as_secs_f32() * VOICE_PACKETS_PER_SEC;
+        s.voice_budget = (s.voice_budget + refill).min(VOICE_BURST_PACKETS);
+        s.voice_at = now;
+        if s.voice_budget < 1.0 {
+            return;
+        }
+        s.voice_budget -= 1.0;
+
+        let mut packet = [0u8; VOICE_RELAY_BYTES];
+        packet[..4].copy_from_slice(&s.net_id.to_le_bytes());
+        packet[4..].copy_from_slice(frame);
+        for (&other, o) in &self.sessions {
+            if other != peer && o.unit_id.is_some() {
+                self.host.send_unreliable_sequenced(other, CHANNEL_VOICE, &packet);
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ lobby
 
     fn on_message(&mut self, peer: PeerHandle, msg: ClientMessage, encode_buf: &mut Vec<u8>) {
@@ -960,6 +999,7 @@ fn run_server_with_host(
         Connect(PeerHandle),
         Disconnect(PeerHandle),
         Message(PeerHandle, ClientMessage),
+        Voice(PeerHandle, [u8; VOICE_FRAME_BYTES]),
     }
     let mut incoming_scratch: Vec<IncomingNet> = Vec::with_capacity(32);
     let mut blue_units: Vec<NetUnit> = Vec::with_capacity(64);
@@ -1005,6 +1045,11 @@ fn run_server_with_host(
             NetEventRef::Disconnect { peer } => {
                 incoming_scratch.push(IncomingNet::Disconnect(peer))
             }
+            NetEventRef::Receive { peer, channel: CHANNEL_VOICE, data } => {
+                if let Ok(frame) = data.try_into() {
+                    incoming_scratch.push(IncomingNet::Voice(peer, frame));
+                }
+            }
             NetEventRef::Receive { peer, data, .. } => {
                 if let Ok(msg) = decode::<ClientMessage>(data) {
                     incoming_scratch.push(IncomingNet::Message(peer, msg));
@@ -1017,6 +1062,7 @@ fn run_server_with_host(
                 IncomingNet::Connect(peer) => srv.on_connect(peer),
                 IncomingNet::Disconnect(peer) => srv.on_disconnect(peer),
                 IncomingNet::Message(peer, msg) => srv.on_message(peer, msg, &mut encode_buf),
+                IncomingNet::Voice(peer, frame) => srv.on_voice(peer, &frame),
             }
         }
 
@@ -1566,6 +1612,7 @@ mod tests {
         lobby: Option<LobbyState>,
         match_started_count: u32,
         cmd_seq: u32,
+        voice: Vec<Vec<u8>>,
         surrender: Option<SurrenderVoteInfo>,
         winner: Option<Team>,
     }
@@ -1586,6 +1633,7 @@ mod tests {
                 lobby: None,
                 match_started_count: 0,
                 cmd_seq: 0,
+                voice: Vec::new(),
                 surrender: None,
                 winner: None,
             }
@@ -1610,6 +1658,7 @@ mod tests {
                         let hello = ClientMessage::Hello { name: self.name.into(), token: self.token };
                         self.send(&hello);
                     }
+                    NetEvent::Receive { channel: CHANNEL_VOICE, data, .. } => self.voice.push(data),
                     NetEvent::Receive { data, .. } => match decode::<ServerMessage>(&data) {
                         Ok(ServerMessage::MatchStarted { player_net_id, team, roster, .. }) => {
                             self.my_net_id = Some(player_net_id);
@@ -1922,6 +1971,46 @@ mod tests {
         assert_eq!(a.winner, None);
         a.leave();
         b.leave();
+        server.stop();
+    }
+
+    #[test]
+    fn voice_reaches_both_teams_but_not_the_speaker_and_is_rate_limited() {
+        let port = 18911;
+        let mut server = EmbeddedServer::spawn(port, ServerConfig::new("Voice")).unwrap();
+        let mut a = TestClient::connect(port, "Alice", 11);
+        let mut b = TestClient::connect(port, "Bob", 22);
+        let mut c = TestClient::connect(port, "Cleo", 33);
+        assert!(pump(&mut [&mut a, &mut b, &mut c], 3.0, |c| c.iter().all(|c| c.lobby.is_some())));
+        for x in [&mut a, &mut b, &mut c] {
+            ready_up(x, ChampionId::Sylva);
+        }
+        assert!(pump(&mut [&mut a, &mut b, &mut c], 6.0, |c| c.iter().all(|c| c.my_net_id.is_some())));
+        let teams = [a.my_team, b.my_team, c.my_team];
+        assert!(teams.contains(&Some(Team::Blue)) && teams.contains(&Some(Team::Red)));
+
+        // Wrong-sized packets are dropped, a valid one reaches everyone else.
+        a.host.send_unreliable_sequenced(a.peer, CHANNEL_VOICE, &[1, 2, 3]);
+        a.host.send_unreliable_sequenced(a.peer, CHANNEL_VOICE, &[7; VOICE_FRAME_BYTES]);
+        a.host.flush();
+        assert!(pump(&mut [&mut a, &mut b, &mut c], 2.0, |c| !c[1].voice.is_empty() && !c[2].voice.is_empty()));
+        let mut expected = a.my_net_id.unwrap().to_le_bytes().to_vec();
+        expected.extend([7; VOICE_FRAME_BYTES]);
+        assert_eq!(b.voice, [expected.clone()]);
+        assert_eq!(c.voice, [expected]);
+
+        // Flooding is cut to the burst allowance plus what refills meanwhile.
+        for _ in 0..300 {
+            a.host.send_unreliable_sequenced(a.peer, CHANNEL_VOICE, &[7; VOICE_FRAME_BYTES]);
+        }
+        a.host.flush();
+        pump(&mut [&mut a, &mut b, &mut c], 0.5, |_| false);
+        assert!(b.voice.len() > 5 && b.voice.len() < 80, "got {} packets", b.voice.len());
+        assert!(a.voice.is_empty(), "the speaker must not hear themselves");
+
+        a.leave();
+        b.leave();
+        c.leave();
         server.stop();
     }
 }

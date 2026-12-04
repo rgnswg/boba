@@ -174,6 +174,7 @@ pub struct Locale {
     pub set_minimap_move: &'static str,
     pub set_minimap_scale: &'static str,
     pub set_minimap_side: &'static str,
+    pub set_voice_volume: &'static str,
     pub set_side_left: &'static str,
     pub set_side_right: &'static str,
     pub set_name_mode: &'static str,
@@ -197,6 +198,7 @@ pub struct Locale {
     pub bind_show_range: &'static str,
     pub bind_stop: &'static str,
     pub bind_ping_wheel: &'static str,
+    pub bind_push_to_talk: &'static str,
     pub bind_center_cam: &'static str,
     pub bind_lock_cam: &'static str,
 
@@ -269,6 +271,9 @@ pub struct Locale {
     pub ping_assist: &'static str,
     pub ping_missing: &'static str,
     pub ping_wheel_title: &'static str,
+    pub voice_talking: &'static str,
+    pub voice_no_mic: &'static str,
+    pub voice_hint: &'static str,
 
     // Death Recap ("Scroll of the Fallen")
     pub recap_title: &'static str,

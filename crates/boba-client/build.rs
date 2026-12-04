@@ -9,6 +9,20 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(raylib_legacy_mouse_ray)");
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+
+    // Voice chat audio devices: vendored miniaudio, OS audio libraries are loaded at runtime.
+    println!("cargo:rerun-if-changed=native");
+    cc::Build::new()
+        .file("native/audio.c")
+        .opt_level(2)
+        .warnings(false)
+        .flag_if_supported("-Wno-unused-function")
+        .compile("boba_audio");
+    if target_os == "linux" {
+        println!("cargo:rustc-link-lib=dl");
+        println!("cargo:rustc-link-lib=pthread");
+        println!("cargo:rustc-link-lib=m");
+    }
     let mut include_paths: Vec<PathBuf> = Vec::new();
     let mut version_hint = String::new();
 

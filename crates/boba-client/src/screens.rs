@@ -492,6 +492,7 @@ fn rect_hit(x: i32, y: i32, w: i32, h: i32, m: Vector2) -> bool {
 const PCT_SLIDER_UI_SCALE: u8 = 0;
 const PCT_SLIDER_MINIMAP: u8 = 1;
 const PCT_SLIDER_CURSOR: u8 = 2;
+const PCT_SLIDER_VOICE: u8 = 3;
 
 /// Value a percent slider currently shows (its pending drag value, if dragging).
 fn pct_slider_value(ui_state: &SettingsUiState, id: u8, value: u16) -> u16 {
@@ -1455,7 +1456,7 @@ pub fn draw_settings_modal(
             fonts.draw_medium(loc.set_key_help, lx, ry as f32, 12.0 * s, Color::rgb(174, 166, 148));
             ry += sc(18.0);
 
-            // 12 rebindable actions in compact 2-column layout so everything fits effortlessly!
+            // 13 rebindable actions in compact 2-column layout so everything fits effortlessly!
             let col_gap = sc(16.0);
             let col_w = (pw - sc(48.0) - col_gap) / 2;
             let kbh = sc(28.0);
@@ -1463,8 +1464,8 @@ pub fn draw_settings_modal(
             let btn_w = sc(96.0);
 
             for (idx, &act) in BindAction::ALL.iter().enumerate() {
-                let col = (idx / 6) as i32;
-                let row = (idx % 6) as i32;
+                let col = (idx / 7) as i32;
+                let row = (idx % 7) as i32;
                 let cx = px + sc(24.0) + col * (col_w + col_gap);
                 let cy = ry + row * kb_step;
                 let is_listening = ui_state.rebinding == Some(act);
@@ -1671,6 +1672,19 @@ pub fn draw_settings_modal(
                 GameSettings::CURSOR_SCALE_MIN, GameSettings::CURSOR_SCALE_MAX, &cur_lbl, mouse, clicked, mouse_down, s,
             ) {
                 settings.cursor_scale_pct = v;
+                changed = true;
+                should_save = true;
+            }
+            ry += step;
+
+            // 6. Voice Chat Volume
+            fonts.draw_medium(loc.set_voice_volume, lx, ry as f32 + 8.0 * s, lfs, Color::rgb(228, 220, 204));
+            let voice_lbl = format!("{}%", pct_slider_value(ui_state, PCT_SLIDER_VOICE, settings.voice_volume_pct));
+            if let Some(v) = draw_pct_slider(
+                fonts, ui_state, PCT_SLIDER_VOICE, bx, ry, bw, rh, settings.voice_volume_pct,
+                0, GameSettings::VOICE_VOLUME_MAX, &voice_lbl, mouse, clicked, mouse_down, s,
+            ) {
+                settings.voice_volume_pct = v;
                 changed = true;
                 should_save = true;
             }

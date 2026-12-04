@@ -102,6 +102,7 @@ pub static ES: Locale = Locale {
     set_minimap_move: "Moverse por Minimapa (Click Der):",
     set_minimap_scale: "Tamaño del Minimapa:",
     set_minimap_side: "Lado del Minimapa:",
+    set_voice_volume: "Volumen del Chat de Voz:",
     set_side_left: "Izquierda",
     set_side_right: "Derecha",
     set_name_mode: "Etiquetas de Vida:",
@@ -124,6 +125,7 @@ pub static ES: Locale = Locale {
     bind_show_range: "Mostrar Rango (mantener)",
     bind_stop: "Detenerse (Stop)",
     bind_ping_wheel: "Rueda de Pings (mantener)",
+    bind_push_to_talk: "Voz: Hablar a Todos (mantener)",
     bind_center_cam: "Centrar Cámara (mantener)",
     bind_lock_cam: "Fijar / Soltar Cámara",
 
@@ -192,6 +194,9 @@ pub static ES: Locale = Locale {
     ping_assist: "AYUDA",
     ping_missing: "ENEMIGO DESAPARECIDO?",
     ping_wheel_title: "PING",
+    voice_talking: "MIC ABIERTO: TE ESCUCHAN AMBOS EQUIPOS",
+    voice_no_mic: "MICROFONO NO DISPONIBLE",
+    voice_hint: "Voz (todos)",
 
     recap_title: "PERGAMINO DEL DIFUNTO (ÚLTIMOS 12s)",
     recap_combat_time: "Duración del combate",

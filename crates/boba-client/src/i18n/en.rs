@@ -102,6 +102,7 @@ pub static EN: Locale = Locale {
     set_minimap_move: "Right-Click Minimap Move:",
     set_minimap_scale: "Minimap Size:",
     set_minimap_side: "Minimap Side:",
+    set_voice_volume: "Voice Chat Volume:",
     set_side_left: "Left",
     set_side_right: "Right",
     set_name_mode: "Healthbar Labels:",
@@ -124,6 +125,7 @@ pub static EN: Locale = Locale {
     bind_show_range: "Show Attack Range (Hold)",
     bind_stop: "Stop Action",
     bind_ping_wheel: "Ping Wheel (Hold + Drag)",
+    bind_push_to_talk: "Voice: Talk to All (Hold)",
     bind_center_cam: "Center Camera (Hold)",
     bind_lock_cam: "Toggle Camera Lock",
 
@@ -192,6 +194,9 @@ pub static EN: Locale = Locale {
     ping_assist: "ASSIST ME",
     ping_missing: "ENEMY MISSING?",
     ping_wheel_title: "PING",
+    voice_talking: "MIC ON: BOTH TEAMS HEAR YOU",
+    voice_no_mic: "MICROPHONE NOT AVAILABLE",
+    voice_hint: "Voice (all)",
 
     recap_title: "SCROLL OF THE FALLEN (LAST 12s)",
     recap_combat_time: "Fight duration",

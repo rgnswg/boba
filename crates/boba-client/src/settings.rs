@@ -1,5 +1,5 @@
 use crate::ffi::{
-    KEY_A, KEY_C, KEY_E, KEY_G, KEY_Q, KEY_R, KEY_S, KEY_SPACE, KEY_W, KEY_X, KEY_Y,
+    KEY_A, KEY_C, KEY_E, KEY_G, KEY_Q, KEY_R, KEY_S, KEY_SPACE, KEY_V, KEY_W, KEY_X, KEY_Y,
 };
 use crate::i18n::{Language, Locale};
 use std::fs;
@@ -149,12 +149,13 @@ pub enum BindAction {
     ShowRange,
     Stop,
     PingWheel,
+    PushToTalk,
     CenterCamera,
     ToggleCameraLock,
 }
 
 impl BindAction {
-    pub const ALL: [BindAction; 12] = [
+    pub const ALL: [BindAction; 13] = [
         BindAction::SpellQ,
         BindAction::SpellW,
         BindAction::SpellE,
@@ -165,6 +166,7 @@ impl BindAction {
         BindAction::ShowRange,
         BindAction::Stop,
         BindAction::PingWheel,
+        BindAction::PushToTalk,
         BindAction::CenterCamera,
         BindAction::ToggleCameraLock,
     ];
@@ -181,6 +183,7 @@ impl BindAction {
             BindAction::ShowRange => loc.bind_show_range,
             BindAction::Stop => loc.bind_stop,
             BindAction::PingWheel => loc.bind_ping_wheel,
+            BindAction::PushToTalk => loc.bind_push_to_talk,
             BindAction::CenterCamera => loc.bind_center_cam,
             BindAction::ToggleCameraLock => loc.bind_lock_cam,
         }
@@ -202,6 +205,8 @@ pub struct KeyBindings {
     pub show_range: i32,
     pub stop: i32,
     pub ping_wheel: i32,
+    /// Voice chat, heard by both teams. The microphone is only open while held.
+    pub push_to_talk: i32,
     pub center_camera: i32,
     pub toggle_camera_lock: i32,
 }
@@ -219,6 +224,7 @@ impl Default for KeyBindings {
             show_range: KEY_C,            // Hold C to inspect attack range (LoL standard)
             stop: KEY_S,
             ping_wheel: KEY_G,
+            push_to_talk: KEY_V,
             center_camera: KEY_SPACE,
             toggle_camera_lock: KEY_Y,
         }
@@ -238,6 +244,7 @@ impl KeyBindings {
             BindAction::ShowRange => self.show_range,
             BindAction::Stop => self.stop,
             BindAction::PingWheel => self.ping_wheel,
+            BindAction::PushToTalk => self.push_to_talk,
             BindAction::CenterCamera => self.center_camera,
             BindAction::ToggleCameraLock => self.toggle_camera_lock,
         }
@@ -266,6 +273,7 @@ impl KeyBindings {
             BindAction::ShowRange => &mut self.show_range,
             BindAction::Stop => &mut self.stop,
             BindAction::PingWheel => &mut self.ping_wheel,
+            BindAction::PushToTalk => &mut self.push_to_talk,
             BindAction::CenterCamera => &mut self.center_camera,
             BindAction::ToggleCameraLock => &mut self.toggle_camera_lock,
         }
@@ -345,6 +353,8 @@ pub struct GameSettings {
     /// player on reconnect and as the host of a server they created. Never 0
     /// after `load()`.
     pub client_token: u64,
+    /// Volume of other players' voices (0 = muted).
+    pub voice_volume_pct: u16,
 }
 
 impl Default for GameSettings {
@@ -366,11 +376,12 @@ impl Default for GameSettings {
             attack_move_on_cursor: true,
             target_champs_only_toggle: true,
             minimap_right_click_move: true,
-            name_display: NameDisplayMode::Both,
+            name_display: NameDisplayMode::PlayerName,
             keys: KeyBindings::default(),
             recent_servers: Vec::new(),
             player_name: String::new(),
             client_token: 0,
+            voice_volume_pct: 100,
         }
     }
 }
@@ -386,6 +397,7 @@ impl GameSettings {
     pub const MINIMAP_SCALE_MAX: u16 = 200;
     pub const CURSOR_SCALE_MIN: u16 = 55;
     pub const CURSOR_SCALE_MAX: u16 = 160;
+    pub const VOICE_VOLUME_MAX: u16 = 200;
 
     #[inline]
     pub fn loc(&self) -> &'static Locale {
@@ -491,7 +503,9 @@ impl GameSettings {
                 "attack_move_cursor" => s.attack_move_on_cursor = v == "1" || v == "true",
                 "tco_toggle" => s.target_champs_only_toggle = v == "1" || v == "true",
                 "minimap_move" => s.minimap_right_click_move = v == "1" || v == "true",
-                "name_display" => {
+                // Was `name_display`; renamed so configs saved with the old champion-name
+                // default start showing player names.
+                "name_label" => {
                     if let Ok(n) = v.parse::<u8>() {
                         s.name_display = NameDisplayMode::from_u8(n);
                     }
@@ -505,6 +519,12 @@ impl GameSettings {
                 "key_tco" => if let Ok(n) = v.parse::<i32>() { s.keys.target_champions_only = n.max(0); },
                 "key_show_range" => if let Ok(n) = v.parse::<i32>() { s.keys.show_range = n.max(0); },
                 "key_stop" => if let Ok(n) = v.parse::<i32>() { s.keys.stop = n.max(0); },
+                "key_push_to_talk" => if let Ok(n) = v.parse::<i32>() { s.keys.push_to_talk = n.max(0); },
+                "voice_volume_pct" => {
+                    if let Ok(p) = v.parse::<u16>() {
+                        s.voice_volume_pct = p.min(Self::VOICE_VOLUME_MAX);
+                    }
+                }
                 "key_ping_wheel" => if let Ok(n) = v.parse::<i32>() { s.keys.ping_wheel = n.max(0); },
                 "key_center_cam" => if let Ok(n) = v.parse::<i32>() { s.keys.center_camera = n.max(0); },
                 "key_lock_cam" => if let Ok(n) = v.parse::<i32>() { s.keys.toggle_camera_lock = n.max(0); },
@@ -544,7 +564,7 @@ impl GameSettings {
     pub fn to_cfg_string(&self) -> String {
         let recents = self.recent_servers.join(",");
         format!(
-            "lang={}\nfps_limit={}\nfps_unlimited={}\nvsync={}\nborderless={}\nui_scale_pct={}\nminimap_scale_pct={}\nminimap_left={}\ncursor_scale_pct={}\nshadows={}\nanimated_env={}\neco_unfocused={}\ncast_q={}\ncast_w={}\ncast_e={}\ncast_r={}\nattack_move_cursor={}\ntco_toggle={}\nminimap_move={}\nname_display={}\nkey_q={}\nkey_w={}\nkey_e={}\nkey_r={}\nkey_attack_move={}\nkey_attack_move_click={}\nkey_tco={}\nkey_show_range={}\nkey_stop={}\nkey_ping_wheel={}\nkey_center_cam={}\nkey_lock_cam={}\nrecent_servers={}\nplayer_name={}\nclient_token={}\n",
+            "lang={}\nfps_limit={}\nfps_unlimited={}\nvsync={}\nborderless={}\nui_scale_pct={}\nminimap_scale_pct={}\nminimap_left={}\ncursor_scale_pct={}\nshadows={}\nanimated_env={}\neco_unfocused={}\ncast_q={}\ncast_w={}\ncast_e={}\ncast_r={}\nattack_move_cursor={}\ntco_toggle={}\nminimap_move={}\nname_label={}\nkey_q={}\nkey_w={}\nkey_e={}\nkey_r={}\nkey_attack_move={}\nkey_attack_move_click={}\nkey_tco={}\nkey_show_range={}\nkey_stop={}\nkey_ping_wheel={}\nkey_center_cam={}\nkey_lock_cam={}\nrecent_servers={}\nplayer_name={}\nclient_token={}\nkey_push_to_talk={}\nvoice_volume_pct={}\n",
             self.language.code(),
             self.fps_limit.clamp(Self::FPS_MIN, Self::FPS_MAX),
             u8::from(self.fps_unlimited),
@@ -580,6 +600,8 @@ impl GameSettings {
             recents,
             self.player_name,
             self.client_token,
+            self.keys.push_to_talk,
+            self.voice_volume_pct,
         )
     }
 
@@ -629,6 +651,8 @@ mod tests {
         let mut s = GameSettings::default();
         s.player_name = "Daffy =Main=".to_string();
         s.minimap_scale_pct = 135;
+        s.voice_volume_pct = 40;
+        s.keys.push_to_talk = 66;
         s.minimap_left = true;
         s.ui_scale_pct = 115;
         s.client_token = 0xDEAD_BEEF_1234;
@@ -636,16 +660,20 @@ mod tests {
         assert_eq!(back.client_token, 0xDEAD_BEEF_1234);
         assert_eq!(back.player_name, "Daffy =Main=");
         assert_eq!(back.minimap_scale_pct, 135);
+        assert_eq!(back.voice_volume_pct, 40);
+        assert_eq!(back.keys.push_to_talk, 66);
         assert!(back.minimap_left);
         assert_eq!(back.ui_scale_pct, 115);
     }
 
     #[test]
-    fn healthbar_labels_default_to_both_and_cycle_through_all() {
-        assert_eq!(GameSettings::default().name_display, NameDisplayMode::Both);
+    fn healthbar_labels_default_to_player_name_and_cycle_through_all() {
+        assert_eq!(GameSettings::default().name_display, NameDisplayMode::PlayerName);
         // A config without the key keeps the default; an explicit choice is respected.
-        assert_eq!(GameSettings::parse("lang=en\n").name_display, NameDisplayMode::Both);
-        assert_eq!(GameSettings::parse("name_display=0\n").name_display, NameDisplayMode::ChampionName);
+        assert_eq!(GameSettings::parse("lang=en\n").name_display, NameDisplayMode::PlayerName);
+        // The pre-rename key is ignored, so old saved defaults do not stick.
+        assert_eq!(GameSettings::parse("name_display=0\n").name_display, NameDisplayMode::PlayerName);
+        assert_eq!(GameSettings::parse("name_label=0\n").name_display, NameDisplayMode::ChampionName);
         let m = NameDisplayMode::Both;
         assert_eq!(m.next(), NameDisplayMode::ChampionName);
         assert_eq!(m.next().next(), NameDisplayMode::PlayerName);

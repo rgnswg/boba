@@ -12,3 +12,4 @@ glam.workspace = true
 
 [build-dependencies]
 pkg-config.workspace = true
+cc.workspace = true

@@ -63,6 +63,7 @@ BOBA is an ultra-fast, low-poly OSRS-HD MOBA built in pure Rust + Raylib FFI + E
 
 - **Channel 0 (`CHANNEL_RELIABLE`)**: lobby transitions, player commands, `CombatEvents` (popups, VFX bursts, kills), `TeamPing` (rate-limited 5 per 6 s), and `DeathRecap` (sent once on champion death).
 - **Channel 1 (`CHANNEL_UNRELIABLE`, sequenced)**: 60 Hz quantized `WorldSnapshot` and RTT `Ping`/`Pong`.
+- **Channel 2 (`CHANNEL_VOICE`, sequenced)**: raw push-to-talk voice frames (20 ms IMA ADPCM, not postcard), rate-limited and relayed to every other player in the match, both teams. The microphone is only open while the key is held, and the HUD must always say that both teams hear it.
 - **Anti-Maphack & Info Integrity**:
   - Server filters `WorldSnapshot::units` and `projectiles` per team using `TeamVision` before encoding.
   - Enemy ultimate cooldowns (`ult_cd`) are always zeroed (`0`) for opposing viewers.

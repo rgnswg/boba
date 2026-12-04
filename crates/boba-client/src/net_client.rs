@@ -1,7 +1,8 @@
+use crate::voice::VoiceFrame;
 use boba_net::{NetEvent, NetEventRef, NetHost, PeerHandle};
 use boba_protocol::{
-    CHANNEL_RELIABLE, CHANNEL_UNRELIABLE, ClientMessage, LobbyState, MatchPlayerInfo, NUM_CHANNELS,
-    NetProjectile, NetUnit, PingKind, PlayerCommand, ServerMessage, ServerOptions, SurrenderVoteInfo, WorldSnapshot,
+    CHANNEL_RELIABLE, CHANNEL_UNRELIABLE, CHANNEL_VOICE, ClientMessage, LobbyState, MatchPlayerInfo, NUM_CHANNELS,
+    NetProjectile, NetUnit, PingKind, PlayerCommand, ServerMessage, ServerOptions, SurrenderVoteInfo, VOICE_RELAY_BYTES, WorldSnapshot,
     decode,
     encode_into,
 };
@@ -45,6 +46,8 @@ pub struct NetClient {
     // Reliable combat events, team pings & death recap
     pub pending_events: Vec<SimEvent>,
     pub pending_pings: Vec<IncomingPing>,
+    /// Received voice frames and the net id of who is speaking.
+    pub pending_voice: Vec<(u32, VoiceFrame)>,
     pub last_death_recap: Option<DeathRecapData>,
 
     // Snapshot ring buffer & adaptive render clock
@@ -105,6 +108,7 @@ impl NetClient {
             disconnected: false,
             pending_events: Vec::with_capacity(32),
             pending_pings: Vec::with_capacity(8),
+            pending_voice: Vec::with_capacity(32),
             last_death_recap: None,
             snapshots: VecDeque::with_capacity(SNAPSHOT_BUFFER_CAP),
             render_tick: 0.0,
@@ -163,6 +167,10 @@ impl NetClient {
 
     pub fn send_ping(&mut self, kind: PingKind, pos: Vec2) {
         self.send_reliable(&ClientMessage::SendPing { kind, pos });
+    }
+
+    pub fn send_voice(&mut self, frame: &VoiceFrame) {
+        self.host.send_unreliable_sequenced(self.server, CHANNEL_VOICE, frame);
     }
 
     // ---- In-Game Commands + Instant Local Movement Prediction ----
@@ -230,7 +238,16 @@ impl NetClient {
         loop {
             let mut decoded_msg: Option<ServerMessage> = None;
             let mut got_disconnect = false;
+            let pending_voice = &mut self.pending_voice;
             let had_event = self.host.poll_with(0, |ev| match ev {
+                NetEventRef::Receive { channel: CHANNEL_VOICE, data, .. } => {
+                    if data.len() == VOICE_RELAY_BYTES
+                        && let Some((id, frame)) = data.split_first_chunk::<4>()
+                        && let Ok(frame) = frame.try_into()
+                    {
+                        pending_voice.push((u32::from_le_bytes(*id), frame));
+                    }
+                }
                 NetEventRef::Receive { data, .. } => {
                     decoded_msg = decode::<ServerMessage>(data).ok();
                 }

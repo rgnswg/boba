@@ -18,6 +18,7 @@ slotmap = { version = "1.0", features = ["serde"] }
 serde = { version = "1.0", features = ["derive"] }
 postcard = { version = "1.1", features = ["use-std"] }
 pkg-config = "0.3"
+cc = "1"
 
 [profile.dev]
 opt-level = 1

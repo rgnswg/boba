@@ -15,7 +15,17 @@ pub const DISCOVERY_REPLY_PORT: u16 = 7779;
 pub const LAN_DISCOVERY_MAGIC: [u8; 8] = *b"BOBALAN1";
 pub const CHANNEL_RELIABLE: u8 = 0;
 pub const CHANNEL_UNRELIABLE: u8 = 1;
-pub const NUM_CHANNELS: usize = 2;
+/// Raw voice packets (not postcard), see `VOICE_FRAME_BYTES`.
+pub const CHANNEL_VOICE: u8 = 2;
+pub const NUM_CHANNELS: usize = 3;
+
+pub const VOICE_SAMPLE_RATE: u32 = 16_000;
+/// Samples per voice packet (20 ms).
+pub const VOICE_FRAME_SAMPLES: usize = 320;
+/// Client to server voice packet: one IMA ADPCM frame (3-byte state + 4 bits per sample).
+pub const VOICE_FRAME_BYTES: usize = 3 + VOICE_FRAME_SAMPLES / 2;
+/// Server to client voice packet: speaker net id (u32 LE) followed by the frame.
+pub const VOICE_RELAY_BYTES: usize = 4 + VOICE_FRAME_BYTES;
 pub const TEAM_SIZE_3V3: usize = 3;
 
 // Packed bitflags for NetUnit::flags (6 booleans in 1 byte!)

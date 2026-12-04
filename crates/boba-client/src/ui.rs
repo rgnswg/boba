@@ -7,7 +7,9 @@ use crate::ffi::{
 use crate::i18n::Locale;
 use crate::portraits::PortraitLibrary;
 use crate::settings::{KeyBindings, key_name};
+use crate::net_client::NetClient;
 use crate::vfx::{ping_color, ping_glyph};
+use crate::voice::VoiceChat;
 use boba_protocol::PingKind;
 use boba_sim::{ChampionId, DeathRecapData, DeathSourceKind, SpellSlot, StatusFlags, Team, UnitKind};
 use glam::Vec2;
@@ -789,6 +791,9 @@ pub fn draw_combat_hud(
         if keys.ping_wheel != 0 {
             parts.push(format!("{}: Ping", key_name(keys.ping_wheel, "-")));
         }
+        if is_online && keys.push_to_talk != 0 {
+            parts.push(format!("{}: {}", key_name(keys.push_to_talk, "-"), loc.voice_hint));
+        }
         parts.push("ESC: Menu".to_string());
         let hint = parts.join("  |  ");
         fonts.draw_medium(&hint, 12.0 * s, 10.0 * s, 13.0 * s, Color::rgba(226, 218, 198, 210));
@@ -944,6 +949,37 @@ fn wrap_text(fonts: &UiFonts, text: &str, font_size: f32, max_w: f32) -> Vec<Str
         out.push(cur);
     }
     out
+}
+
+/// Voice chat status on the left edge: own microphone state, then who is speaking.
+pub fn draw_voice_panel(fonts: &UiFonts, loc: &Locale, voice: &VoiceChat, net: &NetClient, ui_scale: f32) {
+    let s = ui_scale.clamp(0.85, 2.0);
+    let sc = |v: f32| (v * s).round() as i32;
+    let x = sc(12.0);
+    let mut y = sc(150.0);
+    let mut row = |text: &str, dot: Color| {
+        let w = fonts.measure_bold(text, 14.0 * s) as i32 + sc(34.0);
+        unsafe {
+            DrawRectangle(x, y, w, sc(24.0), Color::rgba(22, 18, 16, 215));
+            DrawRectangleLines(x, y, w, sc(24.0), BRONZE);
+            DrawCircle(x + sc(13.0), y + sc(12.0), 5.0 * s, dot);
+        }
+        fonts.draw_bold(text, (x + sc(25.0)) as f32, (y + sc(4.0)) as f32, 14.0 * s, Color::WHITE);
+        y += sc(28.0);
+    };
+    if voice.talking() {
+        if voice.mic_failed() {
+            row(loc.voice_no_mic, Color::rgb(150, 140, 130));
+        } else {
+            row(loc.voice_talking, Color::rgb(240, 70, 60));
+        }
+    }
+    voice.for_each_speaking(|net_id| {
+        if let Some(p) = net.roster.iter().find(|r| r.net_id == net_id) {
+            let ally = p.team == net.player_team;
+            row(&p.name, if ally { Color::rgb(86, 170, 255) } else { Color::rgb(240, 96, 80) });
+        }
+    });
 }
 
 /// Allied team portraits stacked cleanly above the minimap with real 3D faces + R Ready emerald gem!

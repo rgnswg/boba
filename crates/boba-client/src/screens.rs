@@ -5,6 +5,12 @@ use crate::ffi::{
     KEY_LEFT_ALT, KEY_LEFT_CONTROL, KEY_LEFT_SHIFT, KEY_LEFT_SUPER, KEY_RIGHT_ALT,
     KEY_RIGHT_CONTROL, KEY_RIGHT_SHIFT, MOUSE_BUTTON_LEFT, UiFonts, Vector2,
 };
+use crate::ffi::{
+    GetClipboardText, GetTime, KEY_A, KEY_C, KEY_END, KEY_HOME, KEY_INSERT, KEY_LEFT, KEY_RIGHT, KEY_V, KEY_X,
+    SetClipboardText, with_stack_cstr,
+};
+use crate::text_edit::TextCursor;
+use std::ffi::{CStr, c_int};
 use crate::i18n::{Language, Locale};
 use crate::lan_browser::DiscoveredServer;
 use crate::settings::{BindAction, CastMode, GameSettings, KeyBindings, key_name};
@@ -66,6 +72,19 @@ pub enum TextFieldFocus {
     HostPort,
 }
 
+impl TextFieldFocus {
+    /// `(max_len, digits_only)` for the field's buffer.
+    pub const fn limits(self) -> (usize, bool) {
+        match self {
+            TextFieldFocus::PlayerName => (18, false),
+            TextFieldFocus::DirectAddr => (28, false),
+            TextFieldFocus::HostName => (30, false),
+            TextFieldFocus::HostPort => (5, true),
+            TextFieldFocus::None => (0, false),
+        }
+    }
+}
+
 pub struct MainMenuState {
     pub view: MenuSubView,
     pub player_name: String,
@@ -78,8 +97,55 @@ pub struct MainMenuState {
     pub status_error: Option<String>,
     pub settings_open: bool,
     pub lang_dropdown_open: bool,
-    backspace_hold: f32,
-    backspace_repeat: f32,
+    cursor: TextCursor,
+    drag_select: bool,
+    last_click_t: f64,
+    caret_focus: TextFieldFocus,
+    caret_blink: f32,
+    key_backspace: KeyRepeat,
+    key_delete: KeyRepeat,
+    key_left: KeyRepeat,
+    key_right: KeyRepeat,
+}
+
+/// Hold-to-repeat for an editing key: fires once on press, then every
+/// `REPEAT_EVERY` seconds after being held for `REPEAT_DELAY` seconds.
+#[derive(Default)]
+struct KeyRepeat {
+    hold: f32,
+    repeat: f32,
+}
+
+impl KeyRepeat {
+    const REPEAT_DELAY: f32 = 0.30;
+    const REPEAT_EVERY: f32 = 0.036;
+
+    /// Number of times the key fires this frame.
+    fn fires(&mut self, key: c_int, dt: f32) -> u32 {
+        unsafe {
+            if IsKeyPressed(key) {
+                self.hold = 0.0;
+                self.repeat = 0.0;
+                return 1;
+            }
+            if !IsKeyDown(key) {
+                self.hold = 0.0;
+                self.repeat = 0.0;
+                return 0;
+            }
+        }
+        self.hold += dt;
+        if self.hold < Self::REPEAT_DELAY {
+            return 0;
+        }
+        self.repeat += dt;
+        let mut n = 0;
+        while self.repeat >= Self::REPEAT_EVERY {
+            self.repeat -= Self::REPEAT_EVERY;
+            n += 1;
+        }
+        n
+    }
 }
 
 impl MainMenuState {
@@ -101,72 +167,181 @@ impl MainMenuState {
             status_error: None,
             settings_open: false,
             lang_dropdown_open: false,
-            backspace_hold: 0.0,
-            backspace_repeat: 0.0,
+            cursor: TextCursor::default(),
+            drag_select: false,
+            last_click_t: -1.0,
+            caret_focus: TextFieldFocus::None,
+            caret_blink: 0.0,
+            key_backspace: KeyRepeat::default(),
+            key_delete: KeyRepeat::default(),
+            key_left: KeyRepeat::default(),
+            key_right: KeyRepeat::default(),
         }
+    }
+
+    fn reset_key_repeat(&mut self) {
+        self.key_backspace = KeyRepeat::default();
+        self.key_delete = KeyRepeat::default();
+        self.key_left = KeyRepeat::default();
+        self.key_right = KeyRepeat::default();
     }
 
     pub fn poll_text_input(&mut self) {
         if self.settings_open {
-            self.backspace_hold = 0.0;
-            self.backspace_repeat = 0.0;
+            self.reset_key_repeat();
             return;
         }
+        let (max_len, digits_only) = self.focus.limits();
         let target = match self.focus {
-            TextFieldFocus::PlayerName => Some((&mut self.player_name, 18usize, false)),
-            TextFieldFocus::DirectAddr => Some((&mut self.direct_addr, 28usize, false)),
-            TextFieldFocus::HostName => Some((&mut self.host_server_name, 28usize, false)),
-            TextFieldFocus::HostPort => Some((&mut self.host_port_str, 5usize, true)),
+            TextFieldFocus::PlayerName => Some(&mut self.player_name),
+            TextFieldFocus::DirectAddr => Some(&mut self.direct_addr),
+            TextFieldFocus::HostName => Some(&mut self.host_server_name),
+            TextFieldFocus::HostPort => Some(&mut self.host_port_str),
             TextFieldFocus::None => None,
         };
-        let Some((buf, max_len, digits_only)) = target else {
-            self.backspace_hold = 0.0;
-            self.backspace_repeat = 0.0;
+        let Some(buf) = target else {
+            self.caret_focus = TextFieldFocus::None;
+            self.reset_key_repeat();
             return;
         };
 
+        // Newly focused field (keyboard/Enter path): caret starts at the end.
+        if self.caret_focus != self.focus {
+            self.caret_focus = self.focus;
+            self.cursor = TextCursor::at(buf.len());
+            self.caret_blink = 0.0;
+        }
+        // Buffer may have been replaced externally (e.g. server name "NEXT").
+        self.cursor.clamp(buf);
+
         let dt = unsafe { GetFrameTime() }.min(0.05);
+        let cursor_before = self.cursor;
+        let len_before = buf.len();
+        let (ctrl, shift) = unsafe {
+            (
+                IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_RIGHT_CONTROL) || IsKeyDown(KEY_LEFT_SUPER),
+                IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT),
+            )
+        };
+        let cur = &mut self.cursor;
+
         unsafe {
             loop {
                 let cp = GetCharPressed();
                 if cp == 0 {
                     break;
                 }
-                let allowed = if digits_only {
-                    (48..=57).contains(&cp)
-                } else {
-                    (32..=126).contains(&cp)
-                };
-                if allowed && buf.len() < max_len {
-                    if let Some(ch) = char::from_u32(cp as u32) {
-                        buf.push(ch);
+                if let Some(ch) = char::from_u32(cp as u32) {
+                    let mut tmp = [0u8; 4];
+                    cur.insert(buf, ch.encode_utf8(&mut tmp), max_len, digits_only);
+                }
+            }
+
+            if ctrl && IsKeyPressed(KEY_A) {
+                cur.select_all(buf);
+            }
+            // Copy / cut: Ctrl+C / Ctrl+X (Cmd on macOS).
+            if ctrl && (IsKeyPressed(KEY_C) || IsKeyPressed(KEY_X)) {
+                if let Some((start, end)) = cur.selection() {
+                    with_stack_cstr(&buf[start..end], |ptr| SetClipboardText(ptr));
+                    if IsKeyPressed(KEY_X) {
+                        cur.delete_selection(buf);
                     }
                 }
             }
-            if IsKeyPressed(KEY_BACKSPACE) {
-                if IsKeyDown(KEY_LEFT_CONTROL) || IsKeyDown(KEY_LEFT_SUPER) {
-                    buf.clear();
-                } else {
-                    buf.pop();
-                }
-                self.backspace_hold = 0.0;
-                self.backspace_repeat = 0.0;
-            } else if IsKeyDown(KEY_BACKSPACE) {
-                self.backspace_hold += dt;
-                if self.backspace_hold >= 0.30 {
-                    self.backspace_repeat += dt;
-                    while self.backspace_repeat >= 0.036 {
-                        self.backspace_repeat -= 0.036;
-                        buf.pop();
+            // Paste: Ctrl+V / Cmd+V / Shift+Insert (replaces the selection).
+            if (ctrl && IsKeyPressed(KEY_V)) || (shift && IsKeyPressed(KEY_INSERT)) {
+                let clip = GetClipboardText();
+                if !clip.is_null() {
+                    if let Ok(text) = CStr::from_ptr(clip).to_str() {
+                        cur.insert(buf, text, max_len, digits_only);
                     }
                 }
+            }
+
+            if IsKeyPressed(KEY_HOME) {
+                cur.move_to(0, shift);
+            }
+            if IsKeyPressed(KEY_END) {
+                cur.move_to(buf.len(), shift);
+            }
+        }
+
+        for _ in 0..self.key_left.fires(KEY_LEFT, dt) {
+            cur.left(buf, ctrl, shift);
+        }
+        for _ in 0..self.key_right.fires(KEY_RIGHT, dt) {
+            cur.right(buf, ctrl, shift);
+        }
+        for _ in 0..self.key_backspace.fires(KEY_BACKSPACE, dt) {
+            cur.backspace(buf, ctrl);
+        }
+        for _ in 0..self.key_delete.fires(KEY_DELETE, dt) {
+            cur.delete(buf);
+        }
+
+        // Keep the caret solid while typing/moving; blink when idle.
+        if self.cursor != cursor_before || buf.len() != len_before {
+            self.caret_blink = 0.0;
+        } else {
+            self.caret_blink += dt;
+        }
+
+        if unsafe { IsKeyPressed(KEY_ENTER) } {
+            self.focus = TextFieldFocus::None;
+        }
+    }
+
+    /// Mouse editing for a text field: click places the caret, Shift+click
+    /// extends the selection, drag selects, double-click selects all.
+    /// Call after focus has been updated for this frame's click.
+    #[allow(clippy::too_many_arguments)]
+    fn field_mouse(
+        &mut self,
+        field: TextFieldFocus,
+        fonts: &UiFonts,
+        text_x: f32,
+        size: f32,
+        mouse: Vector2,
+        pressed_in_field: bool,
+        mouse_down: bool,
+    ) {
+        let buf = match field {
+            TextFieldFocus::PlayerName => &self.player_name,
+            TextFieldFocus::DirectAddr => &self.direct_addr,
+            TextFieldFocus::HostName => &self.host_server_name,
+            TextFieldFocus::HostPort => &self.host_port_str,
+            TextFieldFocus::None => return,
+        };
+        if pressed_in_field {
+            let idx = index_at_x(fonts, buf, size, mouse.x - text_x);
+            let now = unsafe { GetTime() };
+            let shift = unsafe { IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT) };
+            let same_field = self.caret_focus == field;
+            if same_field && now - self.last_click_t < 0.35 {
+                self.cursor.select_all(buf);
+                self.drag_select = false;
+                self.last_click_t = -1.0;
             } else {
-                self.backspace_hold = 0.0;
-                self.backspace_repeat = 0.0;
+                if shift && same_field {
+                    self.cursor.move_to(idx, true);
+                } else {
+                    self.cursor = TextCursor::at(idx);
+                }
+                self.drag_select = true;
+                self.last_click_t = now;
             }
-            if IsKeyPressed(KEY_ENTER) {
-                self.focus = TextFieldFocus::None;
+            self.caret_focus = field;
+            self.caret_blink = 0.0;
+        } else if self.drag_select && mouse_down && self.focus == field {
+            let idx = index_at_x(fonts, buf, size, mouse.x - text_x);
+            if idx != self.cursor.caret {
+                self.cursor.move_to(idx, true);
+                self.caret_blink = 0.0;
             }
+        }
+        if !mouse_down {
+            self.drag_select = false;
         }
     }
 }
@@ -210,6 +385,71 @@ pub enum SettingsAction {
     Open,
     Changed,
     Closed,
+}
+
+const FIELD_FULL_RED: Color = Color::rgb(226, 72, 58);
+
+/// Whether a field's buffer has reached its character limit.
+fn field_full(field: TextFieldFocus, text: &str) -> bool {
+    text.len() >= field.limits().0
+}
+
+/// Input box border: red when full, bright bronze when focused.
+fn field_border(focused: bool, full: bool) -> Color {
+    if full {
+        FIELD_FULL_RED
+    } else if focused {
+        BRONZE_HI
+    } else {
+        BRONZE
+    }
+}
+
+/// X offset of byte index `idx` within `text` as drawn by `draw_field_text`.
+fn text_x_at(fonts: &UiFonts, text: &str, idx: usize, size: f32) -> f32 {
+    let idx = idx.min(text.len());
+    if idx == 0 { 0.0 } else { fonts.measure_medium(&text[..idx], size) }
+}
+
+/// Byte index in `text` whose caret position is closest to `rel_x`.
+fn index_at_x(fonts: &UiFonts, text: &str, size: f32, rel_x: f32) -> usize {
+    let mut best = 0;
+    let mut best_d = f32::MAX;
+    for i in 0..=text.len() {
+        let d = (text_x_at(fonts, text, i, size) - rel_x).abs();
+        if d < best_d {
+            best_d = d;
+            best = i;
+        }
+    }
+    best
+}
+
+/// Draws a text field's value; when focused, `edit` is `(cursor, idle_secs)`:
+/// the selection is highlighted and a blinking caret bar is drawn.
+fn draw_field_text(fonts: &UiFonts, text: &str, edit: Option<(TextCursor, f32)>, x: f32, y: f32, size: f32) {
+    let Some((cur, idle)) = edit else {
+        fonts.draw_medium(text, x, y, size, Color::WHITE);
+        return;
+    };
+    let top = (y + size * 0.02).round() as i32;
+    let h = size.round() as i32;
+    if let Some((start, end)) = cur.selection() {
+        let x0 = x + text_x_at(fonts, text, start, size);
+        let x1 = x + text_x_at(fonts, text, end, size);
+        unsafe {
+            DrawRectangle(x0.round() as i32, top, (x1 - x0).round().max(1.0) as i32, h, Color::rgba(154, 126, 78, 150));
+        }
+    }
+    fonts.draw_medium(text, x, y, size, Color::WHITE);
+    if idle % 1.0 >= 0.6 {
+        return;
+    }
+    let cx = x + text_x_at(fonts, text, cur.caret, size);
+    let w = (size * 0.11).round().max(2.0) as i32;
+    unsafe {
+        DrawRectangle(cx.round() as i32, top, w, h, BRONZE_HI);
+    }
 }
 
 fn rect_hit(x: i32, y: i32, w: i32, h: i32, m: Vector2) -> bool {
@@ -269,6 +509,7 @@ pub fn draw_main_menu(
     let sh = unsafe { GetScreenHeight() };
     let mouse = unsafe { GetMousePosition() };
     let clicked = !state.settings_open && unsafe { IsMouseButtonPressed(MOUSE_BUTTON_LEFT) };
+    let mouse_down = !state.settings_open && unsafe { IsMouseButtonDown(MOUSE_BUTTON_LEFT) };
 
     let s = ui_scale.min((sh as f32 - 32.0) / 560.0).max(0.75);
     let sc = |v: f32| (v * s).round() as i32;
@@ -381,7 +622,6 @@ pub fn draw_main_menu(
             let fw = pw - sc(68.0);
             let fh = sc(34.0);
             let name_y = py + sc(132.0);
-            fonts.draw_medium(loc.label_player_name, fx as f32, name_y as f32 - 19.0 * s, 14.0 * s, Color::rgb(196, 186, 164));
 
             if clicked {
                 if rect_hit(fx, name_y, fw, fh, mouse) {
@@ -391,16 +631,14 @@ pub fn draw_main_menu(
                 }
             }
             let focused = state.focus == TextFieldFocus::PlayerName;
+            let full = field_full(TextFieldFocus::PlayerName, &state.player_name);
+            fonts.draw_medium(loc.label_player_name, fx as f32, name_y as f32 - 19.0 * s, 14.0 * s, Color::rgb(196, 186, 164));
             unsafe {
                 DrawRectangle(fx, name_y, fw, fh, Color::rgb(16, 14, 12));
-                DrawRectangleLines(fx, name_y, fw, fh, if focused { BRONZE_HI } else { BRONZE });
+                DrawRectangleLines(fx, name_y, fw, fh, field_border(focused, full));
             }
-            let disp = if focused {
-                format!("{}_", state.player_name)
-            } else {
-                state.player_name.clone()
-            };
-            fonts.draw_medium(&disp, (fx + sc(10.0)) as f32, name_y as f32 + 7.0 * s, 17.0 * s, Color::WHITE);
+            state.field_mouse(TextFieldFocus::PlayerName, fonts, (fx + sc(10.0)) as f32, 17.0 * s, mouse, clicked && rect_hit(fx, name_y, fw, fh, mouse), mouse_down);
+            draw_field_text(fonts, &state.player_name, focused.then_some((state.cursor, state.caret_blink)), (fx + sc(10.0)) as f32, name_y as f32 + 7.0 * s, 17.0 * s);
 
             let bh = sc(44.0);
             let bfs = 17.5 * s;
@@ -567,7 +805,6 @@ pub fn draw_main_menu(
 
             // Direct IP row + Recent servers chips
             let dir_y = list_y + list_h + sc(24.0);
-            fonts.draw_medium(loc.label_server_addr, tx as f32, dir_y as f32 - 18.0 * s, 13.5 * s, Color::rgb(196, 186, 164));
             let ip_w = tw_box - sc(132.0);
             let ip_h = sc(34.0);
             if clicked {
@@ -578,16 +815,14 @@ pub fn draw_main_menu(
                 }
             }
             let focused = state.focus == TextFieldFocus::DirectAddr;
+            let full = field_full(TextFieldFocus::DirectAddr, &state.direct_addr);
+            fonts.draw_medium(loc.label_server_addr, tx as f32, dir_y as f32 - 18.0 * s, 13.5 * s, Color::rgb(196, 186, 164));
             unsafe {
                 DrawRectangle(tx, dir_y, ip_w, ip_h, Color::rgb(16, 14, 12));
-                DrawRectangleLines(tx, dir_y, ip_w, ip_h, if focused { BRONZE_HI } else { BRONZE });
+                DrawRectangleLines(tx, dir_y, ip_w, ip_h, field_border(focused, full));
             }
-            let disp = if focused {
-                format!("{}_", state.direct_addr)
-            } else {
-                state.direct_addr.clone()
-            };
-            fonts.draw_medium(&disp, (tx + sc(10.0)) as f32, dir_y as f32 + 7.0 * s, 16.0 * s, Color::WHITE);
+            state.field_mouse(TextFieldFocus::DirectAddr, fonts, (tx + sc(10.0)) as f32, 16.0 * s, mouse, clicked && rect_hit(tx, dir_y, ip_w, ip_h, mouse), mouse_down);
+            draw_field_text(fonts, &state.direct_addr, focused.then_some((state.cursor, state.caret_blink)), (tx + sc(10.0)) as f32, dir_y as f32 + 7.0 * s, 16.0 * s);
 
             if draw_button(
                 fonts,
@@ -660,8 +895,6 @@ pub fn draw_main_menu(
             let port_y = py + sc(152.0);
             let bots_y = py + sc(212.0);
 
-            fonts.draw_medium(loc.label_server_name, fx as f32, sname_y as f32 - 19.0 * s, 14.0 * s, Color::rgb(196, 186, 164));
-            fonts.draw_medium(loc.label_port, fx as f32, port_y as f32 - 19.0 * s, 14.0 * s, Color::rgb(196, 186, 164));
 
             let name_w = fw - sc(86.0);
             if clicked {
@@ -676,16 +909,14 @@ pub fn draw_main_menu(
 
             // Server Name field + Random name preset cycler
             let f_name = state.focus == TextFieldFocus::HostName;
+            let full_name = field_full(TextFieldFocus::HostName, &state.host_server_name);
+            fonts.draw_medium(loc.label_server_name, fx as f32, sname_y as f32 - 19.0 * s, 14.0 * s, Color::rgb(196, 186, 164));
             unsafe {
                 DrawRectangle(fx, sname_y, name_w, fh, Color::rgb(16, 14, 12));
-                DrawRectangleLines(fx, sname_y, name_w, fh, if f_name { BRONZE_HI } else { BRONZE });
+                DrawRectangleLines(fx, sname_y, name_w, fh, field_border(f_name, full_name));
             }
-            let disp_n = if f_name {
-                format!("{}_", state.host_server_name)
-            } else {
-                state.host_server_name.clone()
-            };
-            fonts.draw_medium(&disp_n, (fx + sc(10.0)) as f32, sname_y as f32 + 7.0 * s, 16.5 * s, Color::WHITE);
+            state.field_mouse(TextFieldFocus::HostName, fonts, (fx + sc(10.0)) as f32, 16.5 * s, mouse, clicked && rect_hit(fx, sname_y, name_w, fh, mouse), mouse_down);
+            draw_field_text(fonts, &state.host_server_name, f_name.then_some((state.cursor, state.caret_blink)), (fx + sc(10.0)) as f32, sname_y as f32 + 7.0 * s, 16.5 * s);
 
             if draw_button(fonts, fx + name_w + sc(8.0), sname_y, sc(78.0), fh, "NEXT", 13.5 * s, Color::rgb(58, 52, 44), mouse, clicked) {
                 if !loc.default_server_names.is_empty() {
@@ -696,16 +927,14 @@ pub fn draw_main_menu(
 
             // Port field
             let f_port = state.focus == TextFieldFocus::HostPort;
+            let full_port = field_full(TextFieldFocus::HostPort, &state.host_port_str);
+            fonts.draw_medium(loc.label_port, fx as f32, port_y as f32 - 19.0 * s, 14.0 * s, Color::rgb(196, 186, 164));
             unsafe {
                 DrawRectangle(fx, port_y, sc(140.0), fh, Color::rgb(16, 14, 12));
-                DrawRectangleLines(fx, port_y, sc(140.0), fh, if f_port { BRONZE_HI } else { BRONZE });
+                DrawRectangleLines(fx, port_y, sc(140.0), fh, field_border(f_port, full_port));
             }
-            let disp_p = if f_port {
-                format!("{}_", state.host_port_str)
-            } else {
-                state.host_port_str.clone()
-            };
-            fonts.draw_medium(&disp_p, (fx + sc(10.0)) as f32, port_y as f32 + 7.0 * s, 16.5 * s, Color::WHITE);
+            state.field_mouse(TextFieldFocus::HostPort, fonts, (fx + sc(10.0)) as f32, 16.5 * s, mouse, clicked && rect_hit(fx, port_y, sc(140.0), fh, mouse), mouse_down);
+            draw_field_text(fonts, &state.host_port_str, f_port.then_some((state.cursor, state.caret_blink)), (fx + sc(10.0)) as f32, port_y as f32 + 7.0 * s, 16.5 * s);
 
             // Fill bots toggle
             fonts.draw_medium(loc.host_fill_bots, fx as f32, bots_y as f32 + 9.0 * s, 15.0 * s, Color::rgb(228, 220, 204));
@@ -1753,3 +1982,4 @@ pub fn draw_match_outcome(
         clicked,
     )
 }
+

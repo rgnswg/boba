@@ -980,7 +980,7 @@ fn sanitize_server_name(raw: &str) -> String {
     let s: String = raw
         .chars()
         .filter(|c| !c.is_control())
-        .take(28)
+        .take(30)
         .collect::<String>()
         .trim()
         .to_string();

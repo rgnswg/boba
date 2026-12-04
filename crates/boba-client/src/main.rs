@@ -17,6 +17,7 @@ mod rig;
 mod screens;
 mod settings;
 mod shader;
+mod text_edit;
 mod ui;
 mod vfx;
 

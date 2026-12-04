@@ -1634,4 +1634,25 @@ mod tests {
         guest.leave();
         server.stop();
     }
+
+    #[test]
+    fn lobby_shows_all_players_and_their_champion_picks() {
+        let port = 18786;
+        let mut cfg = ServerConfig::new("Lobby");
+        cfg.fill_bots = false;
+        let mut server = EmbeddedServer::spawn(port, cfg).unwrap();
+        let mut a = TestClient::connect(port, "Alice", 11);
+        let mut b = TestClient::connect(port, "Bob", 22);
+        assert!(pump(&mut [&mut a, &mut b], 3.0, |c| c
+            .iter()
+            .all(|x| x.lobby.as_ref().is_some_and(|l| l.slots.len() == 2))));
+        b.send(&ClientMessage::LobbySelectChampion(ChampionId::Sylva));
+        assert!(pump(&mut [&mut a, &mut b], 2.0, |c| c[0].lobby.as_ref().is_some_and(|l| l
+            .slots
+            .iter()
+            .any(|s| s.name == "Bob" && s.champion == ChampionId::Sylva))));
+        a.leave();
+        b.leave();
+        server.stop();
+    }
 }

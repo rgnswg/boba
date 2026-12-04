@@ -328,6 +328,9 @@ pub struct GameSettings {
     pub minimap_left: bool,
     /// Cursor size multiplier in percent (65, 80, 100, 120, 140), default 80 (compact & agile).
     pub cursor_scale_pct: u16,
+    /// Keep the mouse inside the window during matches (released in menus,
+    /// pause and when the window loses focus).
+    pub lock_mouse: bool,
     pub shadows: ShadowQuality,
     pub animated_env: bool,
     pub eco_unfocused: bool,
@@ -359,6 +362,7 @@ impl Default for GameSettings {
             minimap_scale_pct: 100,
             minimap_left: false,
             cursor_scale_pct: 80,
+            lock_mouse: true,
             shadows: ShadowQuality::PlanarStencil,
             animated_env: true,
             eco_unfocused: true,
@@ -467,6 +471,7 @@ impl GameSettings {
                     }
                 }
                 "minimap_left" => s.minimap_left = v == "1" || v == "true",
+                "lock_mouse" => s.lock_mouse = v == "1" || v == "true",
                 "cursor_scale_pct" => {
                     if let Ok(p) = v.parse::<u16>() {
                         s.cursor_scale_pct = p.clamp(Self::CURSOR_SCALE_MIN, Self::CURSOR_SCALE_MAX);
@@ -544,7 +549,7 @@ impl GameSettings {
     pub fn to_cfg_string(&self) -> String {
         let recents = self.recent_servers.join(",");
         format!(
-            "lang={}\nfps_limit={}\nfps_unlimited={}\nvsync={}\nborderless={}\nui_scale_pct={}\nminimap_scale_pct={}\nminimap_left={}\ncursor_scale_pct={}\nshadows={}\nanimated_env={}\neco_unfocused={}\ncast_q={}\ncast_w={}\ncast_e={}\ncast_r={}\nattack_move_cursor={}\ntco_toggle={}\nminimap_move={}\nname_display={}\nkey_q={}\nkey_w={}\nkey_e={}\nkey_r={}\nkey_attack_move={}\nkey_attack_move_click={}\nkey_tco={}\nkey_show_range={}\nkey_stop={}\nkey_ping_wheel={}\nkey_center_cam={}\nkey_lock_cam={}\nrecent_servers={}\nplayer_name={}\nclient_token={}\n",
+            "lang={}\nfps_limit={}\nfps_unlimited={}\nvsync={}\nborderless={}\nui_scale_pct={}\nminimap_scale_pct={}\nminimap_left={}\ncursor_scale_pct={}\nshadows={}\nanimated_env={}\neco_unfocused={}\ncast_q={}\ncast_w={}\ncast_e={}\ncast_r={}\nattack_move_cursor={}\ntco_toggle={}\nminimap_move={}\nname_display={}\nkey_q={}\nkey_w={}\nkey_e={}\nkey_r={}\nkey_attack_move={}\nkey_attack_move_click={}\nkey_tco={}\nkey_show_range={}\nkey_stop={}\nkey_ping_wheel={}\nkey_center_cam={}\nkey_lock_cam={}\nrecent_servers={}\nplayer_name={}\nclient_token={}\nlock_mouse={}\n",
             self.language.code(),
             self.fps_limit.clamp(Self::FPS_MIN, Self::FPS_MAX),
             u8::from(self.fps_unlimited),
@@ -580,6 +585,7 @@ impl GameSettings {
             recents,
             self.player_name,
             self.client_token,
+            u8::from(self.lock_mouse),
         )
     }
 
@@ -630,6 +636,7 @@ mod tests {
         s.player_name = "Daffy =Main=".to_string();
         s.minimap_scale_pct = 135;
         s.minimap_left = true;
+        s.lock_mouse = false;
         s.ui_scale_pct = 115;
         s.client_token = 0xDEAD_BEEF_1234;
         let back = GameSettings::parse(&s.to_cfg_string());
@@ -637,6 +644,8 @@ mod tests {
         assert_eq!(back.player_name, "Daffy =Main=");
         assert_eq!(back.minimap_scale_pct, 135);
         assert!(back.minimap_left);
+        assert!(!back.lock_mouse);
+        assert!(GameSettings::parse("").lock_mouse, "mouse lock defaults to on");
         assert_eq!(back.ui_scale_pct, 115);
     }
 

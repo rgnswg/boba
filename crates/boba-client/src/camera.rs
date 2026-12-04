@@ -141,7 +141,7 @@ impl MobaCamera {
                 // focused window: GLFW keeps reporting the last position after the
                 // cursor leaves (common on Wayland, which cannot confine it), which
                 // would otherwise pan forever or not at all.
-                if IsWindowFocused() && IsCursorOnScreen() {
+                if IsWindowFocused() && (crate::mouse_locked() || IsCursorOnScreen()) {
                     let (ex, ey) = edge_pan_dir(mouse.x, mouse.y, sw, sh, EDGE_PAN_MARGIN);
                     move_dir += screen_right * ex + screen_up * ey;
                 }

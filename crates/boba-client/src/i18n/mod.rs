@@ -156,6 +156,7 @@ pub struct Locale {
     pub set_borderless: &'static str,
     pub set_ui_scale: &'static str,
     pub set_cursor_scale: &'static str,
+    pub set_lock_mouse: &'static str,
     pub set_shadows: &'static str,
     pub set_shadow_planar: &'static str,
     pub set_shadow_disc: &'static str,

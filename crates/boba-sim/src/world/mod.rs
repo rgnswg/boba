@@ -1202,7 +1202,10 @@ impl World {
             u.windup_remaining = 0.0;
             u.windup_target = None;
         }
-        if matches!(kind, BuffKind::Stun | BuffKind::Airborne | BuffKind::Root | BuffKind::Silence)
+        if matches!(
+            kind,
+            BuffKind::Stun | BuffKind::Airborne | BuffKind::Root | BuffKind::Silence | BuffKind::Taunt
+        )
             && u.kind.is_champion()
         {
             let eff_dur = if matches!(kind, BuffKind::Airborne) {
@@ -1220,6 +1223,7 @@ impl World {
             BuffKind::Root => Some(StatusPopupKind::Root),
             BuffKind::Airborne => Some(StatusPopupKind::Airborne),
             BuffKind::Silence => Some(StatusPopupKind::Silence),
+            BuffKind::Taunt => Some(StatusPopupKind::Taunt),
             BuffKind::MongoQMark => Some(StatusPopupKind::Marked),
             _ => None,
         };

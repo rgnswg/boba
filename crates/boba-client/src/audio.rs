@@ -641,6 +641,7 @@ impl AudioEngine {
                         StatusPopupKind::Stun => Some(SfxId::CcStun),
                         StatusPopupKind::Root => Some(SfxId::CcRoot),
                         StatusPopupKind::Airborne => Some(SfxId::CcAirborne),
+                        StatusPopupKind::Taunt => Some(SfxId::CcStun),
                         _ => None,
                     };
                     if let Some(id) = id {
@@ -653,6 +654,7 @@ impl AudioEngine {
                         ZoneVisual::MongoTempest => SfxId::SpellTempest,
                         ZoneVisual::FrostBurst => SfxId::SpellCrystalArrow,
                         ZoneVisual::RelicHeal => SfxId::Heal,
+                        ZoneVisual::StaticBurst => SfxId::SpellTempest,
                     };
                     self.play_world(id, pos, cam_center, 0.66, 1.0);
                 }
@@ -698,6 +700,14 @@ impl AudioEngine {
             return;
         }
         self.seen_projs_next.clear();
+        // Count newly spawned FrostArrows this frame so a 7-arrow Kitena W Volley lets
+        // `SpellFrostVolley` shine cleanly instead of stacking BowRelease on top of it!
+        let new_frost_arrows = projs
+            .iter()
+            .filter(|&&(nid, _, vis)| {
+                vis == ProjectileVisual::FrostArrow && !self.seen_projs.contains(&nid)
+            })
+            .count();
         for &(nid, pos, visual) in projs {
             self.seen_projs_next.push(nid);
             if self.seen_projs.contains(&nid) {
@@ -705,7 +715,9 @@ impl AudioEngine {
             }
             match visual {
                 ProjectileVisual::Arrow | ProjectileVisual::FrostArrow => {
-                    self.play_world(SfxId::BowRelease, pos, cam_center, 0.56, 1.0);
+                    if !(visual == ProjectileVisual::FrostArrow && new_frost_arrows >= 3) {
+                        self.play_world(SfxId::BowRelease, pos, cam_center, 0.58, 1.0);
+                    }
                 }
                 ProjectileVisual::CrystalArrow => {
                     self.play_world(SfxId::SpellCrystalArrow, pos, cam_center, 0.92, 1.0);
@@ -715,6 +727,9 @@ impl AudioEngine {
                 }
                 ProjectileVisual::KitenaNet => {
                     self.play_world(SfxId::SpellSnareNet, pos, cam_center, 0.64, 1.0);
+                }
+                ProjectileVisual::RustHook => {
+                    self.play_world(SfxId::SpellSnareNet, pos, cam_center, 0.78, 0.72);
                 }
                 ProjectileVisual::TurretShot => {
                     // Pitch ladder climbs with turret Warming Up heat (0..=3) so players HEAR the danger!
@@ -1286,7 +1301,7 @@ fn synthesize_sfx(id: SfxId) -> Vec<i16> {
         SfxId::RelicPickup => synth_soft_chime(&[440.0, 659.25, 880.0], 0.05, 0.38, 0.56),
 
         // Spells & projectiles (warm, tactile, zero harsh wind hiss)
-        SfxId::BowRelease => synth_karplus_strong_bow(&mut rng, 185.0, 0.12),
+        SfxId::BowRelease => synth_arrow_shot(&mut rng),
         SfxId::SpellWhoosh => synth_staff_wave(&mut rng),
         SfxId::SpellFrostVolley => synth_frost_volley(&mut rng),
         SfxId::SpellCrystalArrow => synth_crystal_arrow(&mut rng),
@@ -1491,29 +1506,49 @@ fn synth_heavy_thump(
     finalize_pcm(&buf, 0.68)
 }
 
-/// Damped Karplus-Strong wooden bowstring release + soft fletching air zip.
-fn synth_karplus_strong_bow(rng: &mut Rng, freq: f32, dur: f32) -> Vec<i16> {
+/// Crisp LoL/OSRS arrow shot ("flechazo"):
+/// 1. Tight 14ms bowstring release snap (dry wood/string transient, zero guitar twang)
+/// 2. Aerodynamic feathered arrow *thwip/whiz* (downward-sweeping resonant bandpass noise 3900 -> 1350 Hz)
+/// 3. Subtle frost crystal edge glint so Kitena's arrows feel razor-sharp and satisfying.
+fn synth_arrow_shot(rng: &mut Rng) -> Vec<i16> {
+    let dur = 0.135;
     let n = (dur * SR_F) as usize;
-    let delay_len = ((SR_F / freq).round() as usize).clamp(32, 1024);
-    let mut ring = vec![0.0f32; delay_len];
-    let mut init_lp = Biquad::lowpass(1200.0, 0.8);
-    for s in &mut ring {
-        *s = init_lp.process(rng.bipolar());
-    }
     let mut buf = vec![0.0f32; n];
-    let mut bp_air = Biquad::bandpass(2200.0, 1.2);
-    let mut out_lp = Biquad::lowpass(2800.0, 0.75);
-    let mut idx = 0usize;
+    let mut snap_phase = 0.0f32;
+    let mut bp_snap = Biquad::bandpass(1900.0, 1.8);
+    let mut lp_out = Biquad::lowpass(4600.0, 0.75);
+    // One-pole state-variable bandpass for smooth downward arrow-whiz sweep
+    let mut svf_low = 0.0f32;
+    let mut svf_band = 0.0f32;
     for i in 0..n {
         let t = i as f32 / SR_F;
-        let next = (idx + 1) % delay_len;
-        let val = 0.488 * (ring[idx] + ring[next]);
-        ring[idx] = val;
-        idx = next;
-        let zip = bp_air.process(rng.bipolar()) * (-t * 62.0).exp() * 0.35;
-        buf[i] = out_lp.process(val * (-t * 22.0).exp() * 0.75 + zip);
+        let u = i as f32 / n as f32;
+
+        // Layer 1: tight dry bowstring release thump + crisp string snap (0..18ms)
+        let f_snap = 105.0 + 210.0 * (-t * 140.0).exp();
+        snap_phase += TAU * f_snap / SR_F;
+        let bow_thump = snap_phase.sin() * (-t * 95.0).exp() * 0.42;
+        let string_click = bp_snap.process(rng.bipolar()) * (-t * 175.0).exp() * 0.55;
+
+        // Layer 2: sweeping aerodynamic arrow flight *fwwip* (3900 -> 1350 Hz)
+        let fc = 1350.0 + 2550.0 * (-t * 24.0).exp();
+        let f_coeff = (2.0 * (std::f32::consts::PI * fc / SR_F).sin()).clamp(0.01, 0.85);
+        let q_inv = 0.42; // focused whistle without harsh ringing
+        let noise = rng.bipolar();
+        let high = noise - svf_low - q_inv * svf_band;
+        svf_band += f_coeff * high;
+        svf_low += f_coeff * svf_band;
+        let whiz_env = (u / 0.09).min(1.0) * (-t * 26.0).exp();
+        let arrow_whiz = svf_band * whiz_env * 0.92;
+
+        // Layer 3: chilly frost-crystal edge glint
+        let frost = ((TAU * 2960.0 * t).sin() * 0.6 + (TAU * 4440.0 * t).sin() * 0.4)
+            * (-t * 42.0).exp()
+            * 0.14;
+
+        buf[i] = lp_out.process(bow_thump + string_click + arrow_whiz + frost);
     }
-    finalize_pcm(&buf, 0.56)
+    finalize_pcm(&buf, 0.58)
 }
 
 fn synth_arrow_hit(rng: &mut Rng) -> Vec<i16> {
@@ -1679,22 +1714,71 @@ fn synth_airborne_lift(rng: &mut Rng) -> Vec<i16> {
     finalize_pcm(&buf, 0.48)
 }
 
+/// Procedural glacial wind & crystalline frost volley ("fsssss" helado, Kitena W):
+/// 1. Resonant sweeping bandpass frost-wind gust (1600 -> 4300 -> 2000 Hz) for biting cold air
+/// 2. High-passed icy air shimmer (> 2.4 kHz)
+/// 3. 7 staggered micro-crystal sparkles (glassy inharmonic glints matching the 7 frost arrows)
+/// 4. Subtle sub-air launch weight + crisp brittle ice snaps.
 fn synth_frost_volley(rng: &mut Rng) -> Vec<i16> {
-    let dur = 0.18;
+    let dur = 0.28;
     let n = (dur * SR_F) as usize;
     let mut buf = vec![0.0f32; n];
-    let mut bp = Biquad::bandpass(1850.0, 2.0);
-    let mut lp = Biquad::lowpass(2600.0, 0.75);
+    let mut hp_clean = Biquad::highpass(1200.0, 0.72);
+    let mut hp_air = Biquad::highpass(3200.0, 0.80);
+    let mut lp_out = Biquad::lowpass(6200.0, 0.75);
+    let mut svf_low = 0.0f32;
+    let mut svf_band = 0.0f32;
+    let mut sub_phase = 0.0f32;
+
+    // 7 staggered crystalline micro-sparkles (time offset, frequency)
+    let sparkles: [(f32, f32); 7] = [
+        (0.004, 3120.0),
+        (0.018, 4280.0),
+        (0.032, 3640.0),
+        (0.048, 4920.0),
+        (0.064, 3420.0),
+        (0.082, 4610.0),
+        (0.102, 3980.0),
+    ];
+
     for i in 0..n {
         let t = i as f32 / SR_F;
         let u = i as f32 / n as f32;
-        let chime = (TAU * 987.77 * t).sin() * 0.42
-            + (TAU * 1318.51 * t).sin() * 0.30
-            + (TAU * 1567.98 * t).sin() * 0.18;
-        let frost = bp.process(rng.bipolar()) * 0.24;
-        buf[i] = lp.process((chime + frost) * smooth_env(u, 0.08, 0.68));
+        let raw_n = rng.bipolar();
+
+        // Layer 1: biting hollow frost wind ("fssss") — sweeping resonant bandpass
+        let clean_n = hp_clean.process(raw_n);
+        let sweep = (u * std::f32::consts::PI).sin(); // rises fast then cools down
+        let fc = 1750.0 + 2550.0 * sweep;
+        let f_coeff = (2.0 * (std::f32::consts::PI * fc / SR_F).sin()).clamp(0.02, 0.88);
+        let high = clean_n - svf_low - 0.30 * svf_band;
+        svf_band += f_coeff * high;
+        svf_low += f_coeff * svf_band;
+        let wind_env = smooth_env(u, 0.07, 0.72);
+        let frost_wind = svf_band * wind_env * 0.95;
+
+        // Layer 2: crisp high icy air sheen
+        let icy_air = hp_air.process(raw_n) * wind_env * 0.32;
+
+        // Layer 3: 7 staggered glassy ice-crystal micro-glints (fast 20ms decay each)
+        let mut crystal = 0.0f32;
+        for &(t0, freq) in &sparkles {
+            if t >= t0 {
+                let dt = t - t0;
+                if dt < 0.075 {
+                    crystal += (TAU * freq * dt).sin() * (-dt * 52.0).exp() * 0.16;
+                }
+            }
+        }
+
+        // Layer 4: subtle sub-air launch weight (keeps it punchy, never thin)
+        let f_sub = 62.0 + 85.0 * (-t * 28.0).exp();
+        sub_phase += TAU * f_sub / SR_F;
+        let sub = sub_phase.sin() * (-t * 24.0).exp() * 0.28;
+
+        buf[i] = lp_out.process(frost_wind + icy_air + crystal) + sub;
     }
-    finalize_pcm(&buf, 0.46)
+    finalize_pcm(&buf, 0.56)
 }
 
 /// Feather-light stone/earth footstep tap for grounded movement feel.
@@ -1831,20 +1915,34 @@ fn synth_river_ambience() -> Vec<i16> {
 }
 
 fn synth_crystal_arrow(rng: &mut Rng) -> Vec<i16> {
-    let dur = 0.34;
+    let dur = 0.32;
     let n = (dur * SR_F) as usize;
     let mut buf = vec![0.0f32; n];
-    let mut bp = Biquad::bandpass(2400.0, 2.5);
-    let mut lp = Biquad::lowpass(3400.0, 0.8);
+    let mut lp = Biquad::lowpass(4200.0, 0.78);
+    let mut svf_low = 0.0f32;
+    let mut svf_band = 0.0f32;
+    let mut sub_phase = 0.0f32;
     for i in 0..n {
         let t = i as f32 / SR_F;
-        let glass = (TAU * 880.0 * t).sin() * (-t * 10.0).exp() * 0.38
-            + (TAU * 1318.5 * t).sin() * (-t * 14.0).exp() * 0.28;
-        let sub = (TAU * 92.0 * t).sin() * (-t * 16.0).exp() * 0.55;
-        let shatter = bp.process(rng.bipolar()) * (-t * 22.0).exp() * 0.70;
-        buf[i] = lp.process(glass + sub + shatter);
+        let u = i as f32 / n as f32;
+        // Heavy glacial bowstring release + sweeping ice-arrow whoosh (3000 -> 850 Hz)
+        let f_sub = 64.0 + 110.0 * (-t * 26.0).exp();
+        sub_phase += TAU * f_sub / SR_F;
+        let sub = sub_phase.sin() * (-t * 16.0).exp() * 0.52;
+
+        let fc = 850.0 + 2150.0 * (-t * 11.0).exp();
+        let f_coeff = (2.0 * (std::f32::consts::PI * fc / SR_F).sin()).clamp(0.01, 0.82);
+        let noise = rng.bipolar();
+        let high = noise - svf_low - 0.38 * svf_band;
+        svf_band += f_coeff * high;
+        svf_low += f_coeff * svf_band;
+        let whoosh = svf_band * (u / 0.07).min(1.0) * (-t * 10.5).exp() * 0.78;
+
+        let crystal = (TAU * 1046.5 * t).sin() * (-t * 12.0).exp() * 0.24
+            + (TAU * 1568.0 * t).sin() * (-t * 16.0).exp() * 0.16;
+        buf[i] = lp.process(sub + whoosh + crystal);
     }
-    finalize_pcm(&buf, 0.66)
+    finalize_pcm(&buf, 0.64)
 }
 
 fn synth_seismic_slam(rng: &mut Rng) -> Vec<i16> {

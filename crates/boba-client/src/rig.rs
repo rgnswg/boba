@@ -774,7 +774,6 @@ enum SkirtStyle {
 enum ChestDetail {
     None,
     DragonScales, // Green/Blue d'hide diamond patches
-    BoneSpikes,   // Dharok abdominal triangles
     GuthanStuds,  // 4 chest studs
     GoldTrimV,    // Rune (g) / Monk sash
     CrossStraps,  // Rogue / Dwarf bandolier
@@ -822,24 +821,23 @@ fn style_for(champ: ChampionId) -> HeroStyle {
             idle_l_arm: 0.22,
         },
         ChampionId::Catcho => HeroStyle {
-            hs: 1.12,
-            bw: 1.14,
-            // Authentic Dharok Barrows olive-iron palette (from ref_dharok!)
-            body: Color::rgb(78, 82, 66),
-            body_dark: Color::rgb(52, 56, 44),
-            trim: Color::rgb(206, 194, 128),     // Bone spikes
-            sleeve: Color::rgb(186, 148, 114),   // Bare muscular upper arm + gauntlets!
-            cuff: Color::rgb(68, 72, 58),
-            leg: Color::rgb(64, 68, 52),
-            knee: Some(Color::rgb(208, 198, 132)), // Bone knee guards like Dharok!
-            boot: Color::rgb(94, 64, 42),
-            boot_cuff: Color::rgb(76, 52, 34),
-            skin: Color::rgb(198, 158, 122),
-            pauldron: Some(Color::rgb(72, 76, 62)),
-            skirt: SkirtStyle::PlateV,
-            chest_detail: ChestDetail::BoneSpikes,
-            idle_r_arm: 0.42, // Rests giant cleaver/axe on shoulder like Dharok!
-            idle_l_arm: -0.06,
+            hs: 0.90, // Short, stout, chubby boxy retro-robot baseball catcher!
+            bw: 1.24,
+            body: Color::rgb(174, 184, 196),      // Clean brushed chrome/steel metallic chassis
+            body_dark: Color::rgb(52, 74, 114),   // Classic baseball navy jersey/belt trim
+            trim: Color::rgb(198, 56, 52),        // Classic baseball red accent
+            sleeve: Color::rgb(162, 172, 186),    // Brushed metallic arms
+            cuff: Color::rgb(52, 74, 114),        // Navy wristbands
+            leg: Color::rgb(148, 158, 172),       // Short boxy steel legs
+            knee: Some(Color::rgb(52, 74, 114)),  // Catcher shin/knee pads
+            boot: Color::rgb(46, 52, 62),         // Dark cleats
+            boot_cuff: Color::rgb(198, 56, 52),   // Red socks/cuffs
+            skin: Color::rgb(112, 122, 134),      // Metallic neck joint
+            pauldron: Some(Color::rgb(52, 74, 114)), // Navy catcher shoulder pads
+            skirt: SkirtStyle::None,
+            chest_detail: ChestDetail::None,
+            idle_r_arm: 0.22,
+            idle_l_arm: 0.30, // Holds giant baseball catcher's mitt forward!
         },
         ChampionId::Kitena => HeroStyle {
             hs: 0.98,
@@ -1213,6 +1211,40 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
         );
     }
 
+    // Catch-o's stout, chubby beveled metallic baseball catcher torso + padded navy/red chest protector!
+    if champ == ChampionId::Catcho {
+        // Chunky rounded-bevel retro steel robot barrel-torso (softer OSRS silhouette, not a sharp cube!)
+        tb.push_loft_solid(
+            &[
+                LoftRing { center: Vec3::new(0.01 * bw, 0.08 * hs, 0.0), rx: 0.175 * bw, rz: 0.235 * bw, color: Color::rgb(138, 148, 162) },
+                LoftRing { center: Vec3::new(0.025 * bw, 0.24 * hs, 0.0), rx: 0.218 * bw, rz: 0.275 * bw, color: st.body },
+                LoftRing { center: Vec3::new(0.020 * bw, 0.44 * hs, 0.0), rx: 0.208 * bw, rz: 0.268 * bw, color: Color::rgb(188, 198, 210) },
+                LoftRing { center: Vec3::new(0.008 * bw, 0.59 * hs, 0.0), rx: 0.165 * bw, rz: 0.225 * bw, color: st.body },
+            ],
+            8,
+            0.0,
+            true,
+            true,
+        );
+        // Classic padded baseball catcher chest protector (navy with red ribs)
+        let pad_m = Mat4::from_translation(Vec3::new(0.220 * bw, 0.35 * hs, 0.0));
+        tb.push_oriented_box_solid(
+            pad_m,
+            Vec3::new(0.028 * bw, 0.175 * hs, 0.155 * bw),
+            Vec3::new(0.024 * bw, 0.175 * hs, 0.145 * bw),
+            st.body_dark,
+        );
+        for dy in [0.27_f32, 0.35, 0.43] {
+            let rib = Mat4::from_translation(Vec3::new(0.246 * bw, dy * hs, 0.0));
+            tb.push_oriented_box_solid(
+                rib,
+                Vec3::new(0.012 * bw, 0.020 * hs, 0.128 * bw),
+                Vec3::new(0.012 * bw, 0.020 * hs, 0.128 * bw),
+                st.trim,
+            );
+        }
+    }
+
     // Distinct OSRS flat geometric chest emblems (zero texture needed, 100% RuneScape charm!)
     match st.chest_detail {
         ChestDetail::None => {}
@@ -1230,14 +1262,6 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
                 let m = Mat4::from_translation(Vec3::new(0.195 * bw, dy * hs, dz * bw))
                     * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
                 push_diamond_patch(&mut tb, m, 0.048 * bw, 0.068 * hs, st.trim);
-            }
-        }
-        ChestDetail::BoneSpikes => {
-            // Dharok's iconic twin abdominal bone triangles (ref_dharok!)
-            for dy in [0.18_f32, 0.30] {
-                let m = Mat4::from_translation(Vec3::new(0.19 * bw, dy * hs, 0.0))
-                    * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
-                push_tri_badge(&mut tb, m, 0.055 * bw, 0.065 * hs, st.trim);
             }
         }
         ChestDetail::GuthanStuds => {
@@ -1306,7 +1330,7 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
     );
 
     // Sculpted OSRS head: pointed chin -> cheeks -> temples -> rounded cranium
-    let show_face = !matches!(champ, ChampionId::Pathovic);
+    let show_face = !matches!(champ, ChampionId::Pathovic | ChampionId::Catcho);
     hb.push_loft_solid(
         &[
             LoftRing { center: Vec3::new(0.04 * bw, 0.09 * hs, 0.0), rx: 0.085 * bw, rz: 0.075 * bw, color: st.skin },
@@ -1359,37 +1383,56 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
             let _ = cape_col;
         }
         ChampionId::Catcho => {
-            // AUTHENTIC DHAROK'S HELM (ref_dharok.png): open face + cheek guards + bone crest spike!
+            // Rounded-bevel retro steel robot head (8-sided chamfered shape) + glowing cyan visor + BACKWARDS baseball cap!
             hb.push_loft_solid(
                 &[
-                    LoftRing { center: Vec3::new(-0.015 * bw, 0.27 * hs, 0.0), rx: 0.155 * bw, rz: 0.150 * bw, color: st.body },
-                    LoftRing { center: Vec3::new(-0.01 * bw, 0.40 * hs, 0.0), rx: 0.135 * bw, rz: 0.135 * bw, color: st.body },
-                    LoftRing { center: Vec3::new(-0.01 * bw, 0.46 * hs, 0.0), rx: 0.06 * bw, rz: 0.06 * bw, color: st.body },
+                    LoftRing { center: Vec3::new(0.01 * bw, 0.08 * hs, 0.0), rx: 0.132 * bw, rz: 0.138 * bw, color: Color::rgb(136, 146, 160) },
+                    LoftRing { center: Vec3::new(0.015 * bw, 0.18 * hs, 0.0), rx: 0.162 * bw, rz: 0.168 * bw, color: st.body },
+                    LoftRing { center: Vec3::new(0.012 * bw, 0.31 * hs, 0.0), rx: 0.160 * bw, rz: 0.166 * bw, color: Color::rgb(196, 206, 218) },
+                    LoftRing { center: Vec3::new(0.008 * bw, 0.38 * hs, 0.0), rx: 0.138 * bw, rz: 0.144 * bw, color: st.body },
                 ],
-                7,
+                8,
                 0.0,
                 true,
                 true,
             );
-            // Side & back helmet plates framing the face
+            // Dark visor screen + twin bright cyan-blue LED eyes
+            let vm = Mat4::from_translation(Vec3::new(0.162 * bw, 0.245 * hs, 0.0));
+            hb.push_oriented_box_solid(
+                vm,
+                Vec3::new(0.016 * bw, 0.044 * hs, 0.112 * bw),
+                Vec3::new(0.016 * bw, 0.044 * hs, 0.112 * bw),
+                Color::rgb(20, 26, 36),
+            );
             for sign in [-1.0_f32, 1.0] {
-                let cm = Mat4::from_translation(Vec3::new(0.01 * bw, 0.18 * hs, sign * 0.128 * bw));
-                hb.push_oriented_box_solid(cm, Vec3::new(0.11 * bw, 0.11 * hs, 0.025 * bw), Vec3::new(0.12 * bw, 0.11 * hs, 0.025 * bw), st.body);
+                let em = Mat4::from_translation(Vec3::new(0.176 * bw, 0.245 * hs, sign * 0.044 * bw));
+                hb.push_oriented_box_solid(
+                    em,
+                    Vec3::new(0.010 * bw, 0.022 * hs, 0.024 * bw),
+                    Vec3::new(0.010 * bw, 0.022 * hs, 0.024 * bw),
+                    Color::rgb(82, 224, 255),
+                );
             }
-            let bm = Mat4::from_translation(Vec3::new(-0.125 * bw, 0.19 * hs, 0.0));
-            hb.push_oriented_box_solid(bm, Vec3::new(0.03 * bw, 0.12 * hs, 0.13 * bw), Vec3::new(0.03 * bw, 0.12 * hs, 0.13 * bw), st.body);
-            // Bone crest spike on top
-            let sm = Mat4::from_translation(Vec3::new(0.02 * bw, 0.46 * hs, 0.0));
-            hb.push_loft_solid_transformed(
-                sm,
+            // Classic baseball cap worn BACKWARDS (navy dome + red button + visor brim pointing to -X!)
+            hb.push_loft_solid(
                 &[
-                    LoftRing { center: Vec3::ZERO, rx: 0.045, rz: 0.032, color: st.trim },
-                    LoftRing { center: Vec3::new(0.0, 0.14 * hs, 0.0), rx: 0.008, rz: 0.008, color: st.trim },
+                    LoftRing { center: Vec3::new(0.005 * bw, 0.345 * hs, 0.0), rx: 0.168 * bw, rz: 0.172 * bw, color: st.body_dark },
+                    LoftRing { center: Vec3::new(0.005 * bw, 0.435 * hs, 0.0), rx: 0.148 * bw, rz: 0.152 * bw, color: st.body_dark },
+                    LoftRing { center: Vec3::new(0.005 * bw, 0.475 * hs, 0.0), rx: 0.052 * bw, rz: 0.052 * bw, color: st.trim },
                 ],
-                4,
+                8,
                 0.0,
-                false,
-                false,
+                true,
+                true,
+            );
+            // Backwards cap brim sticking cleanly out behind his head (-X)
+            let brim_m = Mat4::from_translation(Vec3::new(-0.200 * bw, 0.350 * hs, 0.0))
+                * Mat4::from_rotation_z(0.12);
+            hb.push_oriented_box_solid(
+                brim_m,
+                Vec3::new(0.112 * bw, 0.018 * hs, 0.130 * bw),
+                Vec3::new(0.092 * bw, 0.018 * hs, 0.110 * bw),
+                st.trim,
             );
         }
         ChampionId::Pathovic => {
@@ -1676,6 +1719,35 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
                 Color::rgb(176, 142, 62),
             );
         }
+        ChampionId::Catcho => {
+            // GIANT classic tan-leather baseball catcher's mitt on his left hand!
+            let mitt_col = Color::rgb(186, 122, 58);
+            let mitt_pocket = Color::rgb(132, 82, 36);
+            let mm = Mat4::from_translation(left_hand + Vec3::new(0.12, 0.02, -0.04))
+                * Mat4::from_rotation_y(0.32)
+                * Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_2);
+            // Thick rounded leather mitt disc
+            lab.push_loft_solid_transformed(
+                mm,
+                &[
+                    LoftRing { center: Vec3::new(0.0, -0.05, 0.0), rx: 0.17, rz: 0.18, color: mitt_col },
+                    LoftRing { center: Vec3::new(0.0, 0.04, 0.0), rx: 0.21, rz: 0.22, color: mitt_col },
+                    LoftRing { center: Vec3::new(0.0, 0.08, 0.0), rx: 0.14, rz: 0.15, color: mitt_pocket },
+                ],
+                8,
+                0.0,
+                true,
+                true,
+            );
+            // Padded leather thumb lobe on top-inner edge of mitt
+            let thumb_m = Mat4::from_translation(left_hand + Vec3::new(0.14, 0.16, 0.04));
+            lab.push_oriented_box_solid(
+                thumb_m,
+                Vec3::new(0.075, 0.065, 0.055),
+                Vec3::new(0.055, 0.050, 0.045),
+                mitt_col,
+            );
+        }
         ChampionId::Kitena => {
             // Curved OSRS Magic / Frost Longbow with bowstring
             add_osrs_longbow(&mut lab, left_hand + Vec3::new(0.06, 0.02, -0.02));
@@ -1723,8 +1795,38 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
             );
         }
         ChampionId::Catcho => {
-            // Authentic DHAROK'S GREATAXE resting back over the shoulder (ref_dharok.png!)
-            add_dharok_greataxe(&mut rab, right_hand, st.trim);
+            // Chrome mechanical claw/launcher on right hand (clean brushed steel + red accents!)
+            let hm = Mat4::from_translation(right_hand + Vec3::new(0.09, -0.01, 0.02))
+                * Mat4::from_rotation_z(-0.18);
+            rab.push_loft_solid_transformed(
+                hm * Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_2),
+                &[
+                    LoftRing { center: Vec3::new(0.0, -0.05, 0.0), rx: 0.095, rz: 0.095, color: st.body_dark },
+                    LoftRing { center: Vec3::new(0.0, 0.08, 0.0), rx: 0.105, rz: 0.105, color: Color::rgb(198, 208, 220) },
+                ],
+                6,
+                0.0,
+                true,
+                true,
+            );
+            for sign in [-1.0_f32, 1.0] {
+                let pm = hm * Mat4::from_translation(Vec3::new(0.18, 0.0, sign * 0.072))
+                    * Mat4::from_rotation_y(sign * -0.24);
+                rab.push_oriented_box_solid(
+                    pm,
+                    Vec3::new(0.12, 0.036, 0.032),
+                    Vec3::new(0.10, 0.028, 0.024),
+                    Color::rgb(192, 202, 214),
+                );
+                let tip = pm * Mat4::from_translation(Vec3::new(0.11, 0.0, sign * -0.042))
+                    * Mat4::from_rotation_y(sign * 0.65);
+                rab.push_oriented_box_solid(
+                    tip,
+                    Vec3::new(0.085, 0.028, 0.024),
+                    Vec3::new(0.025, 0.014, 0.014),
+                    st.trim,
+                );
+            }
         }
         ChampionId::Pathovic => {
             // Authentic GUTHAN'S WARSPEAR held vertically touching ground (ref_guthan.png!)
@@ -1904,27 +2006,6 @@ fn add_osrs_kiteshield(b: &mut MeshBuilder, center: Vec3, panel_col: Color, trim
     b.push_oriented_box_solid(spine, Vec3::new(0.042, 0.43, 0.024), Vec3::new(0.042, 0.43, 0.024), trim_col);
 }
 
-/// Iconic Dharok's Greataxe held resting back over the right shoulder (ref_dharok.png!).
-fn add_dharok_greataxe(b: &mut MeshBuilder, hand: Vec3, spike_col: Color) {
-    let m = Mat4::from_translation(hand + Vec3::new(-0.22, 0.54, 0.10))
-        * Mat4::from_rotation_z(0.58)
-        * Mat4::from_rotation_x(-0.14);
-    let haft_col = Color::rgb(46, 44, 38);
-    b.push_oriented_box_solid(m, Vec3::new(0.038, 0.86, 0.038), Vec3::new(0.038, 0.86, 0.038), haft_col);
-    for dy in [-0.10_f32, 0.12, 0.34] {
-        let sm = m * Mat4::from_translation(Vec3::new(0.065, dy, 0.0));
-        b.push_oriented_box_solid(sm, Vec3::new(0.05, 0.045, 0.022), Vec3::new(0.01, 0.015, 0.01), spike_col);
-    }
-    let axe_head = [
-        Vec2::new(-0.04, 0.42),
-        Vec2::new(0.48, 0.28),
-        Vec2::new(0.58, 0.68),
-        Vec2::new(0.32, 1.12),
-        Vec2::new(-0.08, 0.90),
-    ];
-    b.push_beveled_plate(m, &axe_head, Vec2::new(0.18, 0.68), 0.052, 0.010, Color::rgb(112, 114, 108), Color::rgb(72, 74, 70));
-}
-
 /// Iconic Guthan's Warspear held vertically beside the right side down to the ground (ref_guthan.png!).
 fn add_guthan_warspear(b: &mut MeshBuilder, hand: Vec3) {
     let m = Mat4::from_translation(hand + Vec3::new(0.08, 0.20, 0.08))
@@ -2028,11 +2109,6 @@ fn push_diamond_patch(b: &mut MeshBuilder, mat: Mat4, hw: f32, hh: f32, col: Col
         Vec2::new(hw, 0.0),
     ];
     b.push_beveled_plate(mat, &pts, Vec2::ZERO, 0.016, 0.004, col, col);
-}
-
-fn push_tri_badge(b: &mut MeshBuilder, mat: Mat4, hw: f32, hh: f32, col: Color) {
-    let pts = [Vec2::new(0.0, hh), Vec2::new(-hw, -hh * 0.6), Vec2::new(hw, -hh * 0.6)];
-    b.push_beveled_plate(mat, &pts, Vec2::ZERO, 0.022, 0.004, col, col);
 }
 
 /// Ultra-cheap eco shadow disc (zero stencil pass, CCW upward-facing +Y normal!).

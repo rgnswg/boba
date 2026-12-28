@@ -2083,7 +2083,9 @@ fn main() {
                     }
                 }
 
-                // 5. Unified Projectile Pass
+                // 5. Unified Projectile Pass (+ Catch-o Q Hook chain & retract animation!)
+                let mut active_hooks = [(0u32, Vec2::ZERO, 0.0f32); 8];
+                let mut active_hook_count = 0usize;
                 for p in &scene.projs {
                     let gy = active_map.height_at_world(p.pos);
                     proj_meshes.draw(
@@ -2095,7 +2097,36 @@ fn main() {
                         &world_shader,
                         world_material,
                     );
+                    if p.visual == boba_sim::ProjectileVisual::RustHook
+                        && active_hook_count < active_hooks.len()
+                    {
+                        active_hooks[active_hook_count] = (p.net_id, p.pos, p.facing);
+                        active_hook_count += 1;
+                    }
                 }
+                let mut catcho_arms = [(0u32, Vec2::ZERO, 0.0f32); 4];
+                let mut catcho_arm_count = 0usize;
+                for u in &scene.units {
+                    if u.alive
+                        && u.kind == UnitKind::Champion(ChampionId::Catcho)
+                        && catcho_arm_count < catcho_arms.len()
+                    {
+                        let u_gy = active_map.height_at_world(u.pos);
+                        let arm_2d = u.pos + Vec2::from_angle(u.raw_facing + 0.52) * 0.42;
+                        catcho_arms[catcho_arm_count] = (u.net_id, arm_2d, u_gy + 1.05);
+                        catcho_arm_count += 1;
+                    }
+                }
+                vfx.sync_and_draw_hooks(
+                    dt,
+                    &active_hooks[..active_hook_count],
+                    &catcho_arms[..catcho_arm_count],
+                    &proj_meshes,
+                    |pt| active_map.height_at_world(pt),
+                    now,
+                    &world_shader,
+                    world_material,
+                );
 
                 unsafe { EndMode3D() };
 

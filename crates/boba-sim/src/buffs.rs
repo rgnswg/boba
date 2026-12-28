@@ -20,6 +20,8 @@ impl StatusFlags {
     pub const INVULNERABLE: u16 = 1 << 9;
     /// Ignores unit-unit collision / minion-block (Fizz/Kassadin passive, Ghost spell, Phantom Dancer).
     pub const GHOSTED: u16 = 1 << 10;
+    /// Forced to walk toward and basic-attack the taunt source (unable to cast spells).
+    pub const TAUNTED: u16 = 1 << 11;
 
     #[inline]
     pub fn contains(self, bit: u16) -> bool {
@@ -43,7 +45,7 @@ impl StatusFlags {
 
     #[inline]
     pub fn can_cast_spell(self, is_movement_spell: bool) -> bool {
-        if self.contains(Self::STUNNED | Self::AIRBORNE | Self::SILENCED) {
+        if self.contains(Self::STUNNED | Self::AIRBORNE | Self::SILENCED | Self::TAUNTED) {
             return false;
         }
         if is_movement_spell && self.contains(Self::ROOTED) {
@@ -140,6 +142,7 @@ pub enum BuffKind {
     Silence,
     Slow,
     Airborne,
+    Taunt,
     GrievousWounds,
     Revealed, // Temporarily reveals a champion who attacked from inside a bush
     Ghosted,  // Ignores unit-unit bodyblock / minion block (Ghost, Phantom Dancer, passives)
@@ -150,7 +153,11 @@ pub enum BuffKind {
 
     // Walldo
     WalldoEmpowerQ,     // Next basic attack deals bonus dmg + stuns
-    WalldoIronWall,     // W: +Armor/+MR and reflects magic damage when hit
+    WalldoIronWall,     // W: +Armor/+MR, +55% bodyblock radius, reflects magic damage when hit
+
+    // Catch-o
+    CatchoPistonE,      // E: Next basic attack deals bonus dmg + Airborne knockup
+    CatchoScrapCd,      // Passive internal cooldown (6s) for Scrap Plating shield
 
     // Kitena
     KitenaFrost,         // Passive/W/R: slows & amplifies Kitena basic attacks by +15%
@@ -189,9 +196,9 @@ impl BuffContainer {
         if duration <= 0.0 {
             return;
         }
-        // Tenacity reduces Stun/Root/Silence/Slow, NEVER Airborne (LoL rule)
+        // Tenacity reduces Stun/Root/Silence/Slow/Taunt, NEVER Airborne (LoL rule)
         let eff_dur = match kind {
-            BuffKind::Stun | BuffKind::Root | BuffKind::Silence | BuffKind::Slow => {
+            BuffKind::Stun | BuffKind::Root | BuffKind::Silence | BuffKind::Slow | BuffKind::Taunt => {
                 (duration * (1.0 - tenacity)).max(0.15)
             }
             _ => duration,
@@ -269,6 +276,13 @@ impl BuffContainer {
             .any(|b| b.kind == kind && b.source == Some(source))
     }
 
+    pub fn taunt_source(&self) -> Option<UnitId> {
+        self.buffs
+            .iter()
+            .find(|b| b.kind == BuffKind::Taunt)
+            .and_then(|b| b.source)
+    }
+
     pub fn clear(&mut self) {
         self.buffs.clear();
     }
@@ -283,7 +297,7 @@ impl BuffContainer {
         let mut push_cc = |flag: u16, rem: f32, dur: f32| {
             let prio = |f: u16| match f {
                 StatusFlags::AIRBORNE => 4,
-                StatusFlags::STUNNED => 3,
+                StatusFlags::STUNNED | StatusFlags::TAUNTED => 3,
                 StatusFlags::ROOTED => 2,
                 StatusFlags::SILENCED => 1,
                 _ => 0,
@@ -315,6 +329,10 @@ impl BuffContainer {
                     flags.insert(StatusFlags::AIRBORNE);
                     push_cc(StatusFlags::AIRBORNE, b.remaining, b.duration);
                 }
+                BuffKind::Taunt => {
+                    flags.insert(StatusFlags::TAUNTED);
+                    push_cc(StatusFlags::TAUNTED, b.remaining, b.duration);
+                }
                 BuffKind::Slow => {
                     flags.insert(StatusFlags::SLOWED);
                     mods.strongest_slow = mods.strongest_slow.max(b.value);
@@ -337,6 +355,10 @@ impl BuffContainer {
                     mods.flat_armor += b.value;
                     mods.flat_mr += b.value;
                 }
+                BuffKind::CatchoPistonE => {
+                    mods.flat_attack_range += 0.35;
+                }
+                BuffKind::CatchoScrapCd => {}
                 BuffKind::KitenaFrost => {
                     flags.insert(StatusFlags::SLOWED);
                     mods.strongest_slow = mods.strongest_slow.max(b.value);

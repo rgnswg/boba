@@ -166,6 +166,7 @@ pub static EN: Locale = Locale {
     cc_slowed: "SLOWED",
     cc_marked: "MARKED",
     cc_wall_slam: "WALL SLAM!",
+    cc_taunted: "TAUNTED",
     popup_slain: "SLAIN",
     popup_structure_destroyed: "STRUCTURE DESTROYED!",
 
@@ -281,13 +282,29 @@ pub static EN: Locale = Locale {
         // 2: Catch-o
         ChampionLocale {
             title: "The Rust Catcher",
-            passive_name: "Scrap Overdrive",
-            passive_desc: "Preview champion - full Q/W/E/R kit coming in Stage 5.",
+            passive_name: "Scrap Plating",
+            passive_desc: "Immobilizing an enemy champion grants a Scrap Shield (85 + 8% Max HP for 3.2s, 6s CD).",
             spells: [
-                SpellLocale { name: "Cleaver Toss", short_desc: "Preview energy bolt.", detail_desc: "70 + 50% AD magic damage (preview)." },
-                SpellLocale { name: "Dharok Roar", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
-                SpellLocale { name: "Chain Yank", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
-                SpellLocale { name: "Execution", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
+                SpellLocale {
+                    name: "Rust Hook",
+                    short_desc: "Launch a heavy iron hook that pulls the first enemy hit right in front of Catch-o.",
+                    detail_desc: "13.5m hook. Deals 85 + 75% AD magic damage, pulls target to melee range, and Stuns 0.55s.",
+                },
+                SpellLocale {
+                    name: "Scrap Bait",
+                    short_desc: "Point-and-click taunt forcing an enemy to walk toward and attack Catch-o.",
+                    detail_desc: "5.5m range. Deals 50 + 40% AD magic damage and Taunts target for 1.35s.",
+                },
+                SpellLocale {
+                    name: "Piston Slam",
+                    short_desc: "Reset basic attack timer and empower next punch to knock the enemy Airborne.",
+                    detail_desc: "Next auto deals +55 + 50% AD bonus physical damage and knocks target Airborne for 0.85s.",
+                },
+                SpellLocale {
+                    name: "Static Overdrive",
+                    short_desc: "Detonate an electromagnetic scrap pulse that shatters shields and Silences nearby foes.",
+                    detail_desc: "5.2m radius. Destroys shields, deals 160 + 70% AP + 60% AD magic damage + 1.25s Silence.",
+                },
             ],
         },
         // 3: Kitena

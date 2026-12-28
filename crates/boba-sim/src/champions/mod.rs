@@ -1,5 +1,6 @@
-pub mod mongo;
+pub mod catcho;
 pub mod kitena;
+pub mod mongo;
 pub mod walldo;
 
 use crate::events::ProjectileVisual;
@@ -50,6 +51,7 @@ impl ChampionId {
         match self {
             ChampionId::Mongo => &mongo::SPELLS,
             ChampionId::Walldo => &walldo::SPELLS,
+            ChampionId::Catcho => &catcho::SPELLS,
             ChampionId::Kitena => &kitena::SPELLS,
             _ => &PLACEHOLDER_SPELLS,
         }
@@ -59,13 +61,17 @@ impl ChampionId {
         match self {
             ChampionId::Mongo => "Flujo Marcial",
             ChampionId::Walldo => "Baluarte de Runita",
+            ChampionId::Catcho => "Chatarra Remachada",
             ChampionId::Kitena => "Tiro Escarchado",
             _ => "Pasiva (Etapa 5)",
         }
     }
 
     pub fn has_full_kit(self) -> bool {
-        matches!(self, ChampionId::Mongo | ChampionId::Walldo | ChampionId::Kitena)
+        matches!(
+            self,
+            ChampionId::Mongo | ChampionId::Walldo | ChampionId::Catcho | ChampionId::Kitena
+        )
     }
 }
 
@@ -153,6 +159,7 @@ pub fn execute_spell(
     match champ {
         ChampionId::Mongo => mongo::cast(world, caster, slot, target_pos, target_unit),
         ChampionId::Walldo => walldo::cast(world, caster, slot, target_pos, target_unit),
+        ChampionId::Catcho => catcho::cast(world, caster, slot, target_pos, target_unit),
         ChampionId::Kitena => kitena::cast(world, caster, slot, target_pos, target_unit),
         _ => {
             // Simple energy bolt fallback for Stage 5 champions so every key feels responsive

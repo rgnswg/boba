@@ -241,6 +241,7 @@ pub struct Locale {
     pub cc_slowed: &'static str,
     pub cc_marked: &'static str,
     pub cc_wall_slam: &'static str,
+    pub cc_taunted: &'static str,
     pub popup_slain: &'static str,
     pub popup_structure_destroyed: &'static str,
 

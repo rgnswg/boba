@@ -82,6 +82,7 @@ pub enum ProjectileVisual {
     Bullet = 8,
     TurretShot = 9,
     MinionBolt = 10,
+    RustHook = 11,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +92,7 @@ pub enum ZoneVisual {
     MongoTempest = 1,
     FrostBurst = 2,
     RelicHeal = 3,
+    StaticBurst = 4,
 }
 
 /// Simulation events emitted during a tick for VFX, floating combat text, hit-flashes & network.
@@ -147,6 +149,7 @@ pub enum StatusPopupKind {
     Silence = 3,
     Marked = 4,
     WallSlam = 5,
+    Taunt = 6,
 }
 
 /// Internal queued combat requests processed deterministically inside `World::step`.

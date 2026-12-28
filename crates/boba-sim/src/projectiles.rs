@@ -48,6 +48,10 @@ pub enum ProjectileEffect {
         base_damage: f32,
         splash_radius: f32,
     },
+    CatchoHook {
+        damage: f32,
+        stun_duration: f32,
+    },
     GenericSpell {
         damage: f32,
         dmg_type: DamageType,

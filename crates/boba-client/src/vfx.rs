@@ -19,6 +19,7 @@ pub struct ProjectileMeshes {
     crystal_arrow: Mesh,
     mongo_wave: Mesh,
     kitena_net: Mesh,
+    rust_hook: Mesh,
     orb: Mesh,
     bullet: Mesh,
 }
@@ -31,6 +32,7 @@ impl ProjectileMeshes {
             crystal_arrow: build_crystal_arrow_mesh(),
             mongo_wave: build_mongo_wave_mesh(),
             kitena_net: build_net_mesh(),
+            rust_hook: build_rust_hook_mesh(),
             orb: build_orb_mesh(),
             bullet: build_bullet_mesh(),
         }
@@ -61,6 +63,7 @@ impl ProjectileMeshes {
                 (self.orb, [1.0, 0.48, 0.20, 1.0], true, 0.0, time * 8.5, Vec3::new(1.65 * pulse, 1.22, 1.22))
             }
             ProjectileVisual::MinionBolt => (self.orb, [0.86, 0.93, 1.0, 1.0], true, 0.0, time * 6.0, Vec3::new(0.74, 0.54, 0.54)),
+            ProjectileVisual::RustHook => (self.rust_hook, [1.0, 1.0, 1.0, 1.0], false, 0.0, 0.0, Vec3::splat(1.0)),
         };
 
         shader.set_pass_mode(if emissive { PASS_FLAME } else { PASS_NORMAL });
@@ -91,6 +94,7 @@ impl Drop for ProjectileMeshes {
             UnloadMesh(self.crystal_arrow);
             UnloadMesh(self.mongo_wave);
             UnloadMesh(self.kitena_net);
+            UnloadMesh(self.rust_hook);
             UnloadMesh(self.orb);
             UnloadMesh(self.bullet);
         }
@@ -164,6 +168,93 @@ fn build_mongo_wave_mesh() -> Mesh {
     let hm = Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
     b.push_beveled_plate(hm, &pts, Vec2::new(0.18, 0.0), 0.12, 0.03, gold, outer);
     b.upload()
+}
+
+fn build_rust_hook_mesh() -> Mesh {
+    let mut b = MeshBuilder::with_capacity(64);
+    let steel = Color::rgb(194, 204, 216);
+    let dark = Color::rgb(52, 74, 114);
+    let tip_red = Color::rgb(212, 62, 56);
+
+    // Chrome winch hub oriented along +X
+    let hub_m = Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_2);
+    b.push_loft_solid_transformed(
+        hub_m,
+        &[
+            LoftRing { center: Vec3::new(0.0, -0.22, 0.0), rx: 0.13, rz: 0.13, color: dark },
+            LoftRing { center: Vec3::new(0.0, 0.06, 0.0), rx: 0.17, rz: 0.17, color: steel },
+            LoftRing { center: Vec3::new(0.0, 0.14, 0.0), rx: 0.11, rz: 0.11, color: dark },
+        ],
+        6,
+        0.0,
+        true,
+        true,
+    );
+    // Twin open mechanical grappling prongs pointing forward (+X)
+    for sign in [-1.0_f32, 1.0] {
+        let arm = Mat4::from_translation(Vec3::new(0.28, 0.0, sign * 0.18))
+            * Mat4::from_rotation_y(sign * -0.34);
+        b.push_oriented_box_solid(
+            arm,
+            Vec3::new(0.24, 0.065, 0.055),
+            Vec3::new(0.20, 0.052, 0.044),
+            steel,
+        );
+        let tip = arm
+            * Mat4::from_translation(Vec3::new(0.22, 0.0, sign * -0.10))
+            * Mat4::from_rotation_y(sign * 0.78);
+        b.push_oriented_box_solid(
+            tip,
+            Vec3::new(0.18, 0.055, 0.045),
+            Vec3::new(0.04, 0.025, 0.025),
+            tip_red,
+        );
+    }
+    b.compute_osrs_normals(55.0);
+    b.upload()
+}
+
+/// Draws a taut segmented steel chain/cable between Catch-o's right arm and his flying/retracting hook!
+pub fn draw_hook_chain(from: Vec3, to: Vec3) {
+    let delta = to - from;
+    let dist = delta.length();
+    if dist < 0.15 {
+        return;
+    }
+    let dir = delta / dist;
+    let side = Vec3::new(-dir.z, 0.0, dir.x).normalize_or_zero();
+    let half_w = 0.075;
+    let link_len = 0.42;
+    let segs = ((dist / link_len).ceil() as usize).clamp(1, 48);
+
+    unsafe {
+        rlDisableBackfaceCulling();
+        rlBegin(RL_TRIANGLES);
+        for i in 0..segs {
+            let t0 = i as f32 / segs as f32;
+            let t1 = (i + 1) as f32 / segs as f32;
+            let p0 = from.lerp(to, t0);
+            let p1 = from.lerp(to, t1);
+            let w = if i % 2 == 0 { half_w } else { half_w * 0.62 };
+            let (r, g, b) = if i % 2 == 0 { (192, 204, 218) } else { (52, 66, 92) };
+            rlColor4ub(r, g, b, 245);
+            let a = p0 - side * w;
+            let b_pt = p0 + side * w;
+            let c = p1 + side * w;
+            let d = p1 - side * w;
+            // Upward-facing CCW quad
+            rlVertex3f(a.x, a.y, a.z);
+            rlVertex3f(c.x, c.y, c.z);
+            rlVertex3f(b_pt.x, b_pt.y, b_pt.z);
+
+            rlVertex3f(a.x, a.y, a.z);
+            rlVertex3f(d.x, d.y, d.z);
+            rlVertex3f(c.x, c.y, c.z);
+        }
+        rlEnd();
+        rlDrawRenderBatchActive();
+        rlEnableBackfaceCulling();
+    }
 }
 
 fn build_net_mesh() -> Mesh {
@@ -273,9 +364,19 @@ pub fn ping_glyph(kind: PingKind) -> &'static str {
     }
 }
 
+struct HookTrack {
+    proj_net_id: u32,
+    owner_net_id: u32,
+    last_pos: Vec2,
+    facing: f32,
+    retract_elapsed: f32,
+    seen_this_frame: bool,
+}
+
 pub struct CombatVfx {
     bursts: Vec<BurstFx>,
     texts: Vec<FloatingText>,
+    hooks: Vec<HookTrack>,
     pub active_pings: Vec<ActivePing>,
     rng: u32,
 }
@@ -285,9 +386,79 @@ impl CombatVfx {
         Self {
             bursts: Vec::with_capacity(24),
             texts: Vec::with_capacity(64),
+            hooks: Vec::with_capacity(4),
             active_pings: Vec::with_capacity(12),
             rng: 1337,
         }
+    }
+
+    /// Draws taut steel chains for active Catch-o Q hooks AND animates the claw reeling back into his arm!
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_and_draw_hooks(
+        &mut self,
+        dt: f32,
+        active_hooks: &[(u32, Vec2, f32)],
+        catcho_arms: &[(u32, Vec2, f32)],
+        proj_meshes: &ProjectileMeshes,
+        height_at: impl Fn(Vec2) -> f32,
+        now: f32,
+        shader: &WorldShader,
+        mat: Material,
+    ) {
+        for h in &mut self.hooks {
+            h.seen_this_frame = false;
+        }
+        for &(pid, pos, facing) in active_hooks {
+            if let Some(h) = self.hooks.iter_mut().find(|h| h.proj_net_id == pid) {
+                h.last_pos = pos;
+                h.facing = facing;
+                h.retract_elapsed = 0.0;
+                h.seen_this_frame = true;
+            } else if let Some(&(owner_id, _, _)) = catcho_arms
+                .iter()
+                .min_by(|a, b| a.1.distance_squared(pos).total_cmp(&b.1.distance_squared(pos)))
+            {
+                self.hooks.push(HookTrack {
+                    proj_net_id: pid,
+                    owner_net_id: owner_id,
+                    last_pos: pos,
+                    facing,
+                    retract_elapsed: 0.0,
+                    seen_this_frame: true,
+                });
+            }
+        }
+
+        let retract_dur = 0.18;
+        for h in &mut self.hooks {
+            let Some(&(_, arm_2d, arm_y)) = catcho_arms.iter().find(|c| c.0 == h.owner_net_id) else {
+                h.retract_elapsed = retract_dur;
+                continue;
+            };
+            let arm_3d = Vec3::new(arm_2d.x, arm_y, arm_2d.y);
+            if h.seen_this_frame {
+                let gy = height_at(h.last_pos);
+                let tip_3d = Vec3::new(h.last_pos.x, gy + 1.15, h.last_pos.y);
+                draw_hook_chain(arm_3d, tip_3d);
+            } else {
+                h.retract_elapsed += dt;
+                let t = (h.retract_elapsed / retract_dur).clamp(0.0, 1.0);
+                let tip_2d = h.last_pos.lerp(arm_2d, t);
+                let gy = height_at(tip_2d);
+                let tip_3d = Vec3::new(tip_2d.x, gy + 1.12, tip_2d.y);
+                draw_hook_chain(arm_3d, tip_3d);
+                proj_meshes.draw(
+                    ProjectileVisual::RustHook,
+                    tip_2d,
+                    gy,
+                    h.facing,
+                    now,
+                    shader,
+                    mat,
+                );
+            }
+        }
+        self.hooks.retain(|h| h.seen_this_frame || h.retract_elapsed < retract_dur);
     }
 
     pub fn push_ping(&mut self, pos: Vec2, kind: PingKind, sender: String) {
@@ -378,6 +549,7 @@ impl CombatVfx {
                         StatusPopupKind::Silence => (loc.cc_silenced, Color::rgb(206, 146, 255)),
                         StatusPopupKind::Marked => (loc.cc_marked, Color::rgb(255, 212, 92)),
                         StatusPopupKind::WallSlam => (loc.cc_wall_slam, Color::rgb(255, 112, 72)),
+                        StatusPopupKind::Taunt => (loc.cc_taunted, Color::rgb(255, 138, 76)),
                     };
                     self.texts.push(FloatingText {
                         world_pos: pos,
@@ -466,6 +638,7 @@ impl CombatVfx {
                 ZoneVisual::MongoTempest => Color::rgba(255, 206, 86, alpha),
                 ZoneVisual::FrostBurst => Color::rgba(116, 214, 255, alpha),
                 ZoneVisual::RelicHeal => Color::rgba(92, 242, 142, alpha),
+                ZoneVisual::StaticBurst => Color::rgba(232, 186, 82, alpha),
             };
             draw_ground_ring(b.pos, 0.08, (r - 0.35).max(0.05), r, col);
             draw_ground_disc(b.pos, 0.07, r, Color::rgba(col.r, col.g, col.b, alpha / 4));
@@ -589,6 +762,7 @@ pub fn draw_ground_zone(pos: Vec2, radius: f32, progress: f32, visual: ZoneVisua
         ZoneVisual::MongoTempest => Color::rgba(255, 208, 86, 165),
         ZoneVisual::FrostBurst => Color::rgba(104, 206, 255, 175),
         ZoneVisual::RelicHeal => Color::rgba(82, 236, 136, 185),
+        ZoneVisual::StaticBurst => Color::rgba(232, 178, 74, 175),
     };
     draw_ground_ring(pos, 0.06, radius - 0.14, radius, base_col);
     draw_ground_disc(

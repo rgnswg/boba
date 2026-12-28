@@ -59,8 +59,18 @@ impl World {
                 continue;
             }
 
-            // 2. Attack-Move auto-acquisition (Attack-Move on Cursor vs Classic Nearest to Champion!)
+            // 2. Taunt override & Attack-Move auto-acquisition
             let mut target_id = u.attack_target;
+            let taunt_target = if u.status.contains(StatusFlags::TAUNTED) {
+                u.buffs
+                    .taunt_source()
+                    .filter(|&tid| self.units.get(tid).is_some_and(|t| t.alive))
+            } else {
+                None
+            };
+            if let Some(taunter) = taunt_target {
+                target_id = Some(taunter);
+            }
             if target_id.is_none() {
                 if let Some((dest, on_cursor)) = u.attack_move_dest {
                     let scan_r = u.stats.attack_range + 2.5;
@@ -278,6 +288,16 @@ impl World {
                     damage += bonus;
                     self.units[attacker].buffs.remove_kind(BuffKind::WalldoEmpowerQ);
                     self.apply_cc_or_buff(target, BuffKind::Stun, Some(attacker), 0.75, 1, 1, 0.0);
+                }
+            }
+            UnitKind::Champion(ChampionId::Catcho) => {
+                if self.units[attacker].buffs.has(BuffKind::CatchoPistonE) {
+                    let bonus = self.units[attacker].buffs.value(BuffKind::CatchoPistonE)
+                        + self.units[attacker].stats.ad * 0.50;
+                    damage += bonus;
+                    self.units[attacker].buffs.remove_kind(BuffKind::CatchoPistonE);
+                    self.apply_cc_or_buff(target, BuffKind::Airborne, Some(attacker), 0.85, 1, 1, 0.0);
+                    crate::champions::catcho::try_trigger_scrap_shield(self, attacker, target);
                 }
             }
             UnitKind::Turret { is_nexus_turret } => {
@@ -598,6 +618,57 @@ impl World {
                     radius: splash_radius,
                     visual: ZoneVisual::FrostBurst,
                 });
+            }
+            ProjectileEffect::CatchoHook {
+                damage,
+                stun_duration,
+            } => {
+                self.queue_damage(DamageRequest {
+                    source: owner,
+                    target,
+                    raw_amount: damage,
+                    dmg_type: DamageType::Magic,
+                    is_basic_attack: false,
+                    is_crit: false,
+                });
+                self.apply_cc_or_buff(target, BuffKind::Stun, Some(owner), stun_duration, 1, 1, 0.0);
+                // Pull the hooked enemy right in front of Catch-o!
+                if let (Some(c), Some(t)) = (self.units.get(owner), self.units.get(target)) {
+                    if !t.kind.is_structure() && !t.status.contains(StatusFlags::UNSTOPPABLE) {
+                        let start = t.pos;
+                        let from_c = (start - c.pos).normalize_or_zero();
+                        let offset = if from_c.length_squared() > 0.0 {
+                            from_c * (c.radius + t.radius + 0.35)
+                        } else {
+                            Vec2::from_angle(c.facing) * (c.radius + t.radius + 0.35)
+                        };
+                        let dest = self.map.resolve_wall_collision(c.pos + offset, t.radius);
+                        let pull_dist = start.distance(dest);
+                        if pull_dist > 0.25 {
+                            let speed = 26.0;
+                            let dur = (pull_dist / speed).max(0.08);
+                            if let Some(tm) = self.units.get_mut(target) {
+                                tm.path.clear();
+                                tm.path_index = 0;
+                                tm.cast_state = None;
+                                tm.forced_move = Some(crate::spells::ForcedMove {
+                                    kind: crate::spells::ForcedMoveKind::Knockback,
+                                    start,
+                                    dest,
+                                    speed,
+                                    elapsed: 0.0,
+                                    duration: dur,
+                                    arc_height: 0.35,
+                                    can_cross_walls: true,
+                                    follow_target: None,
+                                    source: Some(owner),
+                                    on_complete: crate::spells::ForcedMoveArrival::None,
+                                });
+                            }
+                        }
+                    }
+                }
+                crate::champions::catcho::try_trigger_scrap_shield(self, owner, target);
             }
             ProjectileEffect::GenericSpell { damage, dmg_type } => {
                 self.queue_damage(DamageRequest {

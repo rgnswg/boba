@@ -1093,3 +1093,56 @@
             world.units[walldo].radius
         );
     }
+
+    #[test]
+    fn catcho_full_combo_q_hook_w_taunt_e_airborne_r_shield_break() {
+        let mut world = World::new(GameMap::aram_bridge());
+        let catcho = world.spawn_champion(ChampionId::Catcho, Team::Blue, Vec2::new(-4.5, 0.0));
+        let enemy = world.spawn_champion(ChampionId::Kitena, Team::Red, Vec2::new(4.5, 0.0));
+        let start_dist = world.units[catcho].pos.distance(world.units[enemy].pos);
+
+        // Q Hook pulls enemy right in front of Catch-o and triggers Passive Scrap Shield!
+        assert!(world.order_cast_spell(catcho, SpellSlot::Q, world.units[enemy].pos, None));
+        for _ in 0..55 {
+            world.step(FIXED_DT);
+        }
+        let pulled_dist = world.units[catcho].pos.distance(world.units[enemy].pos);
+        assert!(
+            pulled_dist < start_dist * 0.45,
+            "Catch-o Q should pull target in front of him: start={start_dist}, pulled={pulled_dist}"
+        );
+        assert!(
+            world.units[catcho].shields.total() > 100.0,
+            "Catch-o Passive should grant Scrap Shield on champion hook"
+        );
+
+        // W Scrap Bait point-and-click Taunts enemy and locks out spells
+        assert!(world.order_cast_spell(catcho, SpellSlot::W, world.units[enemy].pos, Some(enemy)));
+        for _ in 0..10 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[enemy].status.contains(StatusFlags::TAUNTED));
+        assert!(!world.units[enemy].status.can_cast_spell(false));
+
+        // E Piston Slam empowers next basic attack to knock target Airborne
+        assert!(world.order_cast_spell(catcho, SpellSlot::E, world.units[enemy].pos, None));
+        world.order_attack_unit(catcho, enemy);
+        for _ in 0..30 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[enemy].status.contains(StatusFlags::AIRBORNE));
+
+        // R Static Overdrive shatters enemy shields and Silences in AoE
+        world.units[enemy]
+            .shields
+            .add(crate::buffs::ShieldKind::All, 250.0, 5.0);
+        assert!(world.order_cast_spell(catcho, SpellSlot::R, world.units[catcho].pos, None));
+        for _ in 0..15 {
+            world.step(FIXED_DT);
+        }
+        assert!(
+            world.units[enemy].shields.total() < 1.0,
+            "Catch-o R should shatter enemy shields"
+        );
+        assert!(world.units[enemy].status.contains(StatusFlags::SILENCED));
+    }

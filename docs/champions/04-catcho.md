@@ -1,6 +1,6 @@
 # Catch-o (ex-Krag) -- El Enganchador / The Rust Catcher
 
-- **ID / Estado**: `ChampionId::Krag` -> renombrar a `Catcho` (`2`) | `En Diseno (Rig 3D + Stats Base implementados)`
+- **ID / Estado**: `ChampionId::Catcho` (`2`) | `Implementado (Kit Completo + Rig 3D Automaton)`
 - **Rol Principal / Secundario**: `Catcher` / `Tank`
 - **Recurso**: `Mana` (`320` max)
 - **Estilo de Ataque**: `Melee` (`1.25m`) -- Arma: `CleaverHook` (brazo/garra mecanica con cadena)
@@ -9,9 +9,9 @@
 ---
 
 ## 1. Fantasia, Tono Meta/OSRS y Silueta Visual
-- **Fantasia en 1 frase**: Automaton rustico de taller con brazo de gancho que te arrastra de un tiron al medio de su equipo y te obliga a pelearle.
-- **Guino / Tono Meta**: Juego de palabras con **"Cacho"** (nombre argentino) + *Catch*. Estetica **medio robotica / golem mecanico artesanal** (hierro remachado, engranajes, ojos luminosos tipo linterna), evitando que sea una copia obvia de Blitzcrank (menos robot brillante amarillo, mas constructo pesado de herreria/chatarra OSRS).
-- **Silueta y Paleta**: `height_scale: 1.12`, `body_width: 1.14`, hierro verdoso/oxidado (`[88, 112, 74]`) con acento cobre/oxido (`[188, 92, 54]`), torso cuadrado de caldera y brazo-gancho asimetrico.
+- **Fantasia en 1 frase**: Robot beisbolista petiso, regordete y cuadradoso (catcher de acero cepillado con gorra hacia atras y guante gigante de beisbol) que te engancha y te obliga a pelearle.
+- **Guino / Tono Meta**: Juego de palabras triple: **"Cacho"** (nombre argentino) + *Catch* (gancho) + *Catcher* (receptor de beisbol). Acero limpio/cromado con pechera azul marino y roja, gorra puesta al reves y guante de cuero gigante — cero oxido amarillo, cero clon de Blitzcrank.
+- **Silueta y Paleta**: `height_scale: 0.90`, `body_width: 1.24`, acero cepillado (`[174, 184, 196]`) con azul marino (`[52, 74, 114]`) y rojo beisbol (`[198, 56, 52]`), cabeza cuadrada con visor celeste y gorra hacia atras, guante gigante de beisbol en la izquierda y garra mecanica en la derecha.
 - **Voz Generativa (Murmullo)**: Registro muy grave, gutural y ligeramente metalico (`F0 = 82 Hz`).
 
 ---
@@ -30,22 +30,26 @@
 
 ---
 
-## 3. Kit de Habilidades (En Diseno)
+## 3. Kit de Habilidades (Implementado)
 
-### [P] Pasiva -- [Por definir]
-- **Idea / Mecanica**: Escudo de chatarra o sobrecarga de engranajes al inmovilizar a un campeon enemigo.
+### [P] Pasiva -- Chatarra Remachada / Scrap Plating
+- **Efecto**: Al inmovilizar a un campeon enemigo (`Q`, `W` o `E`), Catch-o obtiene un escudo de chatarra (`85 + 8% Vida Max` por `3.2s`, enfriamiento interno de `6.0s`).
 
-### [Q] -- Gancho / Hook
-- **Idea / Mecanica**: Proyectil lineal largo estilo Blitzcrank: al impactar al primer enemigo (minion o campeon), lo **arrastra completamente** hasta justo enfrente de Catch-o e inflige dano + micro-stun.
+### [Q] -- Gancho de Taller / Rust Hook
+- **Stats**: `65 Mana` | `11.0s CD` | `0.16s` cast | `13.5m` alcance | `Line`
+- **Efecto**: Lanza un gancho mecanico (`vel 25.0`) que inflige `85 + 75% AD` (`Magic`), aplica `0.55s Stun` y **arrastra completamente** al primer enemigo golpeado justo enfrente de Catch-o.
 
-### [W] -- Cebo / Taunt Point-and-Click
-- **Idea / Mecanica**: Habilidad *point-and-click* a corto/medio alcance que lanza un cebo/provocacion y **tauntea** (`Taunt`) al objetivo enemigo, obligandolo a caminar/atacar a Catch-o (ideal para asegurar el combo tras `Q` o cortar escapes).
+### [W] -- Cebo de Chatarra / Scrap Bait
+- **Stats**: `50 Mana` | `9.5s CD` | `0.08s` cast | `5.5m` alcance | `EnemyUnit` (point-and-click)
+- **Efecto**: Inflige `50 + 40% AD` (`Magic`) y **Provoca (`Taunt`)** al objetivo enemigo durante `1.35s`, obligandolo a caminar y atacar basicamente a Catch-o sin poder lanzar habilidades.
 
-### [E] -- [Por definir]
-- **Idea / Mecanica**: *(Sugerencia: impulso de vapor / velocidad de movimiento corta para acomodar el angulo de `Q`, o golpe de piston que levanta `Airborne` al objetivo enganchado.)*
+### [E] -- Golpe de Piston / Piston Slam
+- **Stats**: `40 Mana` | `7.0s CD` | `0.0s` cast | `Self` (reseteo de ataque basico)
+- **Efecto**: Reinicia el ataque basico y potencia el siguiente golpe (`4.5s`) para infligir `+55 + 50% AD` (`Physical`) extra y levantar **Por los Aires (`Airborne`)** durante `0.85s`.
 
-### [R] Definitiva -- [Por definir]
-- **Idea / Mecanica**: *(Sugerencia: descarga electromagnetica / estallido de chatarra en area alrededor de Catch-o que silencia brevemente y rompe escudos.)*
+### [R] Definitiva -- Cortocircuito / Static Overdrive
+- **Stats**: `90 Mana` | `34.0s CD` | `0.15s` cast | `5.2m` radio | `SelfCircle`
+- **Efecto**: Estallido electromagnetico alrededor de Catch-o que **rompe escudos enemigos**, inflige `160 + 70% AP + 60% AD` (`Magic`) y **Silencia (`Silence`)** durante `1.25s`.
 
 ---
 

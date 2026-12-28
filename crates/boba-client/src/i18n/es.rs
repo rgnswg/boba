@@ -166,6 +166,7 @@ pub static ES: Locale = Locale {
     cc_slowed: "RALENTIZADO",
     cc_marked: "MARCADO",
     cc_wall_slam: "IMPACTO MURO!",
+    cc_taunted: "PROVOCADO",
     popup_slain: "ELIMINADO",
     popup_structure_destroyed: "ESTRUCTURA DESTRUIDA!",
 
@@ -281,13 +282,29 @@ pub static ES: Locale = Locale {
         // 2: Catch-o
         ChampionLocale {
             title: "El Enganchador",
-            passive_name: "Chatarra Activa",
-            passive_desc: "Campeón en vista previa - kit completo Q/W/E/R en Etapa 5.",
+            passive_name: "Chatarra Remachada",
+            passive_desc: "Inmovilizar a un campeón enemigo otorga un escudo de chatarra (85 + 8% Vida Máx por 3.2s, 6s CD).",
             spells: [
-                SpellLocale { name: "Hacha Arrojadiza", short_desc: "Proyectil de vista previa.", detail_desc: "70 + 50% AD daño mágico (vista previa)." },
-                SpellLocale { name: "Rugido Dharok", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
-                SpellLocale { name: "Gancho", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
-                SpellLocale { name: "Ejecución", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
+                SpellLocale {
+                    name: "Gancho de Taller",
+                    short_desc: "Lanza un gancho de hierro que arrastra al primer enemigo golpeado frente a Catch-o.",
+                    detail_desc: "13.5m alcance. 85 + 75% AD daño mágico, atrae al objetivo y Aturde 0.55s.",
+                },
+                SpellLocale {
+                    name: "Cebo de Chatarra",
+                    short_desc: "Provoca (Taunt) a un enemigo para obligarlo a caminar y atacar a Catch-o.",
+                    detail_desc: "5.5m alcance. 50 + 40% AD daño mágico y Provoca durante 1.35s.",
+                },
+                SpellLocale {
+                    name: "Golpe de Pistón",
+                    short_desc: "Reinicia el ataque básico y potencia el próximo golpe para levantar Por los Aires.",
+                    detail_desc: "+55 + 50% AD daño físico extra y lanza Por los Aires durante 0.85s.",
+                },
+                SpellLocale {
+                    name: "Cortocircuito",
+                    short_desc: "Descarga electromagnética en área que rompe escudos y Silencia a los enemigos.",
+                    detail_desc: "5.2m radio. Destruye escudos, 160 + 70% AP + 60% AD daño mágico + 1.25s Silencio.",
+                },
             ],
         },
         // 3: Kitena

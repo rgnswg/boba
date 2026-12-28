@@ -39,8 +39,8 @@ impl Drop for ChampionRigMeshes {
 }
 
 pub struct ChampionMeshLibrary {
-    blue: [ChampionRigMeshes; 10],
-    red: [ChampionRigMeshes; 10],
+    blue: Vec<ChampionRigMeshes>,
+    red: Vec<ChampionRigMeshes>,
     dummy: Mesh,
     // 4 OSRS minion archetypes per team: [Melee, Caster, Cannon, Super]
     minions_blue: [Mesh; 4],
@@ -49,8 +49,14 @@ pub struct ChampionMeshLibrary {
 
 impl ChampionMeshLibrary {
     pub fn build_all() -> Self {
-        let blue = std::array::from_fn(|i| build_osrs_rig(ChampionId::ALL[i], Team::Blue));
-        let red = std::array::from_fn(|i| build_osrs_rig(ChampionId::ALL[i], Team::Red));
+        let blue = ChampionId::ALL
+            .iter()
+            .map(|&c| build_osrs_rig(c, Team::Blue))
+            .collect();
+        let red = ChampionId::ALL
+            .iter()
+            .map(|&c| build_osrs_rig(c, Team::Red))
+            .collect();
         let dummy = build_osrs_dummy();
         let kinds = [
             UnitKind::MinionMelee,

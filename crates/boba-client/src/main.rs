@@ -601,6 +601,7 @@ fn main() {
                             server_name,
                             fill_bots,
                             options,
+                            rules: boba_sim::MatchRules::ARAM_3V3,
                             host_token: Some(settings.client_token),
                             surrender_after_secs: boba_server::SURRENDER_AFTER_SECS,
                         };

@@ -1,0 +1,998 @@
+use super::ai::build_death_recap;
+use super::*;
+
+impl World {
+    pub(super) fn step_basic_attacks(&mut self, dt: f32) {
+        self.unit_ids_scratch.clear();
+        self.unit_ids_scratch.extend(self.units.keys());
+        for i in 0..self.unit_ids_scratch.len() {
+            let id = self.unit_ids_scratch[i];
+            let Some(u) = self.units.get(id) else { continue };
+            if !u.alive || u.forced_move.is_some() || u.cast_state.is_some() {
+                continue;
+            }
+            if !u.status.can_basic_attack() {
+                if let Some(me) = self.units.get_mut(id) {
+                    me.windup_remaining = 0.0;
+                    me.windup_target = None;
+                }
+                continue;
+            }
+
+            // 1. If currently in AttackWindup, advance timer and fire when ready!
+            if u.windup_remaining > 0.0 {
+                let target_id = u.windup_target;
+                let is_turret = matches!(u.kind, UnitKind::Turret { .. });
+                let my_pos = u.pos;
+                let target_valid = target_id.is_some_and(|tid| {
+                    self.units.get(tid).is_some_and(|t| {
+                        let in_tether = !is_turret || t.pos.distance(my_pos) <= TURRET_RANGE + t.radius;
+                        t.alive && !t.status.contains(StatusFlags::UNTARGETABLE) && in_tether
+                    })
+                });
+                if !target_valid {
+                    if let Some(me) = self.units.get_mut(id) {
+                        me.windup_remaining = 0.0;
+                        me.windup_target = None;
+                    }
+                    continue;
+                }
+
+                let mut fired = false;
+                if let Some(me) = self.units.get_mut(id) {
+                    me.windup_remaining -= dt;
+                    if me.windup_remaining <= 0.0 {
+                        me.windup_remaining = 0.0;
+                        me.windup_target = None;
+                        let remaining_cd = (me.stats.attack_period() - me.windup_duration).max(0.05);
+                        me.attack_cooldown = remaining_cd;
+                        me.swing_visual_timer = 0.16;
+                        me.no_hit_timer = 0.0;
+                        fired = true;
+                    }
+                }
+                if fired {
+                    if let Some(tid) = target_id {
+                        self.fire_basic_attack(id, tid);
+                    }
+                }
+                continue;
+            }
+
+            // 2. Attack-Move auto-acquisition (Attack-Move on Cursor vs Classic Nearest to Champion!)
+            let mut target_id = u.attack_target;
+            if target_id.is_none() {
+                if let Some((dest, on_cursor)) = u.attack_move_dest {
+                    let scan_r = u.stats.attack_range + 2.5;
+                    let my_pos = u.pos;
+                    let my_team = u.team;
+                    let enemies = self.query_enemies_in_radius(my_pos, scan_r, my_team);
+                    let anchor = if on_cursor { dest } else { my_pos };
+                    target_id = enemies.into_iter().min_by(|&a, &b| {
+                        self.units[a]
+                            .pos
+                            .distance_squared(anchor)
+                            .total_cmp(&self.units[b].pos.distance_squared(anchor))
+                    });
+                    if target_id.is_some() {
+                        self.units[id].attack_target = target_id;
+                    }
+                }
+            }
+
+            let Some(tid) = target_id else { continue };
+            let Some(target) = self.units.get(tid) else {
+                self.units[id].attack_target = None;
+                continue;
+            };
+            if !target.alive
+                || target.structure_invulnerable
+                || target.status.contains(StatusFlags::UNTARGETABLE)
+            {
+                self.units[id].attack_target = None;
+                continue;
+            }
+
+            let my_pos = self.units[id].pos;
+            let my_kind = self.units[id].kind;
+            let my_team = self.units[id].team;
+            let my_slot = self.units[id].formation_slot;
+            let target_pos = target.pos;
+            let target_r = target.radius;
+            // Unified range formula: turrets measure center-to-edge (`TURRET_RANGE + target.radius`),
+            // matching `is_valid_turret_target`, Call-for-Help, and visual practice rings!
+            let edge_range = if matches!(my_kind, UnitKind::Turret { .. }) {
+                TURRET_RANGE + target_r
+            } else {
+                self.units[id].stats.attack_range + self.units[id].radius + target_r
+            };
+            let dist = my_pos.distance(target_pos);
+
+            // Lane basis for structured minion concave & backline arc
+            let lane_fwd = if my_team == Team::Blue {
+                Vec2::new(1.0, 1.0).normalize()
+            } else {
+                Vec2::new(-1.0, -1.0).normalize()
+            };
+            let lane_perp = Vec2::new(-lane_fwd.y, lane_fwd.x);
+
+            if dist <= edge_range {
+                // In range: check if a ranged minion is crowded on top of an allied caster between shots
+                let mut lateral_step: Option<Vec2> = None;
+                if matches!(my_kind, UnitKind::MinionCaster | UnitKind::MinionCannon)
+                    && self.units[id].attack_cooldown > 0.12
+                    && self.units[id].repath_timer <= 0.0
+                {
+                    let crowded = self.units.iter().any(|(oid, o)| {
+                        oid != id
+                            && o.alive
+                            && o.team == my_team
+                            && matches!(o.kind, UnitKind::MinionCaster | UnitKind::MinionCannon)
+                            && o.pos.distance_squared(my_pos) < (1.45_f32).powi(2)
+                    });
+                    if crowded {
+                        // Slide softly toward our assigned backline slot (-1 / 0 / +1) while staying in range!
+                        let cur_lat = my_pos.dot(lane_perp);
+                        let desired_lat = (my_slot as f32) * 2.15;
+                        let shift = (desired_lat - cur_lat).clamp(-1.4, 1.4);
+                        let cand = my_pos + lane_perp * shift;
+                        if shift.abs() > 0.18
+                            && cand.distance(target_pos) <= edge_range * 0.98
+                            && self.map.is_world_walkable(cand)
+                        {
+                            lateral_step = Some(cand);
+                        }
+                    }
+                }
+
+                if let Some(step_pt) = lateral_step {
+                    let me = &mut self.units[id];
+                    me.path.clear();
+                    me.path.push(step_pt);
+                    me.path_index = 0;
+                    me.repath_timer = 0.28;
+                } else if let Some(me) = self.units.get_mut(id) {
+                    me.path.clear();
+                    me.path_index = 0;
+                    let dir = target_pos - me.pos;
+                    if dir.length_squared() > 1e-6 {
+                        me.facing = dir.y.atan2(dir.x);
+                    }
+                    if me.attack_cooldown <= 0.0 {
+                        let windup = me.stats.windup_duration();
+                        me.windup_duration = windup;
+                        me.windup_remaining = windup;
+                        me.windup_target = Some(tid);
+                        me.no_hit_timer = 0.0;
+                    }
+                }
+            } else {
+                if my_kind.is_minion() {
+                    self.units[id].no_hit_timer += dt;
+                }
+                if self.units[id].status.can_move() && self.units[id].repath_timer <= 0.0 {
+                    // Concave surround slot for melee minions & spaced backline arc for casters!
+                    let chase_goal = if my_kind.is_minion() {
+                        if matches!(my_kind, UnitKind::MinionCaster | UnitKind::MinionCannon) {
+                            let ideal = target_pos - lane_fwd * (edge_range * 0.86)
+                                + lane_perp * (my_slot as f32 * 2.15);
+                            if self.map.is_world_walkable(ideal) {
+                                ideal
+                            } else {
+                                target_pos
+                            }
+                        } else {
+                            // Melee concave arc around the enemy toward our base side (+/- 42 deg by slot)
+                            let back_ang = (-lane_fwd).y.atan2((-lane_fwd).x);
+                            let arc_ang = back_ang + (my_slot as f32) * 0.72;
+                            let slot_r = (edge_range * 0.86).max(self.units[id].radius + target_r + 0.12);
+                            let ideal = target_pos + Vec2::from_angle(arc_ang) * slot_r;
+                            if self.map.is_world_walkable(ideal) {
+                                ideal
+                            } else {
+                                target_pos
+                            }
+                        }
+                    } else {
+                        target_pos
+                    };
+
+                    let direct = has_line_of_sight(&self.map, my_pos, chase_goal);
+                    if direct {
+                        let me = &mut self.units[id];
+                        me.path.clear();
+                        me.path.push(chase_goal);
+                        me.path_index = 0;
+                        me.repath_timer = 0.10;
+                    } else {
+                        let mut path = std::mem::take(&mut self.units[id].path);
+                        self.pathfinder
+                            .find_path(&self.map, my_pos, chase_goal, &mut path);
+                        let me = &mut self.units[id];
+                        me.path = path;
+                        me.path_index = 0;
+                        me.repath_timer = 0.22;
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn fire_basic_attack(&mut self, attacker: UnitId, target: UnitId) {
+        let (mut damage, crit_chance, kind, origin, has_valkor_q, has_sylva_q, target_frosted) = {
+            let Some(u) = self.units.get(attacker) else { return };
+            let Some(t) = self.units.get(target) else { return };
+            if !t.alive {
+                return;
+            }
+            (
+                u.stats.ad,
+                u.stats.crit_chance,
+                u.kind,
+                u.pos,
+                u.buffs.has(BuffKind::ValkorEmpowerQ),
+                u.buffs.has(BuffKind::SylvaFocusActive),
+                t.buffs.has(BuffKind::SylvaFrost),
+            )
+        };
+
+        let is_crit = crit_chance > 0.0 && self.next_rand_f32() < crit_chance;
+        if is_crit {
+            damage *= 1.75;
+        }
+
+        // LoL AP-to-Structure conversion: mages deal `base_ad + max(bonus_ad, 60% AP)` to turrets/inhibs/nexus!
+        if kind.is_champion() && self.units[target].kind.is_structure() {
+            let u = &self.units[attacker];
+            let base_ad = u.base_stats.ad;
+            let bonus_ad = (u.stats.ad - base_ad).max(0.0);
+            damage = base_ad + bonus_ad.max(u.stats.ap * 0.60);
+        }
+
+        // Champion-specific On-Attack / Passive hooks
+        match kind {
+            UnitKind::Champion(ChampionId::Mongo) => {
+                if let Some(me) = self.units.get_mut(attacker) {
+                    if me.buffs.consume_stack(BuffKind::MongoFlurry) {
+                        me.mana = (me.mana + 18.0).min(me.stats.max_mana);
+                        me.spells.passive_stacks = me.buffs.stacks(BuffKind::MongoFlurry);
+                    }
+                }
+            }
+            UnitKind::Champion(ChampionId::Sylva) => {
+                if target_frosted {
+                    damage *= 1.15; // Passive: +15% damage vs Frosted targets!
+                }
+                if has_sylva_q {
+                    damage += self.units[attacker].stats.ad * 0.18;
+                } else if let Some(me) = self.units.get_mut(attacker) {
+                    me.buffs
+                        .apply(BuffKind::SylvaFocusStacks, Some(attacker), 5.0, 1, 4, 1.0, 0.0);
+                    me.spells.passive_stacks = me.buffs.stacks(BuffKind::SylvaFocusStacks);
+                }
+            }
+            UnitKind::Champion(ChampionId::Valkor) => {
+                if has_valkor_q {
+                    let bonus = self.units[attacker].buffs.value(BuffKind::ValkorEmpowerQ)
+                        + self.units[attacker].stats.ad * 0.35;
+                    damage += bonus;
+                    self.units[attacker].buffs.remove_kind(BuffKind::ValkorEmpowerQ);
+                    self.apply_cc_or_buff(target, BuffKind::Stun, Some(attacker), 0.75, 1, 1, 0.0);
+                }
+            }
+            UnitKind::Turret { is_nexus_turret } => {
+                let target_kind = self.units[target].kind;
+                if target_kind.is_champion() {
+                    // LoL Warming Up: +40% per shot on champions (max +120% = 220%), persists across
+                    // target switches during dives and cools after 5.0s without hitting a champion!
+                    let r = self.units[attacker].turret_ramp.min(3);
+                    self.units[attacker].turret_ramp = (r + 1).min(3);
+                    self.units[attacker].turret_heat_timer = TURRET_HEAT_DECAY_SECS;
+                    damage *= 1.0 + (r as f32) * 0.40;
+                } else if target_kind.is_minion() {
+                    // LoL calibrated % Max HP turret damage for crisp under-tower last-hitting:
+                    // Melee = 45% (2 shots + 1 auto), Caster = 70% (1 auto + 1 shot + 1 auto),
+                    // Cannon = 14% Outer / 11% Nexus, Super = 5%!
+                    let pct = match target_kind {
+                        UnitKind::MinionMelee => 0.45,
+                        UnitKind::MinionCaster => 0.70,
+                        UnitKind::MinionCannon => if is_nexus_turret { 0.11 } else { 0.14 },
+                        UnitKind::MinionSuper => 0.05,
+                        _ => 0.45,
+                    };
+                    let t_max_hp = self.units[target].max_hp();
+                    let t_armor = self.units[target].stats.armor;
+                    let mult = resistance_multiplier(t_armor).max(0.01);
+                    damage = (t_max_hp * pct) / mult;
+                }
+            }
+            _ => {}
+        }
+
+        let proj_spec = match kind {
+            UnitKind::Champion(c) => c.meta().attack_projectile,
+            UnitKind::Turret { .. } => Some((24.0, ProjectileVisual::TurretShot)),
+            UnitKind::MinionCaster | UnitKind::MinionCannon => {
+                Some((19.0, ProjectileVisual::MinionBolt))
+            }
+            _ => None,
+        };
+
+        if let Some((speed, visual)) = proj_spec {
+            let frost_slow = if kind == UnitKind::Champion(ChampionId::Sylva) {
+                0.18
+            } else {
+                0.0
+            };
+            self.spawn_homing_projectile(
+                attacker,
+                target,
+                origin,
+                speed,
+                visual,
+                ProjectileEffect::BasicAttack {
+                    damage,
+                    is_crit,
+                    frost_slow,
+                },
+            );
+        } else {
+            // Instant melee impact
+            self.queue_damage(DamageRequest {
+                source: attacker,
+                target,
+                raw_amount: damage,
+                dmg_type: DamageType::Physical,
+                is_basic_attack: true,
+                is_crit,
+            });
+        }
+    }
+
+
+    pub(super) fn step_projectiles(&mut self, dt: f32) {
+        self.proj_ids_scratch.clear();
+        self.proj_ids_scratch.extend(self.projectiles.keys());
+        self.proj_remove_scratch.clear();
+
+        for pi in 0..self.proj_ids_scratch.len() {
+            let pid = self.proj_ids_scratch[pi];
+            let Some(p) = self.projectiles.get(pid) else { continue };
+            let owner = p.owner;
+            let team = p.team;
+            let speed = p.speed;
+            let radius = p.radius;
+            let filter = p.filter;
+            let effect = p.effect;
+            let group_id = p.group_id;
+
+            match p.kind {
+                ProjectileKind::Homing { target } => {
+                    // Clutch Fizzle (LoL rule): if a turret is destroyed mid-flight, its shot dissipates!
+                    if p.visual == ProjectileVisual::TurretShot
+                        && !self.units.get(owner).is_some_and(|o| o.alive)
+                    {
+                        self.proj_remove_scratch.push(pid);
+                        continue;
+                    }
+                    let Some(t) = self.units.get(target) else {
+                        self.proj_remove_scratch.push(pid);
+                        continue;
+                    };
+                    if !t.alive || t.status.contains(StatusFlags::UNTARGETABLE) {
+                        self.proj_remove_scratch.push(pid);
+                        continue;
+                    }
+                    let tpos = t.pos;
+                    let tr = t.radius;
+                    let cur = self.projectiles[pid].pos;
+                    let diff = tpos - cur;
+                    let dist = diff.length();
+                    let step = speed * dt;
+                    if dist <= step + tr * 0.65 {
+                        self.apply_projectile_effect(owner, target, tpos, 0.0, effect);
+                        self.proj_remove_scratch.push(pid);
+                    } else {
+                        self.projectiles[pid].pos = cur + (diff / dist) * step;
+                    }
+                }
+                ProjectileKind::Linear {
+                    dir,
+                    max_range,
+                    traveled,
+                } => {
+                    let step = speed * dt;
+                    let next_pos = self.projectiles[pid].pos + dir * step;
+                    let next_traveled = traveled + step;
+
+                    // Query candidate victims in SpatialHash
+                    self.spatial
+                        .query_radius(next_pos, radius, &mut self.query_scratch);
+                    let mut hit_victim: Option<UnitId> = None;
+                    for &cand in &self.query_scratch {
+                        if cand == owner {
+                            continue;
+                        }
+                        if self.projectiles[pid].hit_targets.contains(&cand) {
+                            continue;
+                        }
+                        if group_id != 0 && self.group_hits.contains(&(group_id, cand)) {
+                            continue;
+                        }
+                        let Some(cu) = self.units.get(cand) else { continue };
+                        if !cu.alive
+                            || cu.team == team
+                            || cu.structure_invulnerable
+                            || cu.kind.is_structure()
+                            || cu.status.contains(StatusFlags::UNTARGETABLE)
+                        {
+                            continue;
+                        }
+                        if filter == ProjectileHitFilter::EnemyChampions
+                            && !matches!(cu.kind, UnitKind::Champion(_) | UnitKind::Dummy)
+                        {
+                            continue;
+                        }
+                        hit_victim = Some(cand);
+                        break;
+                    }
+
+                    if let Some(vid) = hit_victim {
+                        self.projectiles[pid].hit_targets.push(vid);
+                        if group_id != 0 {
+                            self.group_hits.push((group_id, vid));
+                        }
+                        self.apply_projectile_effect(owner, vid, next_pos, next_traveled, effect);
+                        if self.projectiles[pid].pierce_left == 0 {
+                            self.proj_remove_scratch.push(pid);
+                            continue;
+                        } else {
+                            self.projectiles[pid].pierce_left -= 1;
+                        }
+                    }
+
+                    if next_traveled >= max_range {
+                        self.proj_remove_scratch.push(pid);
+                    } else {
+                        let pr = &mut self.projectiles[pid];
+                        pr.pos = next_pos;
+                        pr.kind = ProjectileKind::Linear {
+                            dir,
+                            max_range,
+                            traveled: next_traveled,
+                        };
+                    }
+                }
+            }
+        }
+
+        for ri in 0..self.proj_remove_scratch.len() {
+            self.projectiles.remove(self.proj_remove_scratch[ri]);
+        }
+
+        // Prune group_hits once no active projectile references that group_id
+        if !self.group_hits.is_empty() {
+            self.group_hits.retain(|&(gid, _)| {
+                self.projectiles.values().any(|p| p.group_id == gid)
+            });
+        }
+    }
+
+    fn apply_projectile_effect(
+        &mut self,
+        owner: UnitId,
+        target: UnitId,
+        hit_pos: Vec2,
+        traveled: f32,
+        effect: ProjectileEffect,
+    ) {
+        match effect {
+            ProjectileEffect::BasicAttack {
+                damage,
+                is_crit,
+                frost_slow,
+            } => {
+                self.queue_damage(DamageRequest {
+                    source: owner,
+                    target,
+                    raw_amount: damage,
+                    dmg_type: DamageType::Physical,
+                    is_basic_attack: true,
+                    is_crit,
+                });
+                if frost_slow > 0.0 {
+                    self.apply_cc_or_buff(
+                        target,
+                        BuffKind::SylvaFrost,
+                        Some(owner),
+                        2.0,
+                        1,
+                        1,
+                        frost_slow,
+                    );
+                }
+            }
+            ProjectileEffect::MongoSonicWave { damage } => {
+                self.queue_damage(DamageRequest {
+                    source: owner,
+                    target,
+                    raw_amount: damage,
+                    dmg_type: DamageType::Physical,
+                    is_basic_attack: false,
+                    is_crit: false,
+                });
+                self.apply_cc_or_buff(
+                    target,
+                    BuffKind::MongoQMark,
+                    Some(owner),
+                    3.5,
+                    1,
+                    1,
+                    1.0,
+                );
+                // Unlock Mongo Q2 recast window!
+                if let Some(me) = self.units.get_mut(owner) {
+                    me.spells.slots[SpellSlot::Q.index()].recast_timer = 3.5;
+                    me.spells.slots[SpellSlot::Q.index()].recast_target = Some(target);
+                }
+            }
+            ProjectileEffect::SylvaVolleyArrow { damage, slow } => {
+                self.queue_damage(DamageRequest {
+                    source: owner,
+                    target,
+                    raw_amount: damage,
+                    dmg_type: DamageType::Physical,
+                    is_basic_attack: false,
+                    is_crit: false,
+                });
+                self.apply_cc_or_buff(target, BuffKind::SylvaFrost, Some(owner), 2.0, 1, 1, slow);
+            }
+            ProjectileEffect::SylvaSnareNet {
+                damage,
+                root_duration,
+            } => {
+                self.queue_damage(DamageRequest {
+                    source: owner,
+                    target,
+                    raw_amount: damage,
+                    dmg_type: DamageType::Magic,
+                    is_basic_attack: false,
+                    is_crit: false,
+                });
+                self.apply_cc_or_buff(target, BuffKind::Root, Some(owner), root_duration, 1, 1, 0.0);
+            }
+            ProjectileEffect::SylvaCrystalArrow {
+                base_damage,
+                splash_radius,
+            } => {
+                let stun_dur = (0.8 + (traveled / 35.0) * 1.6).clamp(0.8, 2.4);
+                self.queue_damage(DamageRequest {
+                    source: owner,
+                    target,
+                    raw_amount: base_damage,
+                    dmg_type: DamageType::Magic,
+                    is_basic_attack: false,
+                    is_crit: false,
+                });
+                self.apply_cc_or_buff(target, BuffKind::Stun, Some(owner), stun_dur, 1, 1, 0.0);
+
+                // Splash damage + Frost slow around the main crystal arrow impact
+                let owner_team = self.units.get(owner).map_or(Team::Neutral, |u| u.team);
+                let splash_victims = self.query_enemies_in_radius(hit_pos, splash_radius, owner_team);
+                for sid in splash_victims {
+                    if sid == target {
+                        continue;
+                    }
+                    self.queue_damage(DamageRequest {
+                        source: owner,
+                        target: sid,
+                        raw_amount: base_damage * 0.5,
+                        dmg_type: DamageType::Magic,
+                        is_basic_attack: false,
+                        is_crit: false,
+                    });
+                    self.apply_cc_or_buff(sid, BuffKind::SylvaFrost, Some(owner), 2.5, 1, 1, 0.35);
+                }
+                self.events.push(SimEvent::ImpactBurst {
+                    pos: hit_pos,
+                    radius: splash_radius,
+                    visual: ZoneVisual::FrostBurst,
+                });
+            }
+            ProjectileEffect::GenericSpell { damage, dmg_type } => {
+                self.queue_damage(DamageRequest {
+                    source: owner,
+                    target,
+                    raw_amount: damage,
+                    dmg_type,
+                    is_basic_attack: false,
+                    is_crit: false,
+                });
+            }
+        }
+    }
+
+    pub(super) fn step_zones(&mut self, dt: f32) {
+        let mut finished: Vec<(Vec2, f32, ZoneEffect)> = Vec::new();
+        self.zones.retain(|_, z| {
+            z.elapsed += dt;
+            if z.elapsed >= z.duration {
+                finished.push((z.pos, z.radius, z.effect));
+                false
+            } else {
+                true
+            }
+        });
+
+        for (pos, radius, effect) in finished {
+            if let ZoneEffect::RelicHealPulse { heal_pct, mana_pct } = effect {
+                let ids: Vec<UnitId> = self
+                    .units
+                    .iter()
+                    .filter(|(_, u)| u.alive && u.kind.is_champion() && u.pos.distance(pos) <= radius)
+                    .map(|(id, _)| id)
+                    .collect();
+                for cid in ids {
+                    let (max_hp, max_mana) = {
+                        let u = &self.units[cid];
+                        (u.stats.max_hp, u.stats.max_mana)
+                    };
+                    self.queue_heal(HealRequest {
+                        source: cid,
+                        target: cid,
+                        raw_amount: max_hp * heal_pct,
+                    });
+                    if let Some(u) = self.units.get_mut(cid) {
+                        u.mana = (u.mana + max_mana * mana_pct).min(u.stats.max_mana);
+                    }
+                }
+                self.events.push(SimEvent::ImpactBurst {
+                    pos,
+                    radius,
+                    visual: ZoneVisual::RelicHeal,
+                });
+            }
+        }
+    }
+
+    pub(super) fn flush_combat_queues(&mut self) {
+        let mut idx = 0;
+        while idx < self.damage_queue.len() {
+            let req = self.damage_queue[idx];
+            idx += 1;
+
+            let Some(target) = self.units.get(req.target) else {
+                continue;
+            };
+            if !target.alive
+                || target.structure_invulnerable
+                || target.status.contains(StatusFlags::INVULNERABLE)
+            {
+                continue;
+            }
+
+            let target_kind = target.kind;
+            let target_team = target.team;
+            let target_pos_now = target.pos;
+            let source_is_turret = self
+                .units
+                .get(req.source)
+                .is_some_and(|s| matches!(s.kind, UnitKind::Turret { .. }));
+            let mut mult = match req.dmg_type {
+                DamageType::Physical => {
+                    // LoL Penetrating Bullets: turret shots ignore 30% of a champion's Armor!
+                    let eff_armor = if source_is_turret && target_kind.is_champion() {
+                        target.stats.armor * 0.70
+                    } else {
+                        target.stats.armor
+                    };
+                    resistance_multiplier(eff_armor)
+                }
+                DamageType::Magic => resistance_multiplier(target.stats.mr),
+                DamageType::True => 1.0,
+            };
+
+            // LoL Reinforced Armor (Anti-Backdoor): turrets take 66.6% reduced damage (INCLUDING True Damage!)
+            // whenever no living enemy minion is within turret range.
+            if matches!(target_kind, UnitKind::Turret { .. }) {
+                let has_enemy_minion = self.units.values().any(|m| {
+                    m.alive
+                        && m.kind.is_minion()
+                        && m.team != target_team
+                        && m.pos.distance(target_pos_now) <= TURRET_RANGE + 1.0
+                });
+                if !has_enemy_minion {
+                    mult *= 1.0 / 3.0;
+                }
+            }
+
+            let mitigated = (req.raw_amount * mult).max(0.0);
+            let (source_net_id, source_is_champ, source_in_bush, source_pos, source_death_kind) =
+                self.units.get(req.source).map_or(
+                    (0, false, 0, Vec2::ZERO, DeathSourceKind::Unknown),
+                    |s| {
+                        let dk = match s.kind {
+                            UnitKind::Champion(c) => DeathSourceKind::Champion(c),
+                            UnitKind::Turret { .. } => DeathSourceKind::Turret,
+                            k if k.is_minion() => DeathSourceKind::Minions,
+                            _ => DeathSourceKind::Unknown,
+                        };
+                        (s.net_id, s.kind.is_champion(), s.in_bush, s.pos, dk)
+                    },
+                );
+            let target_has_iron_wall = target.buffs.has(BuffKind::ValkorIronWall);
+            let target_armor = target.stats.armor;
+
+            // Bush combat reveal: attacking/damaging from inside a bush reveals you briefly (1.5s)
+            if source_is_champ && source_in_bush != 0 && req.source != req.target {
+                self.apply_cc_or_buff(req.source, BuffKind::Revealed, None, 1.5, 1, 1, 0.0);
+            }
+
+            // LoL "Call for Help":
+            // - Turrets defend allied champions within TURRET_PROTECT_RANGE (14m) when attacker is in TURRET_RANGE + r.
+            // - First Diver Locks: if the turret is ALREADY targeting a valid enemy champion, DO NOT steal aggro!
+            // - If the turret was targeting/winding up a minion, cancel that windup and snap to the champion aggressor!
+            if source_is_champ
+                && target_kind.is_champion()
+                && req.source != req.target
+                && target_team != Team::Neutral
+            {
+                let source_r = self.units.get(req.source).map_or(0.65, |s| s.radius);
+                self.query_scratch.clear();
+                for (id, d) in &self.units {
+                    if d.alive
+                        && d.team == target_team
+                        && ((matches!(d.kind, UnitKind::Turret { .. })
+                            && d.pos.distance(target_pos_now) <= TURRET_PROTECT_RANGE
+                            && d.pos.distance(source_pos) <= TURRET_RANGE + source_r)
+                            || (d.kind.is_minion() && d.pos.distance(source_pos) <= 6.5))
+                    {
+                        self.query_scratch.push(id);
+                    }
+                }
+                for di in 0..self.query_scratch.len() {
+                    let did = self.query_scratch[di];
+                    let is_turret = matches!(self.units[did].kind, UnitKind::Turret { .. });
+                    if is_turret {
+                        let tpos = self.units[did].pos;
+                        let tteam = self.units[did].team;
+                        let already_on_champ = self.units[did].attack_target.is_some_and(|ct| {
+                            self.is_valid_turret_target(tpos, tteam, ct)
+                                && self.units[ct].kind.is_champion()
+                        });
+                        if !already_on_champ {
+                            if let Some(d) = self.units.get_mut(did) {
+                                d.aggro_target = Some(req.source);
+                                d.aggro_timer = 3.0;
+                                d.attack_target = Some(req.source);
+                                // Abort any in-progress minion windup so the aggressor gets punished right away!
+                                d.windup_remaining = 0.0;
+                                d.windup_target = None;
+                            }
+                        }
+                    } else if let Some(d) = self.units.get_mut(did) {
+                        d.aggro_target = Some(req.source);
+                        d.aggro_timer = 3.0;
+                    }
+                }
+            }
+
+            // Reactive Thorns (Valkor W) when struck by a basic attack
+            if req.is_basic_attack && target_has_iron_wall && req.source != req.target {
+                self.damage_queue.push(DamageRequest {
+                    source: req.target,
+                    target: req.source,
+                    raw_amount: 24.0 + target_armor * 0.25,
+                    dmg_type: DamageType::Magic,
+                    is_basic_attack: false,
+                    is_crit: false,
+                });
+            }
+
+            let mut hp_damage = mitigated;
+            let mut absorbed = 0.0;
+            let mut died = false;
+            let (target_net_id, target_pos) = {
+                let t = &mut self.units[req.target];
+                t.time_since_damaged = 0.0;
+                t.hit_flash_timer = 0.095;
+
+                if req.dmg_type != DamageType::True {
+                    let (abs, rem) = t.shields.absorb(
+                        req.dmg_type == DamageType::Physical,
+                        req.dmg_type == DamageType::Magic,
+                        hp_damage,
+                    );
+                    absorbed = abs;
+                    hp_damage = rem;
+                }
+
+                if hp_damage > 0.0 {
+                    if t.kind.is_champion() {
+                        let min_tick = self.tick.saturating_sub(crate::TICK_RATE as u64 * 12);
+                        t.recent_hits.retain(|h| h.tick >= min_tick);
+                        t.recent_hits.push(RecentDamageHit {
+                            tick: self.tick,
+                            source_net_id,
+                            source_kind: source_death_kind,
+                            dmg_type: req.dmg_type,
+                            amount: hp_damage,
+                        });
+                    }
+                    if t.kind == UnitKind::Dummy {
+                        t.hp = (t.hp - hp_damage).max(1.0);
+                    } else {
+                        t.hp -= hp_damage;
+                        if t.hp <= 0.0 {
+                            t.hp = 0.0;
+                            t.alive = false;
+                            t.respawn_timer = match t.kind {
+                                UnitKind::Champion(_) => {
+                                    self.rules.respawn_duration(self.tick as f32 * crate::FIXED_DT)
+                                }
+                                UnitKind::Inhibitor => INHIBITOR_RESPAWN_DURATION,
+                                _ => 0.0,
+                            };
+                            if t.kind.is_champion() {
+                                t.deaths += 1;
+                                t.last_death_recap = Some(build_death_recap(
+                                    self.tick,
+                                    &t.recent_hits,
+                                    &t.recent_cc,
+                                    source_net_id,
+                                    source_death_kind,
+                                ));
+                            }
+                            t.path.clear();
+                            t.path_index = 0;
+                            t.forced_move = None;
+                            t.cast_state = None;
+                            t.attack_target = None;
+                            t.windup_remaining = 0.0;
+                            t.buffs.clear();
+                            t.shields.clear();
+                            t.height = 0.0;
+                            died = true;
+                        }
+                    }
+                }
+                (t.net_id, t.pos)
+            };
+
+            if absorbed > 0.5 {
+                self.events.push(SimEvent::ShieldAbsorbed {
+                    target_net_id,
+                    pos: target_pos,
+                    amount: absorbed,
+                });
+            }
+            if hp_damage > 0.5 {
+                self.events.push(SimEvent::DamageDealt {
+                    target_net_id,
+                    source_net_id,
+                    pos: target_pos,
+                    amount: hp_damage,
+                    dmg_type: req.dmg_type,
+                    is_crit: req.is_crit,
+                });
+
+                if let Some(src) = self.units.get(req.source) {
+                    if src.alive {
+                        let vamp = if req.is_basic_attack {
+                            src.stats.life_steal + src.stats.omnivamp
+                        } else {
+                            src.stats.omnivamp
+                        };
+                        if vamp > 0.0 {
+                            self.heal_queue.push(HealRequest {
+                                source: req.source,
+                                target: req.source,
+                                raw_amount: hp_damage * vamp,
+                            });
+                        }
+                    }
+                }
+            }
+
+            if died {
+                if target_kind.is_champion() {
+                    if let Some(src) = self.units.get_mut(req.source) {
+                        src.kills += 1;
+                    }
+                    self.events.push(SimEvent::UnitDied {
+                        victim_net_id: target_net_id,
+                        killer_net_id: source_net_id,
+                        pos: target_pos,
+                    });
+                    if self.winner.is_none() {
+                        if let VictoryCondition::FirstToKills(limit) = self.rules.victory {
+                            let scoring_team = target_team.enemy();
+                            let team_kills: u16 = self
+                                .units
+                                .values()
+                                .filter(|u| u.kind.is_champion() && u.team == target_team)
+                                .map(|u| u.deaths)
+                                .sum();
+                            if team_kills >= limit {
+                                self.winner = Some(scoring_team);
+                                self.events.push(SimEvent::MatchEnded {
+                                    winner: scoring_team,
+                                });
+                            }
+                        }
+                    }
+                } else if target_kind.is_structure() {
+                    self.events.push(SimEvent::StructureDestroyed {
+                        team: target_team,
+                        pos: target_pos,
+                    });
+                    if target_kind == UnitKind::Nexus && self.winner.is_none() {
+                        let winner = target_team.enemy();
+                        self.winner = Some(winner);
+                        self.events.push(SimEvent::MatchEnded { winner });
+                    }
+                }
+            }
+        }
+        self.damage_queue.clear();
+
+        // Process Heal Queue
+        for i in 0..self.heal_queue.len() {
+            let req = self.heal_queue[i];
+            if let Some(t) = self.units.get_mut(req.target) {
+                if !t.alive {
+                    continue;
+                }
+                let mut amt = req.raw_amount;
+                if t.status.contains(StatusFlags::GRIEVOUS_WOUNDS) {
+                    amt *= 0.60;
+                }
+                let before = t.hp;
+                t.hp = (t.hp + amt).min(t.stats.max_hp);
+                let actual = t.hp - before;
+                if actual > 0.5 {
+                    self.events.push(SimEvent::Healed {
+                        target_net_id: t.net_id,
+                        pos: t.pos,
+                        amount: actual,
+                    });
+                }
+            }
+        }
+        self.heal_queue.clear();
+    }
+
+    pub(super) fn update_anim_states(&mut self) {
+        for (_, u) in &mut self.units {
+            if !u.alive {
+                u.anim_state = AnimState::Dead;
+                continue;
+            }
+            // Airborne bob height when knocked up without a ForcedMove arc
+            if u.forced_move.is_none() {
+                if let Some((StatusFlags::AIRBORNE, rem, dur)) = u.primary_cc {
+                    let t = (1.0 - rem / dur.max(0.05)).clamp(0.0, 1.0);
+                    u.height = 4.0 * 1.65 * t * (1.0 - t);
+                } else {
+                    u.height = 0.0;
+                }
+            }
+
+            u.anim_state = if u.forced_move.is_some() {
+                AnimState::Dash
+            } else if u.status.contains(StatusFlags::STUNNED | StatusFlags::AIRBORNE) {
+                AnimState::Stunned
+            } else if u.cast_state.is_some() {
+                AnimState::SpellCast
+            } else if u.windup_remaining > 0.0 {
+                AnimState::AttackWindup
+            } else if u.swing_visual_timer > 0.0 {
+                AnimState::AttackSwing
+            } else if u.path_index < u.path.len() && u.status.can_move() {
+                AnimState::Run
+            } else {
+                AnimState::Idle
+            };
+        }
+    }
+}

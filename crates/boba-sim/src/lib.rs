@@ -4,6 +4,7 @@ pub mod events;
 pub mod map;
 pub mod pathfinding;
 pub mod projectiles;
+pub mod rules;
 pub mod spatial;
 pub mod spells;
 pub mod stats;
@@ -24,6 +25,7 @@ pub use pathfinding::Pathfinder;
 pub use projectiles::{
     Projectile, ProjectileEffect, ProjectileHitFilter, ProjectileId, ProjectileKind,
 };
+pub use rules::{MapId, MatchRules, VictoryCondition};
 pub use spatial::SpatialHash;
 pub use spells::{
     AreaZone, IndicatorShape, SpellBook, SpellSlot, SpellSpec, SpellTargetRule, ZoneEffect, ZoneId,

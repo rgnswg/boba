@@ -4,14 +4,14 @@ use boba_protocol::{
     LanDiscoveryPing, LanDiscoveryPong, LobbySlotInfo, LobbyState, MatchPlayerInfo, MyPlayerState,
     NET_FLAG_ALIVE, NET_FLAG_HIT_FLASH, NET_FLAG_MARKED, NET_FLAG_MOVING, NET_FLAG_STRUCT_INVULN,
     NET_FLAG_TURRET_REINFORCED, NUM_CHANNELS, NetCc, NetChampExtra, NetProjectile, NetRelic,
-    NetTurretExtra, NetUnit, NetZone, PlayerCommand, ServerMessage, ServerOptions, SurrenderStatus, SurrenderVoteInfo, TEAM_SIZE_3V3,
+    NetTurretExtra, NetUnit, NetZone, PlayerCommand, ServerMessage, ServerOptions, SurrenderStatus, SurrenderVoteInfo,
     WorldSnapshotRef, decode, encode, encode_combat_events_into, encode_into, encode_snapshot_into,
     quant_angle, quant_height, quant_radius_cm, quant_u16_cm, quant_u16_ds, quant_u16_int,
     quant_vec2_pos,
 };
 use boba_sim::{
-    BuffKind, ChampionId, FIXED_DT, GameMap, ProjectileKind, SimEvent, TICK_RATE, Team, UnitId,
-    World,
+    BuffKind, ChampionId, FIXED_DT, GameMap, MatchRules, ProjectileKind, SimEvent, TICK_RATE, Team,
+    UnitId, World,
 };
 use glam::Vec2;
 use std::collections::{HashMap, VecDeque};
@@ -68,6 +68,7 @@ pub struct ServerConfig {
     pub server_name: String,
     pub fill_bots: bool,
     pub options: ServerOptions,
+    pub rules: MatchRules,
     /// Token of the player who created the server; `None` for dedicated servers.
     pub host_token: Option<u64>,
     /// Earliest match time (seconds) a team may start a surrender vote.
@@ -80,6 +81,7 @@ impl ServerConfig {
             server_name: server_name.into(),
             fill_bots: true,
             options: ServerOptions::default(),
+            rules: MatchRules::ARAM_3V3,
             host_token: None,
             surrender_after_secs: SURRENDER_AFTER_SECS,
         }
@@ -170,6 +172,7 @@ struct Server {
     phase: MatchPhase,
     fill_bots: bool,
     options: ServerOptions,
+    rules: MatchRules,
     countdown: Option<f32>,
     next_slot_id: u32,
     sessions: HashMap<PeerHandle, PeerSession>,
@@ -200,10 +203,11 @@ impl Server {
             phase: MatchPhase::Lobby,
             fill_bots: config.fill_bots,
             options: config.options,
+            rules: config.rules,
             countdown: None,
             next_slot_id: 1,
             sessions: HashMap::new(),
-            world: World::new(GameMap::aram_bridge()),
+            world: World::with_rules(config.rules),
             roster: Vec::new(),
             departed: Vec::new(),
             lobby_memory: HashMap::new(),
@@ -298,9 +302,10 @@ impl Server {
                     s.champion = champ;
                     // Restore the old team only if it has room (this session is
                     // currently counted on `s.team`).
+                    let team_size = self.rules.team_size_usize();
                     let room = match team {
-                        Team::Blue => blue_n - usize::from(s.team == Team::Blue) < TEAM_SIZE_3V3,
-                        Team::Red => red_n - usize::from(s.team == Team::Red) < TEAM_SIZE_3V3,
+                        Team::Blue => blue_n - usize::from(s.team == Team::Blue) < team_size,
+                        Team::Red => red_n - usize::from(s.team == Team::Red) < team_size,
                         Team::Neutral => false,
                     };
                     if room {
@@ -417,7 +422,7 @@ impl Server {
             }
         }
         for team in order {
-            if self.champion_count(team) < TEAM_SIZE_3V3 {
+            if self.champion_count(team) < self.rules.team_size_usize() {
                 self.spawn_for(peer, team);
                 return true;
             }
@@ -528,7 +533,7 @@ impl Server {
             _ => Team::Blue,
         };
         let target = self.bot_units(other, false).or_else(|| self.bot_units(other, true));
-        let has_room = self.champion_count(other) < TEAM_SIZE_3V3;
+        let has_room = self.champion_count(other) < self.rules.team_size_usize();
         if target.is_none() && !has_room {
             return;
         }
@@ -724,11 +729,11 @@ impl Server {
                     let (blue_n, red_n) = team_counts(&self.sessions);
                     if let Some(s) = self.sessions.get_mut(&peer) {
                         match s.team {
-                            Team::Blue if red_n < TEAM_SIZE_3V3 => {
+                            Team::Blue if red_n < self.rules.team_size_usize() => {
                                 s.team = Team::Red;
                                 s.ready = false;
                             }
-                            Team::Red if blue_n < TEAM_SIZE_3V3 => {
+                            Team::Red if blue_n < self.rules.team_size_usize() => {
                                 s.team = Team::Blue;
                                 s.ready = false;
                             }
@@ -817,9 +822,9 @@ impl Server {
     }
 
     fn start_match(&mut self) {
-        self.world = World::new(GameMap::aram_bridge());
+        self.world = World::with_rules(self.rules);
         self.world.spawn_map_objectives();
-        self.world.enable_waves = true;
+        self.world.enable_waves = self.rules.enable_waves;
         self.world.sparring_ai = self.fill_bots;
         self.roster.clear();
         self.departed.clear();
@@ -861,10 +866,11 @@ impl Server {
             });
         }
 
-        // Fill remaining 3v3 slots with full-kit AI bots so matches feel alive immediately!
+        // Fill remaining team slots with full-kit AI bots so matches feel alive immediately!
+        let team_size = self.rules.team_size_usize();
         if self.fill_bots {
             for (team, idx) in [(Team::Blue, &mut blue_idx), (Team::Red, &mut red_idx)] {
-                while *idx < TEAM_SIZE_3V3 {
+                while *idx < team_size {
                     let champ = BOT_POOL[*idx % BOT_POOL.len()];
                     let spawn = pick_spawn(&self.world.map, team, *idx);
                     let uid = self.world.spawn_champion(champ, team, spawn);
@@ -905,10 +911,11 @@ impl Server {
         slots.sort_by_key(|s| s.slot_id);
 
         if self.fill_bots {
+            let team_size = self.rules.team_size_usize();
             let (mut blue_n, mut red_n) = team_counts(&self.sessions);
             let mut bot_id = 100_000u32;
             for (team, n) in [(Team::Blue, &mut blue_n), (Team::Red, &mut red_n)] {
-                while *n < TEAM_SIZE_3V3 {
+                while *n < team_size {
                     let c = BOT_POOL[*n % BOT_POOL.len()];
                     slots.push(LobbySlotInfo {
                         slot_id: bot_id,
@@ -985,7 +992,7 @@ fn run_server_with_host(
                             game_port: port,
                             in_game: srv.phase == MatchPhase::InGame,
                             human_players: srv.sessions.len().min(255) as u8,
-                            max_players: (TEAM_SIZE_3V3 * 2) as u8,
+                            max_players: (srv.rules.team_size_usize() * 2) as u8,
                             fill_bots: srv.fill_bots,
                             match_time_secs: srv.match_time_secs as u16,
                             client_time_ms: ping.client_time_ms,

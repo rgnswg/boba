@@ -5,7 +5,7 @@ use crate::ffi::{
 };
 use crate::mesh_builder::{LoftRing, MeshBuilder, lerp_color, shade_rgb};
 use crate::shader::{PASS_BUSH, PASS_FLAME, PASS_NORMAL, PASS_OUTLINE, PASS_WATER, WorldShader};
-use boba_sim::{GameMap, StructureType, Team, UnitKind};
+use boba_sim::{GameMap, MapId, StructureType, Team, UnitKind};
 use glam::{Mat4, Vec2, Vec3};
 
 pub struct FlameEmitter {
@@ -36,6 +36,18 @@ pub struct MapRenderData {
 
 impl MapRenderData {
     pub fn build(map: &GameMap) -> Self {
+        Self::build_for(MapId::AramBridge, map)
+    }
+
+    /// Dispatches procedural map mesh generation by `MapId` so adding new maps
+    /// never requires touching the unified scene render pipeline.
+    pub fn build_for(map_id: MapId, map: &GameMap) -> Self {
+        match map_id {
+            MapId::AramBridge => Self::build_aram_bridge(map),
+        }
+    }
+
+    fn build_aram_bridge(map: &GameMap) -> Self {
         let mut landscape = MeshBuilder::with_capacity(28_600);
         let mut bridge = MeshBuilder::with_capacity(24_400);
         let mut bushes = MeshBuilder::with_capacity(6_500);

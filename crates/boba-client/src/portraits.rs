@@ -16,7 +16,7 @@ const PORTRAIT_SIZE: i32 = 96;
 /// Pre-baked 3D bust/face portraits rendered ONCE at startup from the actual OSRS 3D meshes!
 /// Costs 0.001 ms per frame (single textured quad) and matches the low-poly aesthetic 100%.
 pub struct PortraitLibrary {
-    champions: [RenderTexture2D; 10],
+    champions: Vec<RenderTexture2D>,
     minion: RenderTexture2D,
     turret: RenderTexture2D,
     dummy: RenderTexture2D,
@@ -52,7 +52,7 @@ impl PortraitLibrary {
             rt
         };
 
-        let mut champs: Vec<RenderTexture2D> = Vec::with_capacity(10);
+        let mut champs: Vec<RenderTexture2D> = Vec::with_capacity(ChampionId::ALL.len());
         for champ in ChampionId::ALL {
             let meta = champ.meta();
             let hs = meta.height_scale;
@@ -175,7 +175,7 @@ impl PortraitLibrary {
         }
 
         Self {
-            champions: champs.try_into().unwrap(),
+            champions: champs,
             minion,
             turret,
             dummy,
@@ -256,7 +256,7 @@ fn draw_rt(rt: &RenderTexture2D, x: i32, y: i32, size: i32, tint: Color, border:
 impl Drop for PortraitLibrary {
     fn drop(&mut self) {
         unsafe {
-            for rt in self.champions {
+            for &rt in &self.champions {
                 UnloadRenderTexture(rt);
             }
             UnloadRenderTexture(self.minion);

@@ -58,6 +58,7 @@ fn main() {
                 include_paths.push(PathBuf::from("/opt/homebrew/include"));
                 include_paths.push(PathBuf::from("/usr/local/include"));
             } else if target_os == "linux" {
+                println!("cargo:rustc-link-search=native=/usr/local/lib");
                 include_paths.push(PathBuf::from("/usr/include"));
                 include_paths.push(PathBuf::from("/usr/local/include"));
             }

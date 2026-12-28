@@ -4,6 +4,7 @@ use std::path::PathBuf;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=BOBA_WIN_DEPS_DIR");
+    println!("cargo:rerun-if-env-changed=BOBA_STATIC_DEPS_DIR");
     println!("cargo:rustc-check-cfg=cfg(raylib_mesh_v6)");
     println!("cargo:rustc-check-cfg=cfg(raylib_mesh_v55)");
     println!("cargo:rustc-check-cfg=cfg(raylib_legacy_mouse_ray)");
@@ -27,6 +28,20 @@ fn main() {
         println!("cargo:rustc-link-lib=winmm");
         println!("cargo:rustc-link-lib=shell32");
         println!("cargo:rustc-link-lib=user32");
+        include_paths.push(deps_dir.join("include"));
+    } else if target_os == "macos" && env::var_os("BOBA_STATIC_DEPS_DIR").is_some() {
+        let deps_dir = PathBuf::from(env::var("BOBA_STATIC_DEPS_DIR").unwrap());
+        println!(
+            "cargo:rustc-link-search=native={}",
+            deps_dir.join("lib").display()
+        );
+        println!("cargo:rustc-link-lib=static=raylib");
+        println!("cargo:rustc-link-lib=framework=OpenGL");
+        println!("cargo:rustc-link-lib=framework=Cocoa");
+        println!("cargo:rustc-link-lib=framework=IOKit");
+        println!("cargo:rustc-link-lib=framework=CoreVideo");
+        println!("cargo:rustc-link-lib=framework=CoreAudio");
+        println!("cargo:rustc-link-lib=framework=AudioToolbox");
         include_paths.push(deps_dir.join("include"));
     } else {
         if target_os == "macos" {

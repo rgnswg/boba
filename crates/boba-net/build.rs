@@ -4,6 +4,7 @@ use std::path::PathBuf;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=BOBA_WIN_DEPS_DIR");
+    println!("cargo:rerun-if-env-changed=BOBA_STATIC_DEPS_DIR");
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
 
@@ -18,6 +19,16 @@ fn main() {
         println!("cargo:rustc-link-lib=static=enet");
         println!("cargo:rustc-link-lib=ws2_32");
         println!("cargo:rustc-link-lib=winmm");
+        return;
+    }
+
+    if let Some(deps_dir) = env::var_os("BOBA_STATIC_DEPS_DIR") {
+        let deps_dir = PathBuf::from(deps_dir);
+        println!(
+            "cargo:rustc-link-search=native={}",
+            deps_dir.join("lib").display()
+        );
+        println!("cargo:rustc-link-lib=static=enet");
         return;
     }
 

@@ -75,10 +75,11 @@ pub enum SfxId {
     RevolverShot = 43,
     SpellFireball = 44,
     SpellFlameBurst = 45,
+    ConfettiPop = 46,
 }
 
 impl SfxId {
-    const COUNT: usize = 46;
+    const COUNT: usize = 47;
 
     const ALL: [SfxId; Self::COUNT] = [
         SfxId::UiClick,
@@ -127,6 +128,7 @@ impl SfxId {
         SfxId::RevolverShot,
         SfxId::SpellFireball,
         SfxId::SpellFlameBurst,
+        SfxId::ConfettiPop,
     ];
 
     fn alias_count(self) -> usize {
@@ -666,6 +668,9 @@ impl AudioEngine {
                         ZoneVisual::PowderBlast => SfxId::SpellSeismicSlam,
                         ZoneVisual::SmokeCloud => SfxId::SpellSnareNet,
                         ZoneVisual::FlamePillar => SfxId::SpellFlameBurst,
+                        ZoneVisual::ArcaneDrop => SfxId::SpellSeismicSlam,
+                        ZoneVisual::RuneCage => SfxId::SpellWhoosh,
+                        ZoneVisual::ConfettiExplosion => SfxId::ConfettiPop,
                     };
                     self.play_world(id, pos, cam_center, 0.66, 1.0);
                 }
@@ -775,6 +780,9 @@ impl AudioEngine {
                 }
                 ProjectileVisual::Pyroclasm => {
                     self.play_world(SfxId::SpellFlameBurst, pos, cam_center, 0.80, 1.14);
+                }
+                ProjectileVisual::RickUlt => {
+                    self.play_world(SfxId::SpellCrystalArrow, pos, cam_center, 0.84, 0.88);
                 }
             }
         }
@@ -1352,6 +1360,7 @@ fn synthesize_sfx(id: SfxId) -> Vec<i16> {
         SfxId::RevolverShot => synth_revolver_shot(&mut rng),
         SfxId::SpellFireball => synth_fire_whoosh(&mut rng),
         SfxId::SpellFlameBurst => synth_flame_burst(&mut rng),
+        SfxId::ConfettiPop => synth_confetti_pop(&mut rng),
     }
 }
 
@@ -1530,6 +1539,60 @@ fn synth_heavy_thump(
         buf[i] = body + crunch;
     }
     finalize_pcm(&buf, 0.68)
+}
+
+/// Ridiculously festive party-popper *POP!* + nasal buzzing party-horn ("espantasuegras" kazoo) + cheerful fanfare!
+fn synth_confetti_pop(rng: &mut Rng) -> Vec<i16> {
+    let dur = 0.78;
+    let n = (dur * SR_F) as usize;
+    let mut buf = vec![0.0f32; n];
+    let mut bp_pop = Biquad::bandpass(1650.0, 1.5);
+    let mut bp_kazoo = Biquad::bandpass(1280.0, 2.4);
+    let mut lp_out = Biquad::lowpass(5200.0, 0.78);
+    let mut kazoo_phase = 0.0f32;
+    let notes: [(f32, f32); 5] = [
+        (0.02, 523.25),  // C5
+        (0.07, 659.25),  // E5
+        (0.12, 783.99),  // G5
+        (0.17, 1046.50), // C6
+        (0.23, 1318.51), // E6
+    ];
+    for i in 0..n {
+        let t = i as f32 / SR_F;
+        // Layer 1: crisp confetti cannon / party-popper cork POP!
+        let pop_thump =
+            (TAU * (260.0 - 150.0 * (t * 25.0).min(1.0)) * t).sin() * (-t * 52.0).exp() * 0.75;
+        let pop_burst = bp_pop.process(rng.bipolar()) * (-t * 62.0).exp() * 0.85;
+
+        // Layer 2: unmistakable buzzing paper party-horn ("espantasuegras" reed kazoo!)
+        // Two playful honks: 0.05..0.34s and 0.40..0.70s!
+        let kazoo_env = if (0.05..0.34).contains(&t) {
+            smooth_env((t - 0.05) / 0.29, 0.12, 0.22)
+        } else if (0.40..0.72).contains(&t) {
+            smooth_env((t - 0.40) / 0.32, 0.12, 0.28) * 0.85
+        } else {
+            0.0
+        };
+        let f_reed = 415.0 + 75.0 * (t * 9.0).sin() + 18.0 * (TAU * 36.0 * t).sin();
+        kazoo_phase += TAU * f_reed / SR_F;
+        // Sawtooth-like buzz routed through nasal kazoo formant bandpass
+        let saw = 2.0 * (kazoo_phase / TAU).fract() - 1.0;
+        let buzz = (saw * 1.6).tanh();
+        let kazoo = (bp_kazoo.process(buzz) * 1.4 + buzz * 0.22) * kazoo_env * 0.62;
+
+        // Layer 3: sparkling celebratory confetti chime fanfare
+        let mut chime = 0.0f32;
+        for &(t0, freq) in &notes {
+            if t >= t0 {
+                let dt = t - t0;
+                chime += ((TAU * freq * dt).sin() * 0.7 + (TAU * freq * 2.0 * dt).sin() * 0.25)
+                    * (-dt * 8.5).exp()
+                    * 0.24;
+            }
+        }
+        buf[i] = lp_out.process(pop_thump + pop_burst + kazoo + chime);
+    }
+    finalize_pcm(&buf, 0.76)
 }
 
 /// Roaring fireball whoosh (warm low-mid flame body + crackling ember pops, Pyra AA/Q).

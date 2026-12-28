@@ -393,14 +393,30 @@ pub static EN: Locale = Locale {
         },
         // 6: Rick
         ChampionLocale {
-            title: "Infinite Hat Mage",
+            title: "Arcane Wizard",
             passive_name: "Infinite Wisdom",
-            passive_desc: "Preview champion - full Q/W/E/R kit coming in Stage 5.",
+            passive_desc: "Executing minions with Q grants +0.5 permanent AP; hitting champions with spells grants +1 permanent AP.",
             spells: [
-                SpellLocale { name: "Storm Orb", short_desc: "Preview energy bolt.", detail_desc: "70 + 50% AD magic damage (preview)." },
-                SpellLocale { name: "Gale Shield", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
-                SpellLocale { name: "Lightning Arc", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
-                SpellLocale { name: "Eye of Storm", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
+                SpellLocale {
+                    name: "Arcane Bolt",
+                    short_desc: "Fire a piercing blue bolt hitting up to 2 enemies and granting permanent AP.",
+                    detail_desc: "11.5m line (hits up to 2). 80 + 65% AP magic damage (+0.5 AP minion kill / +1 AP champion hit).",
+                },
+                SpellLocale {
+                    name: "Arcane Drop",
+                    short_desc: "Call down a heavy delayed arcane meteor with massive 100% AP scaling.",
+                    detail_desc: "2.4m radius (0.95s delay). 115 + 100% AP magic damage (+1 AP per champion hit).",
+                },
+                SpellLocale {
+                    name: "Hypnotic Portal",
+                    short_desc: "Open a swirling violet portal for 3.5s that heavily Slows all enemies inside.",
+                    detail_desc: "3.6m radius. Applies a 55% Slow to enemies inside the hypnotic portal.",
+                },
+                SpellLocale {
+                    name: "The Grand Finale",
+                    short_desc: "Unleash a massive point-and-click execution bolt scaling up to 2x with missing HP.",
+                    detail_desc: "175 + 75% AP magic damage (up to 2x based on missing HP).",
+                },
             ],
         },
         // 7: Jester

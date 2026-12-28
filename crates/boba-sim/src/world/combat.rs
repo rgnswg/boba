@@ -872,6 +872,61 @@ impl World {
                     }
                 }
             }
+            ProjectileEffect::RickArcaneBolt { damage } => {
+                let (is_champ, will_kill) = self.units.get(target).map_or((false, false), |t| {
+                    let mult = resistance_multiplier(t.stats.mr);
+                    (t.kind.is_champion(), damage * mult >= t.hp + t.shields.total())
+                });
+                self.queue_damage(DamageRequest {
+                    source: owner,
+                    target,
+                    raw_amount: damage,
+                    dmg_type: DamageType::Magic,
+                    is_basic_attack: false,
+                    is_crit: false,
+                });
+                // Balanced infinite scaling: +0.5 AP (1 unit) per minion Q execute, +1.0 AP (2 units) per champion!
+                let half_ap = if is_champ {
+                    2
+                } else if will_kill {
+                    1
+                } else {
+                    0
+                };
+                crate::champions::rick::grant_half_ap_stacks(self, owner, half_ap);
+            }
+            ProjectileEffect::RickConfettiUlt { base_damage } => {
+                let (scaled_dmg, is_champ, will_kill) =
+                    self.units.get(target).map_or((base_damage, false, false), |t| {
+                        let missing_frac =
+                            ((t.max_hp() - t.hp) / t.max_hp().max(1.0)).clamp(0.0, 0.67) / 0.67;
+                        let dmg = base_damage * (1.0 + missing_frac);
+                        let mult = resistance_multiplier(t.stats.mr);
+                        (dmg, t.kind.is_champion(), dmg * mult >= t.hp + t.shields.total())
+                    });
+                self.queue_damage(DamageRequest {
+                    source: owner,
+                    target,
+                    raw_amount: scaled_dmg,
+                    dmg_type: DamageType::Magic,
+                    is_basic_attack: false,
+                    is_crit: false,
+                });
+                if will_kill {
+                    if is_champ {
+                        crate::champions::rick::grant_half_ap_stacks(self, owner, 2);
+                        crate::champions::rick::record_r_execute(self, owner);
+                    }
+                    // Ridiculous multicolored confetti explosion + party horn on R execute!
+                    self.events.push(SimEvent::ImpactBurst {
+                        pos: hit_pos,
+                        radius: 4.5,
+                        visual: ZoneVisual::ConfettiExplosion,
+                    });
+                } else if is_champ {
+                    crate::champions::rick::grant_half_ap_stacks(self, owner, 2);
+                }
+            }
             ProjectileEffect::GenericSpell { damage, dmg_type } => {
                 self.queue_damage(DamageRequest {
                     source: owner,
@@ -887,8 +942,14 @@ impl World {
 
     pub(super) fn step_zones(&mut self, dt: f32) {
         let mut finished: Vec<(Vec2, f32, ZoneEffect)> = Vec::new();
+        let mut active_portals: Vec<(Vec2, f32, UnitId, Team, f32)> = Vec::new();
         self.zones.retain(|_, z| {
             z.elapsed += dt;
+            if let ZoneEffect::RickHypnoPortal { owner, team, slow } = z.effect {
+                if z.elapsed < z.duration {
+                    active_portals.push((z.pos, z.radius, owner, team, slow));
+                }
+            }
             if z.elapsed >= z.duration {
                 finished.push((z.pos, z.radius, z.effect));
                 false
@@ -896,6 +957,15 @@ impl World {
                 true
             }
         });
+
+        for (pos, radius, owner, team, slow) in active_portals {
+            let victims = self.query_enemies_in_radius(pos, radius, team);
+            for eid in victims {
+                if self.units.get(eid).is_some_and(|e| e.alive && !e.kind.is_structure()) {
+                    self.apply_cc_or_buff(eid, BuffKind::Slow, Some(owner), 0.35, 1, 1, slow);
+                }
+            }
+        }
 
         for (pos, radius, effect) in finished {
             match effect {
@@ -1014,7 +1084,36 @@ impl World {
                         visual: ZoneVisual::FlamePillar,
                     });
                 }
-                ZoneEffect::VisualOnly => {}
+                ZoneEffect::RickArcaneDrop {
+                    owner,
+                    team,
+                    damage,
+                } => {
+                    let victims = self.query_enemies_in_radius(pos, radius, team);
+                    let mut hit_champs = 0u16;
+                    for vid in victims {
+                        if self.units.get(vid).is_some_and(|e| e.kind.is_champion()) {
+                            hit_champs += 1;
+                        }
+                        self.queue_damage(DamageRequest {
+                            source: owner,
+                            target: vid,
+                            raw_amount: damage,
+                            dmg_type: DamageType::Magic,
+                            is_basic_attack: false,
+                            is_crit: false,
+                        });
+                    }
+                    if hit_champs > 0 {
+                        crate::champions::rick::grant_half_ap_stacks(self, owner, hit_champs * 2);
+                    }
+                    self.events.push(SimEvent::ImpactBurst {
+                        pos,
+                        radius,
+                        visual: ZoneVisual::ArcaneDrop,
+                    });
+                }
+                ZoneEffect::RickHypnoPortal { .. } | ZoneEffect::VisualOnly => {}
             }
         }
     }

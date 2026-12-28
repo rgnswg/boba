@@ -393,14 +393,30 @@ pub static ES: Locale = Locale {
         },
         // 6: Rick
         ChampionLocale {
-            title: "Mago del Sombrero Infinito",
-            passive_name: "Sabiduría Infinita",
-            passive_desc: "Campeón en vista previa - kit completo Q/W/E/R en Etapa 5.",
+            title: "Mago Arcano",
+            passive_name: "Sabiduría Sin Límites",
+            passive_desc: "Ejecutar minions con Q otorga +0.5 AP permanente; golpear campeones con habilidades otorga +1 AP permanente.",
             spells: [
-                SpellLocale { name: "Orbe de Tormenta", short_desc: "Proyectil de vista previa.", detail_desc: "70 + 50% AD daño mágico (vista previa)." },
-                SpellLocale { name: "Escudo de Viento", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
-                SpellLocale { name: "Arco Eléctrico", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
-                SpellLocale { name: "Ojo de Tormenta", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
+                SpellLocale {
+                    name: "Rayo Arcano",
+                    short_desc: "Rayo azul perforante que golpea hasta 2 enemigos y acumula AP permanente.",
+                    detail_desc: "11.5m línea (hasta 2 objetivos). 80 + 65% AP daño mágico (+0.5 AP minion / +1 AP campeón).",
+                },
+                SpellLocale {
+                    name: "Meteorito Arcano",
+                    short_desc: "Invoca un meteorito arcano con retardo y enorme escalado de 100% AP.",
+                    detail_desc: "Radio 2.4m (0.95s retardo). 115 + 100% AP daño mágico (+1 AP por campeón golpeado).",
+                },
+                SpellLocale {
+                    name: "Portal Hipnótico",
+                    short_desc: "Abre un portal violeta hipnótico durante 3.5s que ralentiza fuerte a los enemigos dentro.",
+                    detail_desc: "Radio 3.6m. Aplica 55% Slow continuo a todos los enemigos sobre el portal.",
+                },
+                SpellLocale {
+                    name: "El Gran Final",
+                    short_desc: "Ejecución mágica masiva dirigida que escala hasta 2x según la vida faltante del rival.",
+                    detail_desc: "175 + 75% AP daño mágico (hasta 2x según vida faltante).",
+                },
             ],
         },
         // 7: Jester

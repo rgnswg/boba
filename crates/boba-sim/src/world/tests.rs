@@ -1236,3 +1236,49 @@
             "Pyra R should bounce to nearby enemy e2"
         );
     }
+
+    #[test]
+    fn rick_full_combo_infinite_stacks_q_w_e_cage_r_confetti_execute() {
+        let mut world = World::new(GameMap::aram_bridge());
+        let rick = world.spawn_champion(ChampionId::Rick, Team::Blue, Vec2::new(-3.0, 0.0));
+        let enemy = world.spawn_champion(ChampionId::Kitena, Team::Red, Vec2::new(2.0, 0.0));
+        let base_ap = world.units[rick].stats.ap;
+
+        // Q Arcane Bolt hits enemy champion -> grants permanent AP stacks!
+        assert!(world.order_cast_spell(rick, SpellSlot::Q, world.units[enemy].pos, None));
+        for _ in 0..25 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[rick].rick_stacks >= 2);
+        assert!(world.units[rick].stats.ap > base_ap);
+
+        // E Hypnotic Portal slows enemies heavily (55% Slow, no stun!)
+        assert!(world.order_cast_spell(rick, SpellSlot::E, world.units[enemy].pos, None));
+        for _ in 0..15 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[enemy].status.contains(StatusFlags::SLOWED));
+        assert!(!world.units[enemy].status.contains(StatusFlags::STUNNED));
+
+        // R Confetti Execution on low-HP target kills them, increments R-execute count, and emits ConfettiExplosion!
+        world.units[enemy].hp = 120.0;
+        let mut saw_confetti = false;
+        assert!(world.order_cast_spell(rick, SpellSlot::R, world.units[enemy].pos, Some(enemy)));
+        for _ in 0..35 {
+            world.step(FIXED_DT);
+            if world.events.iter().any(|e| {
+                matches!(
+                    e,
+                    SimEvent::ImpactBurst {
+                        visual: ZoneVisual::ConfettiExplosion,
+                        ..
+                    }
+                )
+            }) {
+                saw_confetti = true;
+            }
+        }
+        assert!(!world.units[enemy].alive, "Rick R should execute low-HP enemy");
+        assert_eq!(world.units[rick].rick_r_executes, 1);
+        assert!(saw_confetti, "Rick R kill must trigger ConfettiExplosion!");
+    }

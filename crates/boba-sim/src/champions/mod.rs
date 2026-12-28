@@ -3,6 +3,7 @@ pub mod catcho;
 pub mod kitena;
 pub mod mongo;
 pub mod pyra;
+pub mod rick;
 pub mod walldo;
 
 use crate::events::ProjectileVisual;
@@ -57,6 +58,7 @@ impl ChampionId {
             ChampionId::Kitena => &kitena::SPELLS,
             ChampionId::Berso => &berso::SPELLS,
             ChampionId::Pyra => &pyra::SPELLS,
+            ChampionId::Rick => &rick::SPELLS,
             _ => &PLACEHOLDER_SPELLS,
         }
     }
@@ -69,6 +71,7 @@ impl ChampionId {
             ChampionId::Kitena => "Tiro Escarchado",
             ChampionId::Berso => "Tambor de Seis",
             ChampionId::Pyra => "Brasa Viva",
+            ChampionId::Rick => "Sabiduría Sin Límites",
             _ => "Pasiva (Etapa 5)",
         }
     }
@@ -82,6 +85,7 @@ impl ChampionId {
                 | ChampionId::Kitena
                 | ChampionId::Berso
                 | ChampionId::Pyra
+                | ChampionId::Rick
         )
     }
 }
@@ -174,6 +178,7 @@ pub fn execute_spell(
         ChampionId::Kitena => kitena::cast(world, caster, slot, target_pos, target_unit),
         ChampionId::Berso => berso::cast(world, caster, slot, target_pos, target_unit),
         ChampionId::Pyra => pyra::cast(world, caster, slot, target_pos, target_unit),
+        ChampionId::Rick => rick::cast(world, caster, slot, target_pos, target_unit),
         _ => {
             // Simple energy bolt fallback for Stage 5 champions so every key feels responsive
             if slot == SpellSlot::Q {
@@ -379,18 +384,18 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
     ChampionMeta {
         id: ChampionId::Rick,
         name: "Rick",
-        title: "Arcanista de Tormenta",
+        title: "Mago Arcano",
         role: ChampionRole::ControlMage,
         weapon: WeaponStyle::StormStaff,
         base_stats: BaseStats {
-            max_hp: 550.0,
-            hp_regen: 1.2,
+            max_hp: 470.0,
+            hp_regen: 1.1,
             max_mana: 460.0,
             mana_regen: 5.0,
             ad: 50.0,
             ap: 42.0,
-            armor: 22.0,
-            mr: 30.0,
+            armor: 18.0,
+            mr: 26.0,
             attack_speed: 0.72,
             attack_windup: 0.24,
             attack_range: 8.2,

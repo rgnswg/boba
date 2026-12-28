@@ -86,6 +86,7 @@ pub enum ProjectileVisual {
     HeavyShell = 12,
     PowderShell = 13,
     Pyroclasm = 14,
+    RickUlt = 15,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,6 +100,9 @@ pub enum ZoneVisual {
     PowderBlast = 5,
     SmokeCloud = 6,
     FlamePillar = 7,
+    ArcaneDrop = 8,
+    RuneCage = 9,
+    ConfettiExplosion = 10,
 }
 
 /// Simulation events emitted during a tick for VFX, floating combat text, hit-flashes & network.

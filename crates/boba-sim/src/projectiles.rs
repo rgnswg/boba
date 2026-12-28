@@ -71,6 +71,12 @@ pub enum ProjectileEffect {
         damage: f32,
         bounces_left: u8,
     },
+    RickArcaneBolt {
+        damage: f32,
+    },
+    RickConfettiUlt {
+        base_damage: f32,
+    },
     GenericSpell {
         damage: f32,
         dmg_type: DamageType,

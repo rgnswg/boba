@@ -98,6 +98,7 @@ struct SceneUnit {
     max_hp: f32,
     mana: f32,
     max_mana: f32,
+    rick_r_executes: u8,
     primary_cc: Option<(u16, f32, f32)>,
     structure_invulnerable: bool,
     turret_heat: u8,
@@ -1560,6 +1561,7 @@ fn main() {
                                 max_hp: u.max_hp(),
                                 mana: u.mana,
                                 max_mana: u.max_mana(),
+                                rick_r_executes: u.rick_r_executes,
                                 primary_cc: u.primary_cc,
                                 structure_invulnerable: u.structure_invulnerable,
                                 turret_heat: u.turret_ramp,
@@ -1672,6 +1674,7 @@ fn main() {
                                     max_hp: u.max_hp(),
                                     mana: u.mana(),
                                     max_mana: u.max_mana(),
+                                    rick_r_executes: u.kills().min(255) as u8,
                                     primary_cc: u.primary_cc(),
                                     structure_invulnerable: u.structure_invulnerable(),
                                     turret_heat: u.turret_heat(),
@@ -1862,19 +1865,27 @@ fn main() {
                                 .unwrap_or(u.raw_facing);
                             let gy = active_map.height_at_world(u.pos);
                             match u.kind {
-                                UnitKind::Champion(champ) => champ_meshes.draw_champion_shadow(
-                                    champ,
-                                    u.team,
-                                    u.pos,
-                                    gy,
-                                    u.height,
-                                    facing,
-                                    u.anim_time,
-                                    u.anim_state,
-                                    (u.radius / champ.meta().radius).clamp(0.85, 1.85),
-                                    &world_shader,
-                                    world_material,
-                                ),
+                                UnitKind::Champion(champ) => {
+                                    let scale = if champ == ChampionId::Rick {
+                                        // Secret Easter Egg: subtle hat growth per R execution!
+                                        1.0 + (u.rick_r_executes as f32 * 0.12).min(1.6)
+                                    } else {
+                                        (u.radius / champ.meta().radius).clamp(0.85, 1.85)
+                                    };
+                                    champ_meshes.draw_champion_shadow(
+                                        champ,
+                                        u.team,
+                                        u.pos,
+                                        gy,
+                                        u.height,
+                                        facing,
+                                        u.anim_time,
+                                        u.anim_state,
+                                        scale,
+                                        &world_shader,
+                                        world_material,
+                                    )
+                                }
                                 UnitKind::Dummy => champ_meshes.draw_dummy_shadow(
                                     u.pos,
                                     gy,
@@ -1937,6 +1948,11 @@ fn main() {
 
                     match u.kind {
                         UnitKind::Champion(champ) => {
+                            let scale = if champ == ChampionId::Rick {
+                                1.0 + (u.rick_r_executes as f32 * 0.12).min(1.6)
+                            } else {
+                                (u.radius / champ.meta().radius).clamp(0.85, 1.85)
+                            };
                             champ_meshes.draw_champion_body(
                                 champ,
                                 u.team,
@@ -1946,7 +1962,7 @@ fn main() {
                                 facing,
                                 u.anim_time,
                                 u.anim_state,
-                                (u.radius / champ.meta().radius).clamp(0.85, 1.85),
+                                scale,
                                 u.in_bush,
                                 u.hit_flash,
                                 u.status,
@@ -2103,6 +2119,25 @@ fn main() {
                         active_hooks[active_hook_count] = (p.net_id, p.pos, p.facing);
                         active_hook_count += 1;
                     }
+                    // Arcane stardust trails on Rick's projectiles (StormOrb AA/Q & RickUlt R)!
+                    if matches!(
+                        p.visual,
+                        boba_sim::ProjectileVisual::StormOrb
+                            | boba_sim::ProjectileVisual::RickUlt
+                    ) && ((now * 30.0) as u32 != ((now - dt).max(0.0) * 30.0) as u32)
+                    {
+                        let is_r = p.visual == boba_sim::ProjectileVisual::RickUlt;
+                        vfx.push_smoke_puff(
+                            p.pos,
+                            if is_r { 1.25 } else { 0.62 },
+                            if is_r { 0.30 } else { 0.20 },
+                            if is_r {
+                                boba_sim::ZoneVisual::RuneCage
+                            } else {
+                                boba_sim::ZoneVisual::ArcaneDrop
+                            },
+                        );
+                    }
                     // Gunpowder smoke trail puffs for Berso Q (PowderShell) & R (HeavyShell)!
                     if matches!(
                         p.visual,
@@ -2194,6 +2229,27 @@ fn main() {
                         world_material,
                     );
                 }
+
+                vfx.draw_confetti_3d();
+                let mut rick_mouths = [(Vec3::ZERO, 0.0f32); 4];
+                let mut rick_mouth_count = 0usize;
+                for u in &scene.units {
+                    if u.alive
+                        && u.kind == UnitKind::Champion(ChampionId::Rick)
+                        && rick_mouth_count < rick_mouths.len()
+                    {
+                        let gy = active_map.height_at_world(u.pos);
+                        let f = u.raw_facing;
+                        let m_pos = Vec3::new(
+                            u.pos.x + f.cos() * 0.16,
+                            gy + u.height + 1.80,
+                            u.pos.y + f.sin() * 0.16,
+                        );
+                        rick_mouths[rick_mouth_count] = (m_pos, f);
+                        rick_mouth_count += 1;
+                    }
+                }
+                vfx.draw_rick_party_horns(&rick_mouths[..rick_mouth_count]);
 
                 unsafe { EndMode3D() };
 

@@ -1,6 +1,6 @@
 # Rick (ex-Zephyr) -- The Infinite Hat Mage / El Mago del Sombrero Infinito
 
-- **ID / Estado**: `ChampionId::Zephyr` -> renombrar a `Rick` (`6`) | `En Diseno (Rig 3D + Stats Base implementados)`
+- **ID / Estado**: `ChampionId::Rick` (`6`) | `Implementado (Kit Completo + Rig 3D Sombrero Creciente + Confetis)`
 - **Rol Principal / Secundario**: `ControlMage` / `Scaling Burst Mage`
 - **Recurso**: `Mana` (`460` max)
 - **Estilo de Ataque**: `Ranged` (`8.20m`, proyectil `StormOrb` vel `22.0`) -- Arma: **Cetro Azul** (`StormStaff`)
@@ -23,34 +23,33 @@
 
 | Stat | Valor | Notas de Diseno |
 |---|---|---|
-| HP / Regen | `550` / `1.2/s` | |
+| HP / Regen | `470` / `1.1/s` | Glass cannon extremo: muere rapido si lo enganchan |
 | Mana / Regen | `460` / `5.0/s` | Mayor mana y regeneracion del roster |
-| AD / AP Base | `50` / `42` | Mayor AP base del roster + escalado infinito |
-| Armadura / MR | `22` / `30` | |
+| AD / AP Base | `50` / `42` | Escalado infinito moderado (+0.5 AP minion Q / +1 AP campeon) |
+| Armadura / MR | `18` / `26` | Muy fragil ante cualquier engage |
 | Vel. Ataque / Windup | `0.72` / `0.24s` | |
 | Rango AA / Proyectil | `8.20m` / `(22.0, StormOrb)` | |
 | Vel. Movimiento / Radio | `6.00` / `0.58m` | `ghosted_passive: false` |
 
 ---
 
-## 3. Kit de Habilidades (En Diseno -- Arquetipo Veigar + Humor Meta)
+## 3. Kit de Habilidades (Implementado)
 
-### [P] Pasiva -- Sabiduria Sin Limites / Infinite Hat Scaling
-- **Idea / Mecanica**: Golpear campeones enemigos con habilidades o rematar unidades con `Q` otorga acumulaciones permanentes de AP (`+1` por golpe / `+5` por kill o asistencia), sin techo maximo.
-- **Regla Visual del Sombrero**: El largo del sombrero en el rig escala proporcionalmente con los stacks (`hat_scale = 1.0 + floor(stacks / 15) * 0.18`), permitiendo que aliados y enemigos **vean a simple vista** que tan feedeado esta Rick.
+### [P] Pasiva -- Sabiduria Sin Limites
+- **Efecto**: Ejecutar minions con `Q` otorga `+0.5 AP` permanente; golpear campeones con habilidades otorga `+1.0 AP` permanente.
+- **Easter Egg (no mencionado en tooltips)**: Cada ejecucion con `R` hace crecer sutilmente la altura del sombrero (`+12%` por kill con `R`), dispara una lluvia de confetis multicolores y hace aparecer un espantasuegras en la boca de Rick que sopla entre 1 y 3 veces.
 
 ### [Q] -- Rayo Arcano / Arcane Bolt
-- **Idea / Mecanica**: Proyectil lineal que atraviesa hasta `2` objetivos; si mata a un minion o campeon, otorga cargas extra de la pasiva.
+- **Efecto**: Proyectil lineal con estela arcana que atraviesa hasta `2` objetivos (`80 + 65% AP` magico); otorga `+0.5 AP` al ejecutar minions y `+1.0 AP` al golpear campeones.
 
-### [W] -- Meteorito de Sombrero / Arcane Drop
-- **Idea / Mecanica**: Zona circular con retardo marcado (`~1.0s`) que cae del cielo con enorme escalado de AP (facil de esquivar solo, letal dentro de `E`).
+### [W] -- Meteorito Arcano / Arcane Drop
+- **Efecto**: Zona circular (`2.4m`) con retardo de `0.95s` que inflige `115 + 100% AP` magico.
 
-### [E] -- Jaula de Runas / Event Horizon
-- **Idea / Mecanica**: Tras un breve aviso (`0.5s`), levanta un **anillo magico** en el suelo durante `3.0s`; cualquier enemigo que intente cruzar el borde queda **Stuneado (`1.5s`)** y su dash se corta (control de zona puro estilo Veigar en el puente ARAM).
+### [E] -- Portal Hipnotico / Hypnotic Portal
+- **Efecto**: Abre un portal violeta giratorio con anillos hipnoticos (`3.6m`, `3.5s`) que aplica un **55% Slow** continuo a los enemigos dentro (sin stun).
 
-### [R] Definitiva -- El Gran Final / Confetti Execution
-- **Idea / Mecanica**: Proyectil dirigido (*point-and-click*) de burst magico masivo cuyo dano escala con la **vida faltante** del objetivo enemigo (ejecucion pura estilo Veigar).
-- **Efecto Especial de Kill**: Si `R` mata al objetivo, dispara una **explosion de confetis multicolores** sobre el cadaver.
+### [R] Definitiva -- El Gran Final
+- **Efecto**: Proyectil dirigido (*point-and-click*) con estela arcana (`175 + 75% AP` magico, hasta **2x** segun vida faltante). Al ejecutar, dispara confetis multicolores + espantasuegras (1-3 soplidos) + crecimiento secreto del sombrero.
 
 ---
 

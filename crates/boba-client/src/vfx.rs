@@ -70,6 +70,10 @@ impl ProjectileMeshes {
                 let pulse = 1.0 + (time * 16.0).sin() * 0.10;
                 (self.orb, [1.0, 0.36, 0.12, 1.0], true, 0.0, time * 11.0, Vec3::new(1.85 * pulse, 1.55, 1.55))
             }
+            ProjectileVisual::RickUlt => {
+                let pulse = 1.0 + (time * 18.0).sin() * 0.12;
+                (self.orb, [0.46, 0.72, 1.0, 1.0], true, 0.0, time * 14.0, Vec3::new(2.25 * pulse, 1.95, 1.95))
+            }
         };
 
         shader.set_pass_mode(if emissive { PASS_FLAME } else { PASS_NORMAL });
@@ -415,11 +419,25 @@ struct CanisterTrack {
     seen_this_frame: bool,
 }
 
+struct ConfettiParticle {
+    pos: Vec3,
+    vel: Vec3,
+    color: Color,
+    spin: f32,
+    spin_speed: f32,
+    size: f32,
+    elapsed: f32,
+    duration: f32,
+}
+
 pub struct CombatVfx {
     bursts: Vec<BurstFx>,
     texts: Vec<FloatingText>,
     hooks: Vec<HookTrack>,
     canisters: Vec<CanisterTrack>,
+    confetti: Vec<ConfettiParticle>,
+    party_horn_timer: f32,
+    party_horn_color: Color,
     pub active_pings: Vec<ActivePing>,
     rng: u32,
 }
@@ -431,8 +449,186 @@ impl CombatVfx {
             texts: Vec::with_capacity(64),
             hooks: Vec::with_capacity(4),
             canisters: Vec::with_capacity(4),
+            confetti: Vec::with_capacity(128),
+            party_horn_timer: 0.0,
+            party_horn_color: Color::rgb(255, 64, 152),
             active_pings: Vec::with_capacity(12),
             rng: 1337,
+        }
+    }
+
+    fn rand01(&mut self) -> f32 {
+        self.rng = self.rng.wrapping_mul(1664525).wrapping_add(1013904223);
+        ((self.rng >> 8) as f32) / ((1u32 << 24) as f32)
+    }
+
+    /// Spawns a gloriously ridiculous fountain of 55 multicolored 3D confetti squares (Rick R execute!).
+    fn spawn_confetti_fountain(&mut self, pos: Vec2) {
+        let palette = [
+            Color::rgb(255, 64, 148),  // Hot pink
+            Color::rgb(255, 224, 52),  // Sunny yellow
+            Color::rgb(64, 228, 255),  // Bright cyan
+            Color::rgb(96, 242, 92),   // Lime green
+            Color::rgb(255, 132, 42),  // Tangerine
+            Color::rgb(178, 92, 255),  // Vivid violet
+            Color::rgb(255, 72, 68),   // Party red
+            Color::rgb(248, 248, 255), // Crisp white
+        ];
+        for i in 0..55 {
+            if self.confetti.len() >= 192 {
+                break;
+            }
+            let ang = self.rand01() * std::f32::consts::TAU;
+            let spd = 1.6 + self.rand01() * 5.2;
+            let up = 5.2 + self.rand01() * 5.6;
+            let spin = self.rand01() * std::f32::consts::TAU;
+            let spin_speed = (self.rand01() - 0.5) * 18.0;
+            let size = 0.11 + self.rand01() * 0.09;
+            let duration = 1.7 + self.rand01() * 0.9;
+            self.confetti.push(ConfettiParticle {
+                pos: Vec3::new(pos.x, 1.35, pos.y),
+                vel: Vec3::new(ang.cos() * spd, up, ang.sin() * spd),
+                color: palette[i % palette.len()],
+                spin,
+                spin_speed,
+                size,
+                elapsed: 0.0,
+                duration,
+            });
+        }
+        // Trigger Rick's celebratory party horn ("espantasuegras"): single random color, blows 1-3 times!
+        let blows = 1 + ((self.rand01() * 3.0) as u32).min(2);
+        let col_idx = ((self.rand01() * 7.0) as usize).min(6);
+        self.party_horn_color = palette[col_idx];
+        self.party_horn_timer = (blows as f32) * 0.62;
+    }
+
+    /// Draws a 3D curling/unrolling single-color party horn ("espantasuegras") in Rick's mouth!
+    pub fn draw_rick_party_horns(&self, rick_mouths: &[(Vec3, f32)]) {
+        if self.party_horn_timer <= 0.0 || rick_mouths.is_empty() {
+            return;
+        }
+        let phase = (self.party_horn_timer / 0.62).fract();
+        let extend = (phase * std::f32::consts::PI).sin().clamp(0.0, 1.0);
+        let straight_len = 0.08 + extend * 0.54;
+        let half_w = 0.042;
+        let col = self.party_horn_color;
+        let dark = Color::rgb(
+            (col.r as f32 * 0.68) as u8,
+            (col.g as f32 * 0.68) as u8,
+            (col.b as f32 * 0.68) as u8,
+        );
+
+        unsafe {
+            rlDisableBackfaceCulling();
+            rlBegin(RL_TRIANGLES);
+            for &(mouth, facing) in rick_mouths {
+                let fwd = Vec3::new(facing.cos(), -0.04 + extend * 0.14, facing.sin()).normalize();
+                let side = Vec3::new(-facing.sin(), 0.0, facing.cos());
+                let up = side.cross(fwd).normalize();
+
+                // Build a continuous 3D ribbon that stays straight along `straight_len`,
+                // then curls tightly upward into a rolled paper spiral at the tip!
+                let curl_amount = 1.0 - extend; // 1.0 = tightly rolled, 0.0 = fully unrolled straight!
+                let total_segs = 10usize;
+                let mut prev_pt = mouth;
+                let mut prev_dir = fwd;
+                let mut prev_up = up;
+
+                for seg in 0..total_segs {
+                    let u = (seg + 1) as f32 / total_segs as f32;
+                    let (next_pt, next_dir, next_up) = if seg < 4 {
+                        // Straight unrolled section from mouthpiece
+                        let step = straight_len / 4.0;
+                        (prev_pt + fwd * step, fwd, up)
+                    } else {
+                        // Curling spiral tip (rolls up tightly when curl_amount is high!)
+                        let curl_t = (seg - 3) as f32 / 6.0;
+                        let bend_angle = curl_t * curl_amount * std::f32::consts::TAU * 0.85;
+                        let step = (0.075 - curl_amount * 0.025).max(0.032);
+                        let dir = (fwd * bend_angle.cos() + up * bend_angle.sin()).normalize();
+                        let seg_up = (-fwd * bend_angle.sin() + up * bend_angle.cos()).normalize();
+                        (prev_pt + dir * step, dir, seg_up)
+                    };
+
+                    let w0 = half_w * (1.0 - u * 0.18);
+                    let thick = 0.026;
+                    // Top face of 3D paper tube
+                    rlColor4ub(col.r, col.g, col.b, 255);
+                    let a = prev_pt - side * w0 + prev_up * thick;
+                    let b = prev_pt + side * w0 + prev_up * thick;
+                    let c = next_pt + side * w0 + next_up * thick;
+                    let d = next_pt - side * w0 + next_up * thick;
+                    rlVertex3f(a.x, a.y, a.z);
+                    rlVertex3f(c.x, c.y, c.z);
+                    rlVertex3f(b.x, b.y, b.z);
+                    rlVertex3f(a.x, a.y, a.z);
+                    rlVertex3f(d.x, d.y, d.z);
+                    rlVertex3f(c.x, c.y, c.z);
+
+                    // Left & right side walls of the 3D tube (darker shade for clear 3D depth!)
+                    rlColor4ub(dark.r, dark.g, dark.b, 255);
+                    let a_bot = prev_pt - side * w0;
+                    let b_bot = prev_pt + side * w0;
+                    let c_bot = next_pt + side * w0;
+                    let d_bot = next_pt - side * w0;
+                    // Left wall
+                    rlVertex3f(a_bot.x, a_bot.y, a_bot.z);
+                    rlVertex3f(d.x, d.y, d.z);
+                    rlVertex3f(a.x, a.y, a.z);
+                    rlVertex3f(a_bot.x, a_bot.y, a_bot.z);
+                    rlVertex3f(d_bot.x, d_bot.y, d_bot.z);
+                    rlVertex3f(d.x, d.y, d.z);
+                    // Right wall
+                    rlVertex3f(b_bot.x, b_bot.y, b_bot.z);
+                    rlVertex3f(b.x, b.y, b.z);
+                    rlVertex3f(c.x, c.y, c.z);
+                    rlVertex3f(b_bot.x, b_bot.y, b_bot.z);
+                    rlVertex3f(c.x, c.y, c.z);
+                    rlVertex3f(c_bot.x, c_bot.y, c_bot.z);
+
+                    prev_pt = next_pt;
+                    let _ = prev_dir;
+                    prev_dir = next_dir;
+                    prev_up = next_up;
+                }
+            }
+            rlEnd();
+            rlDrawRenderBatchActive();
+            rlEnableBackfaceCulling();
+        }
+    }
+
+    /// Draws all active 3D spinning confetti squares inside `BeginMode3D`.
+    pub fn draw_confetti_3d(&self) {
+        if self.confetti.is_empty() {
+            return;
+        }
+        unsafe {
+            rlDisableBackfaceCulling();
+            rlBegin(RL_TRIANGLES);
+            for p in &self.confetti {
+                let fade = (1.0 - (p.elapsed / p.duration).powi(3)).clamp(0.0, 1.0);
+                let alpha = (fade * 255.0) as u8;
+                rlColor4ub(p.color.r, p.color.g, p.color.b, alpha);
+                let c = p.spin.cos();
+                let s = p.spin.sin();
+                let u = Vec3::new(c, s * 0.65, -s * 0.75) * p.size;
+                let v = Vec3::new(-s * 0.55, c, c * 0.65) * (p.size * 0.68);
+                let a = p.pos - u - v;
+                let b = p.pos + u - v;
+                let cc = p.pos + u + v;
+                let d = p.pos - u + v;
+                rlVertex3f(a.x, a.y, a.z);
+                rlVertex3f(cc.x, cc.y, cc.z);
+                rlVertex3f(b.x, b.y, b.z);
+                rlVertex3f(a.x, a.y, a.z);
+                rlVertex3f(d.x, d.y, d.z);
+                rlVertex3f(cc.x, cc.y, cc.z);
+            }
+            rlEnd();
+            rlDrawRenderBatchActive();
+            rlEnableBackfaceCulling();
         }
     }
 
@@ -673,6 +869,9 @@ impl CombatVfx {
                     radius,
                     visual,
                 } => {
+                    if visual == ZoneVisual::ConfettiExplosion {
+                        self.spawn_confetti_fountain(pos);
+                    }
                     self.bursts.push(BurstFx {
                         pos,
                         max_radius: radius,
@@ -732,6 +931,19 @@ impl CombatVfx {
             p.elapsed += dt;
         }
         self.active_pings.retain(|p| p.elapsed < p.duration);
+        for c in &mut self.confetti {
+            c.elapsed += dt;
+            // Air drag + gentle gravity + flutter sway
+            c.vel.x *= (1.0 - dt * 1.45).max(0.0);
+            c.vel.z *= (1.0 - dt * 1.45).max(0.0);
+            c.vel.y = (c.vel.y - 9.2 * dt).max(-2.4);
+            c.pos += c.vel * dt;
+            c.pos.x += (c.elapsed * 6.5 + c.spin).sin() * dt * 0.7;
+            c.pos.y = c.pos.y.max(0.08);
+            c.spin += c.spin_speed * dt;
+        }
+        self.confetti.retain(|c| c.elapsed < c.duration);
+        self.party_horn_timer = (self.party_horn_timer - dt).max(0.0);
     }
 
     pub fn draw_ground_bursts(&self) {
@@ -748,6 +960,9 @@ impl CombatVfx {
                 ZoneVisual::PowderBlast => Color::rgba(248, 142, 48, alpha),
                 ZoneVisual::SmokeCloud => Color::rgba(148, 138, 126, alpha),
                 ZoneVisual::FlamePillar => Color::rgba(255, 108, 34, alpha),
+                ZoneVisual::ArcaneDrop => Color::rgba(92, 146, 255, alpha),
+                ZoneVisual::RuneCage => Color::rgba(128, 96, 255, alpha),
+                ZoneVisual::ConfettiExplosion => Color::rgba(255, 224, 82, alpha),
             };
             draw_ground_ring(b.pos, 0.08, (r - 0.35).max(0.05), r, col);
             draw_ground_disc(b.pos, 0.07, r, Color::rgba(col.r, col.g, col.b, alpha / 4));
@@ -875,7 +1090,28 @@ pub fn draw_ground_zone(pos: Vec2, radius: f32, progress: f32, visual: ZoneVisua
         ZoneVisual::PowderBlast => Color::rgba(248, 134, 42, 185),
         ZoneVisual::SmokeCloud => Color::rgba(136, 126, 114, 175),
         ZoneVisual::FlamePillar => Color::rgba(255, 98, 28, 195),
+        ZoneVisual::ArcaneDrop => Color::rgba(92, 148, 255, 185),
+        ZoneVisual::RuneCage => Color::rgba(138, 92, 255, 205),
+        ZoneVisual::ConfettiExplosion => Color::rgba(255, 220, 72, 200),
     };
+    if visual == ZoneVisual::RuneCage {
+        // Swirling hypnotic violet portal: deep portal disc + 4 inward-pulsing concentric rings!
+        draw_ground_disc(pos, 0.052, radius, Color::rgba(62, 24, 128, 115));
+        draw_ground_ring(pos, 0.062, radius - 0.16, radius, Color::rgba(176, 108, 255, 225));
+        for k in 0..4 {
+            let phase = 1.0 - ((progress * 6.5 + k as f32 * 0.25).fract());
+            let r_out = (radius * phase).max(0.24);
+            let r_in = (r_out - 0.16).max(0.05);
+            let alpha = ((1.0 - (phase - 0.5).abs() * 1.6).clamp(0.25, 1.0) * 210.0) as u8;
+            let col = if k % 2 == 0 {
+                Color::rgba(196, 124, 255, alpha)
+            } else {
+                Color::rgba(112, 64, 232, alpha)
+            };
+            draw_ground_ring(pos, 0.060, r_in, r_out, col);
+        }
+        return;
+    }
     draw_ground_ring(pos, 0.06, radius - 0.14, radius, base_col);
     draw_ground_disc(
         pos,

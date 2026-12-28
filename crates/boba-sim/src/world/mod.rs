@@ -162,6 +162,10 @@ pub struct Unit {
     pub hit_flash_timer: f32,
     pub kills: u16,
     pub deaths: u16,
+    /// Permanent infinite-scaling AP for Rick stored in half-AP units (`1` = +0.5 AP, `2` = +1.0 AP).
+    pub rick_stacks: u16,
+    /// Secret R-execution counter for Rick (subtly grows his wizard hat!).
+    pub rick_r_executes: u8,
 
     // Movement & Pathing
     pub in_bush: u8,
@@ -257,7 +261,7 @@ impl Unit {
     }
 
     pub fn recompute_stats(&mut self) {
-        let (mut status, mods, primary_cc) = self.buffs.evaluate();
+        let (mut status, mut mods, primary_cc) = self.buffs.evaluate();
         if let UnitKind::Champion(c) = self.kind {
             if c.meta().ghosted_passive {
                 status.insert(StatusFlags::GHOSTED);
@@ -269,6 +273,10 @@ impl Unit {
                 1.0
             };
             self.radius = c.meta().radius * size_mult;
+            if c == ChampionId::Rick && self.rick_stacks > 0 {
+                mods.flat_ap += self.rick_stacks as f32 * 0.5;
+                self.spells.passive_stacks = (self.rick_stacks / 2).min(255) as u8;
+            }
         }
         let old_max_hp = self.stats.max_hp;
         self.status = status;
@@ -512,6 +520,8 @@ impl World {
             hit_flash_timer: 0.0,
             kills: 0,
             deaths: 0,
+            rick_stacks: 0,
+            rick_r_executes: 0,
             in_bush: 0,
             anim_time: 0.0,
             anim_state: AnimState::Idle,
@@ -620,6 +630,8 @@ impl World {
             hit_flash_timer: 0.0,
             kills: 0,
             deaths: 0,
+            rick_stacks: 0,
+            rick_r_executes: 0,
             in_bush: self.map.bush_at_world(safe_pos),
             anim_time: 0.0,
             anim_state: AnimState::Idle,
@@ -746,6 +758,8 @@ impl World {
             hit_flash_timer: 0.0,
             kills: 0,
             deaths: 0,
+            rick_stacks: 0,
+            rick_r_executes: 0,
             in_bush,
             anim_time: 0.0,
             anim_state: AnimState::Idle,
@@ -824,6 +838,8 @@ impl World {
             hit_flash_timer: 0.0,
             kills: 0,
             deaths: 0,
+            rick_stacks: 0,
+            rick_r_executes: 0,
             in_bush: self.map.bush_at_world(safe_pos),
             anim_time: 0.0,
             anim_state: AnimState::Idle,

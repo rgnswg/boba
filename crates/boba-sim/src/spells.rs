@@ -189,4 +189,14 @@ pub enum ZoneEffect {
         team: Team,
         damage: f32,
     },
+    RickArcaneDrop {
+        owner: UnitId,
+        team: Team,
+        damage: f32,
+    },
+    RickHypnoPortal {
+        owner: UnitId,
+        team: Team,
+        slow: f32,
+    },
 }

@@ -414,7 +414,16 @@ impl ChampionMeshLibrary {
             0.0
         };
 
-        let s = size_scale.clamp(0.85, 1.85);
+        let s = if champ == ChampionId::Rick {
+            1.0
+        } else {
+            size_scale.clamp(0.85, 1.85)
+        };
+        let hat_scale = if champ == ChampionId::Rick {
+            size_scale.clamp(1.0, 4.5)
+        } else {
+            1.0
+        };
         let scale_v = Vec3::new(1.0 + (s - 1.0) * 0.55, 1.0 + (s - 1.0) * 0.22, s);
         let roll_mat = if champ == ChampionId::Berso && anim_state == AnimState::Dash {
             let pivot = 0.88;
@@ -441,9 +450,16 @@ impl ChampionMeshLibrary {
             * Mat4::from_rotation_z(torso_lean * 0.55)
             * Mat4::from_rotation_y(-torso_twist * 0.6);
 
-        let cape_m = torso_m
-            * Mat4::from_translation(Vec3::new(rig.cape_x, rig.cape_y - rig.hip_y, 0.0))
-            * Mat4::from_rotation_z(-cape_lift);
+        let cape_m = if champ == ChampionId::Rick {
+            // Rick's pointed blue wizard hat sits on Bone 2 (parented to head_m) and grows taller with infinite AP stacks!
+            head_m
+                * Mat4::from_translation(Vec3::new(0.0, 0.34 * rig.hip_y, 0.0))
+                * Mat4::from_scale(Vec3::new(1.0, hat_scale, 1.0))
+        } else {
+            torso_m
+                * Mat4::from_translation(Vec3::new(rig.cape_x, rig.cape_y - rig.hip_y, 0.0))
+                * Mat4::from_rotation_z(-cape_lift)
+        };
 
         let left_leg_m = Mat4::from_translation(Vec3::new(0.0, rig.hip_y, -rig.leg_z))
             * Mat4::from_rotation_z(l_leg);
@@ -965,21 +981,21 @@ fn style_for(champ: ChampionId) -> HeroStyle {
         ChampionId::Rick => HeroStyle {
             hs: 1.02,
             bw: 0.94,
-            // Authentic Ahrim / Mystic Robes silhouette (from ref_ahrim!)
-            body: Color::rgb(64, 72, 134),
-            body_dark: Color::rgb(44, 50, 96),
-            trim: Color::rgb(122, 178, 218),     // Ahrim-style diamond embroidery
-            sleeve: Color::rgb(58, 66, 124),
-            cuff: Color::rgb(98, 152, 198),
-            leg: Color::rgb(48, 54, 102),
+            // Classic Merlin / Gandalf Blue Wizard Robes + Starry Gold Trim!
+            body: Color::rgb(46, 72, 178),       // Classic royal wizard blue robes
+            body_dark: Color::rgb(28, 44, 122),  // Deep midnight-blue robe shadow
+            trim: Color::rgb(232, 198, 78),      // Starry gold wizard trim
+            sleeve: Color::rgb(42, 66, 166),
+            cuff: Color::rgb(232, 198, 78),      // Gold wizard cuffs
+            leg: Color::rgb(34, 48, 118),
             knee: None,
-            boot: Color::rgb(82, 58, 38),
-            boot_cuff: Color::rgb(62, 44, 28),
-            skin: Color::rgb(206, 172, 142),
+            boot: Color::rgb(78, 56, 38),
+            boot_cuff: Color::rgb(58, 42, 28),
+            skin: Color::rgb(214, 180, 148),
             pauldron: None,
             skirt: SkirtStyle::LongRobe,
-            chest_detail: ChestDetail::DragonScales,
-            idle_r_arm: 0.24, // Holds tall gnarled staff upright like Ahrim!
+            chest_detail: ChestDetail::GoldTrimV,
+            idle_r_arm: 0.24, // Holds glowing Blue Arcane Scepter upright!
             idle_l_arm: -0.05,
         },
         ChampionId::Jester => HeroStyle {
@@ -1501,7 +1517,7 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
     );
 
     // Classic OSRS twin dark slit eyes flush against the face (never bulging like goggles!)
-    if show_face && champ != ChampionId::Rick {
+    if show_face {
         for sign in [-1.0_f32, 1.0] {
             let em = Mat4::from_translation(Vec3::new(0.130 * bw, 0.245 * hs, sign * 0.044 * bw))
                 * Mat4::from_rotation_y(sign * -0.28);
@@ -1674,32 +1690,35 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
             }
         }
         ChampionId::Rick => {
-            // AUTHENTIC AHRIM'S DEEP OPEN COWL (ref_ahrim.png):
-            // Peaked overhang shadowing eyes while showing lower face/chin cleanly!
-            // Back & crown cowl
-            let hm = Mat4::from_translation(Vec3::new(-0.04 * bw, 0.10 * hs, 0.0));
-            hb.push_loft_solid_transformed(
-                hm,
+            // Classic Merlin / Gandalf Wizard: flowing white hair + long flowing white beard down his chest!
+            // (His tall pointed blue wizard hat lives on Bone 2 so it grows dynamically taller with infinite AP stacks!)
+            let white = Color::rgb(238, 240, 246);
+            let silver = Color::rgb(204, 208, 218);
+            // Flowing white hair around back & temples
+            hb.push_loft_solid(
                 &[
-                    LoftRing { center: Vec3::new(0.0, 0.0, 0.0), rx: 0.145 * bw, rz: 0.195 * bw, color: st.body },
-                    LoftRing { center: Vec3::new(0.02, 0.20 * hs, 0.0), rx: 0.165 * bw, rz: 0.185 * bw, color: st.body },
-                    LoftRing { center: Vec3::new(-0.02, 0.37 * hs, 0.0), rx: 0.145 * bw, rz: 0.135 * bw, color: st.body },
-                    LoftRing { center: Vec3::new(-0.13, 0.45 * hs, 0.0), rx: 0.035, rz: 0.035, color: st.body },
+                    LoftRing { center: Vec3::new(-0.045 * bw, 0.08 * hs, 0.0), rx: 0.145 * bw, rz: 0.165 * bw, color: silver },
+                    LoftRing { center: Vec3::new(-0.025 * bw, 0.26 * hs, 0.0), rx: 0.152 * bw, rz: 0.158 * bw, color: white },
+                    LoftRing { center: Vec3::new(-0.010 * bw, 0.38 * hs, 0.0), rx: 0.140 * bw, rz: 0.142 * bw, color: white },
+                ],
+                7,
+                0.0,
+                true,
+                true,
+            );
+            // Long iconic Merlin / Gandalf white beard sweeping down over his chest!
+            hb.push_loft_solid(
+                &[
+                    LoftRing { center: Vec3::new(0.115 * bw, -0.34 * hs, 0.0), rx: 0.028 * bw, rz: 0.036 * bw, color: silver },
+                    LoftRing { center: Vec3::new(0.125 * bw, -0.14 * hs, 0.0), rx: 0.072 * bw, rz: 0.095 * bw, color: white },
+                    LoftRing { center: Vec3::new(0.118 * bw, 0.08 * hs, 0.0), rx: 0.095 * bw, rz: 0.118 * bw, color: white },
+                    LoftRing { center: Vec3::new(0.105 * bw, 0.17 * hs, 0.0), rx: 0.082 * bw, rz: 0.105 * bw, color: white },
                 ],
                 6,
                 0.0,
                 true,
                 true,
             );
-            // Sloped hood side flaps & overhanging peak visor (casts natural shade over brow)
-            for sign in [-1.0_f32, 1.0] {
-                let fm = Mat4::from_translation(Vec3::new(0.06 * bw, 0.23 * hs, sign * 0.155 * bw))
-                    * Mat4::from_rotation_x(sign * 0.18);
-                hb.push_oriented_box_solid(fm, Vec3::new(0.11 * bw, 0.16 * hs, 0.028 * bw), Vec3::new(0.13 * bw, 0.16 * hs, 0.028 * bw), st.body);
-            }
-            let peak = Mat4::from_translation(Vec3::new(0.10 * bw, 0.37 * hs, 0.0))
-                * Mat4::from_rotation_z(-0.26);
-            hb.push_oriented_box_solid(peak, Vec3::new(0.14 * bw, 0.04 * hs, 0.17 * bw), Vec3::new(0.09 * bw, 0.04 * hs, 0.11 * bw), st.body);
         }
         ChampionId::Kitena => {
             // Ash-silver / platinum-white hair with sleek back sweep & high ponytail (zero blocky cheek boxes!)
@@ -1843,9 +1862,27 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
     hb.compute_osrs_normals(62.0);
 
     // =========================================================================
-    // 3. BACK ACCESSORY BONE (Bone 2: animated demon wings for Pyra, future tail for Sorora)
+    // 3. BACK ACCESSORY BONE (Bone 2: animated demon wings for Pyra, infinite-growing wizard hat for Rick!)
     // =========================================================================
-    let mut cb = MeshBuilder::with_capacity(if champ == ChampionId::Pyra { 64 } else { 0 });
+    let mut cb = MeshBuilder::with_capacity(if matches!(champ, ChampionId::Pyra | ChampionId::Rick) { 64 } else { 0 });
+    if champ == ChampionId::Rick {
+        // Classic Merlin tall pointed blue wizard hat (parented to head_m, Y-scales with infinite AP stacks!)
+        cb.push_loft_solid(
+            &[
+                LoftRing { center: Vec3::new(-0.01, 0.0, 0.0), rx: 0.34 * bw, rz: 0.34 * bw, color: st.body_dark },
+                LoftRing { center: Vec3::new(-0.01, 0.03 * hs, 0.0), rx: 0.34 * bw, rz: 0.34 * bw, color: st.body },
+                LoftRing { center: Vec3::new(-0.01, 0.05 * hs, 0.0), rx: 0.175 * bw, rz: 0.175 * bw, color: st.trim },
+                LoftRing { center: Vec3::new(-0.01, 0.10 * hs, 0.0), rx: 0.165 * bw, rz: 0.165 * bw, color: st.body },
+                LoftRing { center: Vec3::new(-0.04, 0.36 * hs, 0.0), rx: 0.105 * bw, rz: 0.105 * bw, color: st.body },
+                LoftRing { center: Vec3::new(-0.14, 0.58 * hs, 0.0), rx: 0.022, rz: 0.022, color: st.trim },
+            ],
+            8,
+            0.0,
+            true,
+            false,
+        );
+        cb.compute_osrs_normals(55.0);
+    }
     if champ == ChampionId::Pyra {
         // Wide-set flapping little demon bat wings spreading OUTWARD along +-Z, clear of her bunny backpack!
         let wing_dark = Color::rgb(52, 24, 68);
@@ -2081,13 +2118,13 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
             );
         }
         ChampionId::Rick => {
-            // Authentic AHRIM'S GNARLED STORM STAFF held vertically (ref_ahrim.png!)
+            // Classic glowing Blue Arcane Scepter / Wizard Staff with crystal orb!
             add_osrs_staff(
                 &mut rab,
                 right_hand,
-                Color::rgb(64, 62, 74),
-                Color::rgb(122, 206, 242),
-                false,
+                Color::rgb(68, 92, 168),
+                Color::rgb(96, 214, 255),
+                true,
             );
         }
         ChampionId::Sorora => {

@@ -230,9 +230,9 @@ impl Unit {
     #[inline]
     pub fn pathing_radius(&self) -> f32 {
         match self.kind {
-            UnitKind::MinionMelee | UnitKind::MinionCaster => 0.24,
-            UnitKind::MinionCannon => 0.34,
-            UnitKind::MinionSuper => 0.42,
+            UnitKind::MinionMelee | UnitKind::MinionCaster => 0.20,
+            UnitKind::MinionCannon => 0.28,
+            UnitKind::MinionSuper => 0.36,
             _ => self.radius,
         }
     }
@@ -928,8 +928,9 @@ impl World {
         unit.swing_visual_timer = 0.0;
 
         let start = unit.pos;
+        let my_r = unit.radius;
         // Fast O(1) steering when direct line-of-sight is clear (makes RMB drag feel buttery smooth!)
-        let ok = if self.map.is_world_walkable(target) && has_line_of_sight(&self.map, start, target)
+        let mut ok = if self.map.is_world_walkable(target) && has_line_of_sight(&self.map, start, target)
         {
             unit.path.clear();
             if start.distance_squared(target) > 0.01 {
@@ -944,6 +945,18 @@ impl World {
             unit.path_index = 0;
             found
         };
+
+        // Clamp final waypoint to a wall-safe reachable point so clicking outside the map
+        // walks cleanly to the bridge edge and stops instead of running into the parapet forever!
+        if ok {
+            if let Some(last) = unit.path.last_mut() {
+                *last = self.map.resolve_wall_collision(*last, my_r);
+            }
+            if unit.path.len() == 1 && start.distance_squared(unit.path[0]) <= 0.025 {
+                unit.path.clear();
+                ok = false;
+            }
+        }
 
         if ok && unit.status.can_move() && unit.forced_move.is_none() && unit.cast_state.is_none() {
             let dir = unit.path[0] - unit.pos;
@@ -2232,7 +2245,19 @@ impl World {
         self.unit_ids_scratch.extend(self.units.keys());
         self.next_states_scratch.clear();
 
-        let body_dist = |a: &Unit, b: &Unit| -> f32 { a.pathing_radius() + b.pathing_radius() };
+        // LoL-calibrated bodyblock distance:
+        // - Champion vs Champion / Structure: full solid radius (zero visual clipping, tactical bodyblock)
+        // - Champion vs Minion: LoL ~58% champion pathing footprint + slim minion radius so waves never
+        //   feel like brick walls while still preserving physical presence & Ghosted value!
+        let body_dist = |a: &Unit, b: &Unit| -> f32 {
+            if a.kind.is_champion() && b.kind.is_minion() {
+                a.radius * 0.58 + b.pathing_radius()
+            } else if a.kind.is_minion() && b.kind.is_champion() {
+                b.radius * 0.58 + a.pathing_radius()
+            } else {
+                a.pathing_radius() + b.pathing_radius()
+            }
+        };
 
         for ui in 0..self.unit_ids_scratch.len() {
             let id = self.unit_ids_scratch[ui];
@@ -2322,7 +2347,13 @@ impl World {
                         break;
                     }
 
-                    let look_pad = if other.kind.is_minion() { 0.32 } else { 0.52 };
+                    let look_pad = if other.kind.is_minion() && !my_kind.is_minion() {
+                        0.14
+                    } else if other.kind.is_minion() {
+                        0.26
+                    } else {
+                        0.52
+                    };
                     let lookahead = min_d + look_pad;
                     if d < lookahead && d > 1e-4 {
                         let n = to_other / d;
@@ -2349,7 +2380,7 @@ impl World {
 
                             let urgency = ((lookahead - d) / look_pad).clamp(0.0, 1.0);
                             let blend_cap = if other.kind.is_minion() && !my_kind.is_minion() {
-                                0.58 // Gentle weave around minions (organic LoL minion-block!)
+                                0.32 // Light, fluid LoL-style weave past minions
                             } else {
                                 0.90
                             };
@@ -2401,7 +2432,7 @@ impl World {
                             };
                             let pen = min_d - d;
                             let factor = if other.kind.is_minion() && !my_kind.is_minion() {
-                                0.55 // Minion gives way slightly rather than acting as a brick wall
+                                0.30 // Minion gives way smoothly rather than pinning the champion
                             } else {
                                 1.0
                             };
@@ -2409,6 +2440,9 @@ impl World {
                         }
                     }
                 }
+
+                // Resolve map wall bounds before measuring progress so stuck_timer catches wall blocking!
+                candidate = self.map.resolve_wall_collision(candidate, my_r);
 
                 let actual = candidate - pos;
                 let moved = actual.length();
@@ -2418,18 +2452,18 @@ impl World {
                 if moved > 1e-4 {
                     new_facing = Some(actual.y.atan2(actual.x));
                 }
-                if pos.distance_squared(target) <= (step * 0.75).max(0.10).powi(2) {
+                if pos.distance_squared(target) <= (step * 0.75).max(0.12).powi(2) {
                     path_idx += 1;
                 } else {
                     break;
                 }
             }
 
-            // Anti-stuck safeguard: stop cleanly instead of infinitely running into a blocked destination!
+            // Anti-stuck safeguard: stop cleanly instead of infinitely running into a wall or blocked goal!
             let total_moved = pos.distance(start_pos);
             if total_moved < intended_step * 0.28 {
                 stuck_timer += dt;
-                if stuck_timer >= 0.22 && pos.distance(final_goal) <= 2.4 {
+                if (stuck_timer >= 0.20 && pos.distance(final_goal) <= 2.4) || stuck_timer >= 0.45 {
                     clear_path = true;
                     stuck_timer = 0.0;
                 }
@@ -2508,7 +2542,7 @@ impl World {
                         let weight = if u.kind.is_champion() && !my_moving && !other_immovable {
                             0.0 // Stationary champions are SOLID and NEVER pushed!
                         } else if u.kind.is_minion() && other.kind.is_champion() {
-                            0.45 // Minions gently part when a champion brushes past
+                            0.72 // Minions part readily when a champion brushes past (LoL feel)
                         } else if my_moving && other_immovable {
                             0.95
                         } else if my_moving && !other_immovable {
@@ -4854,6 +4888,53 @@ mod tests {
         assert_eq!(
             world.units[enemy].hp, start_hp,
             "Turret projectile MUST fizzle with 0 damage when turret dies mid-flight!"
+        );
+    }
+
+    #[test]
+    fn clicking_outside_map_walks_to_edge_and_stops_cleanly() {
+        let mut world = World::new(GameMap::aram_bridge());
+        let mongo = world.spawn_champion(ChampionId::Mongo, Team::Blue, Vec2::new(0.0, 0.0));
+
+        // Click outside the walkable bridge deck (off the parapet into the valley)
+        let outside_click = Vec2::new(-14.0, 14.0);
+        assert!(!world.map.is_world_walkable(outside_click));
+        assert!(world.order_move(mongo, outside_click));
+
+        for _ in 0..200 {
+            world.step(FIXED_DT);
+        }
+
+        let u = &world.units[mongo];
+        assert!(
+            u.pos.length() > 4.0,
+            "Champion should walk toward the bridge edge, pos={:?}",
+            u.pos
+        );
+        assert!(
+            world.map.is_world_walkable(u.pos),
+            "Champion must remain on walkable bridge terrain, pos={:?}",
+            u.pos
+        );
+        assert!(
+            !u.is_moving() && u.vel.length_squared() < 1e-4 && u.anim_state == AnimState::Idle,
+            "Champion must stop cleanly at the edge instead of running against the wall forever! moving={} vel={:?} anim={:?}",
+            u.is_moving(),
+            u.vel,
+            u.anim_state
+        );
+
+        // Clicking outside the map again while already at the edge must NOT run into the wall!
+        world.order_move(mongo, outside_click);
+        for _ in 0..40 {
+            world.step(FIXED_DT);
+        }
+        let u2 = &world.units[mongo];
+        assert!(
+            !u2.is_moving() && u2.anim_state == AnimState::Idle,
+            "Repeated off-bridge click at the edge should stay idle, moving={} anim={:?}",
+            u2.is_moving(),
+            u2.anim_state
         );
     }
 }

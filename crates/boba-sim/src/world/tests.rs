@@ -1066,3 +1066,30 @@
         assert_eq!(world.winner, Some(Team::Blue));
         assert!(world.events.iter().any(|e| matches!(e, SimEvent::MatchEnded { winner: Team::Blue })));
     }
+
+    #[test]
+    fn walldo_w_expands_bodyblock_radius_and_restores() {
+        let mut world = World::new(GameMap::aram_bridge());
+        let walldo = world.spawn_champion(ChampionId::Walldo, Team::Blue, Vec2::ZERO);
+        let base_r = ChampionId::Walldo.meta().radius;
+        assert!((world.units[walldo].radius - base_r).abs() < 1e-4);
+
+        // Activate W -> physical bodyblock radius widens immediately by +55%
+        assert!(world.order_cast_spell(walldo, SpellSlot::W, Vec2::ZERO, None));
+        assert!(
+            world.units[walldo].radius > base_r * 1.50,
+            "Walldo W should expand bodyblock radius: got {} vs base {}",
+            world.units[walldo].radius,
+            base_r
+        );
+
+        // After 3.6s (216 ticks), buff expires and radius restores cleanly
+        for _ in 0..220 {
+            world.step(FIXED_DT);
+        }
+        assert!(
+            (world.units[walldo].radius - base_r).abs() < 1e-4,
+            "Walldo radius should restore after W ends: got {}",
+            world.units[walldo].radius
+        );
+    }

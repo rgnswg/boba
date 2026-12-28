@@ -1,6 +1,6 @@
 # Kitena (ex-Sylva) -- Frostwood Ranger / Reina del Kiteo
 
-- **ID / Estado**: `ChampionId::Sylva` -> renombrar a `Kitena` (`3`) | `Implementado (Kit Completo; rework visual/nombre pendiente)`
+- **ID / Estado**: `ChampionId::Kitena` (`3`) | `Implementado (Kit Completo + Rework visual femenino)`
 - **Rol Principal / Secundario**: `Marksman` / `Kiting Carry`
 - **Recurso**: `Mana` (`320` max)
 - **Estilo de Ataque**: `Ranged` (`8.60m`, proyectil `FrostArrow` vel `26.0`) -- Arma: `FrostBow`
@@ -11,7 +11,7 @@
 ## 1. Fantasia, Tono Meta/OSRS y Silueta Visual
 - **Fantasia en 1 frase**: Clasica arquera femenina sensual de la fantasia cuya razon de existir es kitearte eternamente hacia atras mientras nunca logras tocarla.
 - **Guino / Tono Meta**: Nombre en honor al verbo *kitear* — arquetipo clasico de heroina estilizada de RPG/MOBA con arco, llevada al estilo low-poly OSRS-HD con silueta femenina marcada.
-- **Silueta y Paleta**: `height_scale: 0.98`, `body_width: 0.86` (silueta femenina estilizada y atletica), azul glacial (`[64, 152, 212]`) con acentos claros (`[215, 240, 255]`) y arco curvo elegante.
+- **Silueta y Paleta**: `height_scale: 0.98`, `body_width: 0.84` (silueta femenina estilizada con corse azul glacial, hombros descubiertos, minifalda de batalla, botas altas y cabello largo plateado), azul glacial (`[52, 138, 198]`) con acentos claros (`[214, 238, 255]`) y arco curvo elegante.
 - **Voz Generativa (Murmullo)**: Registro alto, corto y aireado (`F0 = 238 Hz`, `"hm"`, `"hya!"`).
 
 ---
@@ -41,7 +41,7 @@
 ## 3. Kit de Habilidades
 
 ### [P] Pasiva -- Tiro Escarchado / Frost Shot
-- **Resumen**: Los ataques basicos infligen `+15%` de dano total contra objetivos afectados por `SylvaFrost` (aplicado por `W` o el splash de `R`). Ademas, cada basico fuera de `Q` acumula `Concentracion` (`1..4` cargas por `5.0s`).
+- **Resumen**: Los ataques basicos infligen `+15%` de dano total contra objetivos afectados por `KitenaFrost` (aplicado por `W` o el splash de `R`). Ademas, cada basico fuera de `Q` acumula `Concentracion` (`1..4` cargas por `5.0s`).
 - **Feedback visual / HUD / Audio**: Cargas `0..4` en el icono `P` del HUD; cuerda pulsada Karplus-Strong en cada flecha.
 
 ### [Q] -- Concentracion / Ranger's Focus
@@ -54,13 +54,13 @@
 | Costo | CD Base | Cast Windup | Rango | Regla de Target | Indicador | Movimiento |
 |---|---|---|---|---|---|---|
 | `45` | `6.5s` | `0.14s` | `12.0m` | `Free` | `Cone (12m, +/-24 deg)` | `false` |
-- **Efecto**: Dispara `7` flechas de escarcha (`vel 26.0`) compartiendo `group_id` (maximo `1` impacto por objetivo). Inflige `65 + 75% AD` (`Physical`) y aplica `SylvaFrost` (`30% Slow`).
+- **Efecto**: Dispara `7` flechas de escarcha (`vel 26.0`) compartiendo `group_id` (maximo `1` impacto por objetivo). Inflige `65 + 75% AD` (`Physical`) y aplica `KitenaFrost` (`30% Slow`).
 
 ### [E] -- Red Evasiva / Evasive Net
 | Costo | CD Base | Cast Windup | Rango | Regla de Target | Indicador | Movimiento |
 |---|---|---|---|---|---|---|
 | `50` | `10.5s` | `0.08s` | `9.0m` | `Free` | `Line (9m, 1.20m)` | `true` |
-- **Efecto**: Dispara una red (`vel 22.0`) que inflige `60 + 50% AP` (`Magic`) y aplica `1.10s Root` al primer enemigo, mientras Sylva salta `4.2m` hacia atras (`vel 18.0`, no cruza muros).
+- **Efecto**: Dispara una red (`vel 22.0`) que inflige `60 + 50% AP` (`Magic`) y aplica `1.10s Root` al primer enemigo, mientras Kitena salta `4.2m` hacia atras (`vel 18.0`, no cruza muros).
 - **Edge Cases**: Al retroceder limpia el bloqueo de ataque basico para no volver caminando hacia el enemigo.
 
 ### [R] Definitiva -- Flecha de Cristal / Enchanted Crystal Arrow
@@ -69,7 +69,7 @@
 | `90` | `36.0s` | `0.22s` | `55.0m` | `Free` | `Line (24m vis, 1.90m)` | `false` |
 - **Efecto**: Dispara una flecha gigante (`vel 24.0`, atraviesa minions y estructuras, solo golpea **campeones enemigos**).
   - **Impacto directo**: `185 + 80% AD` (`Magic`) y `Stun` de `0.80s` a `2.40s` escalando con distancia (`max a 35m+`).
-  - **Splash (`3.3m`)**: `50%` dano magico y `SylvaFrost` (`35% Slow` por `2.5s`).
+  - **Splash (`3.3m`)**: `50%` dano magico y `KitenaFrost` (`35% Slow` por `2.5s`).
 
 ---
 
@@ -82,19 +82,19 @@
 ---
 
 ## 5. Sinergias de Equipo (3v3 ARAM y 5v5)
-- **Valkor**: Protege a Sylva con cuerpo y `W`, y encadena `Valkor R` con `Sylva R` para ~`3.4s` de CC total.
-- **Mongo**: `Sylva R/E` aseguran `Mongo Q1`; Mongo puede saltar con `W` a Sylva y patear divers con `R`.
+- **Walldo**: Protege a Kitena con su `W` (Postura de Muralla) y encadena `Walldo R` con `Kitena R` para ~`3.4s` de CC total.
+- **Mongo**: `Kitena R/E` aseguran `Mongo Q1`; Mongo puede saltar con `W` a Kitena y patear divers con `R`.
 - **Composicion ideal**: `Front-to-Back` o `Pick / Kite`.
 
 ---
 
 ## 6. Matchups y Contrajuego
-- **Fuerte contra**: Juggernauts y tanques lentos sin salto a muros (`Vexar`, `Krag`, `Valkor` sin `R`).
-- **Sufre contra**: Divers con doble gap-closer (`Mongo`, `Nyx`) que siguen despues de su `E`.
+- **Fuerte contra**: Juggernauts y tanques lentos sin salto a muros (`Pat'hovic`, `Catch-o`, `Walldo` sin `R`).
+- **Sufre contra**: Divers con doble gap-closer (`Mongo`, `Jester`) que siguen despues de su `E`.
 - **Como jugarle en contra**: Forzar su `E` antes de gastar tu segundo dash, y retroceder a un arbusto durante los `4.0s` de su `Q`.
 
 ---
 
 ## 7. Notas de Implementacion (`boba-sim` / `boba-client`)
-- Archivo sim: `crates/boba-sim/src/champions/sylva.rs`.
-- Tests cubiertos en `world.rs`: `sylva_w_volley_hits_once_per_target_and_e_roots_and_r_stuns`.
+- Archivo sim: `crates/boba-sim/src/champions/kitena.rs`.
+- Tests cubiertos en `world/tests.rs`: `kitena_w_volley_hits_once_per_target_and_e_roots_and_r_stuns`.

@@ -19,7 +19,7 @@ pub const SPELLS: [SpellSpec; 4] = [
         indicator: IndicatorShape::None,
     },
     SpellSpec {
-        name: "Muralla de Hierro",
+        name: "Postura de Muralla",
         mana_cost: 40.0,
         base_cd: 11.0,
         cast_time: 0.0,
@@ -67,10 +67,12 @@ pub fn cast(
             }
         }
         SpellSlot::W => {
-            // +35 Armor/MR + Thorns magic reflection for 3.5s
+            // Bodyblock Stance: widens physical bodyblock & skillshot-blocking radius (+55%),
+            // grants +35 Armor/MR + reactive thorns for 3.5s.
             if let Some(u) = world.units.get_mut(caster) {
                 u.buffs
                     .apply(BuffKind::WalldoIronWall, Some(caster), 3.5, 1, 1, 35.0, 0.0);
+                u.recompute_stats();
             }
         }
         SpellSlot::E => {

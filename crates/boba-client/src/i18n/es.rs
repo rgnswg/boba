@@ -262,9 +262,9 @@ pub static ES: Locale = Locale {
                     detail_desc: "Reset instantáneo. Próximo golpe: +55 + 35% AD daño físico extra y Aturde 0.75s.",
                 },
                 SpellLocale {
-                    name: "Muralla de Hierro",
-                    short_desc: "Aumenta Armadura y Resistencia Mágica reflejando daño mágico a atacantes.",
-                    detail_desc: "+35 Armadura y MR por 3.5s. Ataques recibidos reflejan 24 + 25% Armadura de daño mágico.",
+                    name: "Postura de Muralla",
+                    short_desc: "Ensancha su espalda para bodyblockear (+55% tamaño), sumando Armadura, MR y espinas.",
+                    detail_desc: "+55% radio de bodyblock/bloqueo de proyectiles + 35 Armadura/MR + espinas por 3.5s.",
                 },
                 SpellLocale {
                     name: "Carga Implacable",

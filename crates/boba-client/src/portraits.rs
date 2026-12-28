@@ -80,6 +80,7 @@ impl PortraitLibrary {
                     0.0,
                     0.0,
                     AnimState::Idle,
+                    1.0,
                     false,
                     false,
                     StatusFlags::default(),

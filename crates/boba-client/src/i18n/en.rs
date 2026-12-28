@@ -262,9 +262,9 @@ pub static EN: Locale = Locale {
                     detail_desc: "Instant AA reset. Next hit deals +55 + 35% AD bonus physical damage and Stuns for 0.75s.",
                 },
                 SpellLocale {
-                    name: "Iron Wall",
-                    short_desc: "Fortify armor and magic resist while reflecting magic thorns to attackers.",
-                    detail_desc: "+35 Armor & MR for 3.5s. Basic attacks taken reflect 24 + 25% Armor magic damage.",
+                    name: "Wall Stance",
+                    short_desc: "Widen into a massive bodyblock wall (+55% size), gaining Armor/MR and thorns.",
+                    detail_desc: "Expands bodyblock & skillshot-blocking size by +55% + 35 Armor/MR + thorns for 3.5s.",
                 },
                 SpellLocale {
                     name: "Relentless Charge",

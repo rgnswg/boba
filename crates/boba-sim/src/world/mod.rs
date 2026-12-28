@@ -262,6 +262,13 @@ impl Unit {
             if c.meta().ghosted_passive {
                 status.insert(StatusFlags::GHOSTED);
             }
+            // Walldo W (Bodyblock Stance) dynamically widens his physical wall footprint!
+            let size_mult = if self.buffs.has(BuffKind::WalldoIronWall) {
+                1.55
+            } else {
+                1.0
+            };
+            self.radius = c.meta().radius * size_mult;
         }
         let old_max_hp = self.stats.max_hp;
         self.status = status;

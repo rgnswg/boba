@@ -46,8 +46,6 @@ fn main() {
     } else {
         if target_os == "macos" {
             println!("cargo:rustc-link-lib=framework=OpenGL");
-        } else if target_os == "linux" {
-            println!("cargo:rustc-link-lib=GL");
         }
 
         if let Ok(lib) = pkg_config::Config::new().probe("raylib") {
@@ -62,13 +60,18 @@ fn main() {
             } else if target_os == "linux" {
                 include_paths.push(PathBuf::from("/usr/include"));
                 include_paths.push(PathBuf::from("/usr/local/include"));
-                println!("cargo:rustc-link-lib=m");
-                println!("cargo:rustc-link-lib=pthread");
-                println!("cargo:rustc-link-lib=dl");
-                println!("cargo:rustc-link-lib=rt");
-                println!("cargo:rustc-link-lib=X11");
             }
             println!("cargo:rustc-link-lib=raylib");
+        }
+
+        // On Linux, static libraylib.a requires these system libraries AFTER -lraylib for GNU ld.
+        if target_os == "linux" {
+            println!("cargo:rustc-link-lib=GL");
+            println!("cargo:rustc-link-lib=m");
+            println!("cargo:rustc-link-lib=pthread");
+            println!("cargo:rustc-link-lib=dl");
+            println!("cargo:rustc-link-lib=rt");
+            println!("cargo:rustc-link-lib=X11");
         }
     }
 

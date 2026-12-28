@@ -72,10 +72,11 @@ pub enum SfxId {
     TurretLockWarning = 40,
     PlayerDeath = 41,
     PlayerRespawn = 42,
+    RevolverShot = 43,
 }
 
 impl SfxId {
-    const COUNT: usize = 43;
+    const COUNT: usize = 44;
 
     const ALL: [SfxId; Self::COUNT] = [
         SfxId::UiClick,
@@ -121,6 +122,7 @@ impl SfxId {
         SfxId::TurretLockWarning,
         SfxId::PlayerDeath,
         SfxId::PlayerRespawn,
+        SfxId::RevolverShot,
     ];
 
     fn alias_count(self) -> usize {
@@ -130,6 +132,7 @@ impl SfxId {
             | SfxId::HitArrow
             | SfxId::HitMagic
             | SfxId::BowRelease
+            | SfxId::RevolverShot
             | SfxId::TurretFire
             | SfxId::MinionHit => 5,
             SfxId::UiClick
@@ -655,6 +658,8 @@ impl AudioEngine {
                         ZoneVisual::FrostBurst => SfxId::SpellCrystalArrow,
                         ZoneVisual::RelicHeal => SfxId::Heal,
                         ZoneVisual::StaticBurst => SfxId::SpellTempest,
+                        ZoneVisual::PowderBlast => SfxId::SpellSeismicSlam,
+                        ZoneVisual::SmokeCloud => SfxId::SpellSnareNet,
                     };
                     self.play_world(id, pos, cam_center, 0.66, 1.0);
                 }
@@ -747,10 +752,18 @@ impl AudioEngine {
                 ProjectileVisual::MinionBolt => {
                     // Intentionally silent or feather-light so waves never drown champion combat
                 }
+                ProjectileVisual::Bullet => {
+                    self.play_world(SfxId::RevolverShot, pos, cam_center, 0.62, 1.0);
+                }
+                ProjectileVisual::PowderShell => {
+                    self.play_world(SfxId::RevolverShot, pos, cam_center, 0.76, 0.86);
+                }
+                ProjectileVisual::HeavyShell => {
+                    self.play_world(SfxId::RevolverShot, pos, cam_center, 0.88, 0.66);
+                }
                 ProjectileVisual::FireBolt
                 | ProjectileVisual::StormOrb
-                | ProjectileVisual::SunBolt
-                | ProjectileVisual::Bullet => {
+                | ProjectileVisual::SunBolt => {
                     self.play_world(SfxId::SpellWhoosh, pos, cam_center, 0.48, 1.15);
                 }
             }
@@ -1326,6 +1339,7 @@ fn synthesize_sfx(id: SfxId) -> Vec<i16> {
         SfxId::TurretLockWarning => synth_turret_lock_warning(),
         SfxId::PlayerDeath => synth_player_death(),
         SfxId::PlayerRespawn => synth_player_respawn(),
+        SfxId::RevolverShot => synth_revolver_shot(&mut rng),
     }
 }
 
@@ -1504,6 +1518,56 @@ fn synth_heavy_thump(
         buf[i] = body + crunch;
     }
     finalize_pcm(&buf, 0.68)
+}
+
+/// Iconic Spaghetti Western revolver crack (hammer click + dry high-mid gunpowder whip + subtle canyon slapback).
+fn synth_revolver_shot(rng: &mut Rng) -> Vec<i16> {
+    let dur = 0.21;
+    let n = (dur * SR_F) as usize;
+    let mut dry = vec![0.0f32; n];
+    let mut bp_crack = Biquad::bandpass(2450.0, 1.45);
+    let mut bp_body = Biquad::bandpass(780.0, 1.1);
+    let mut lp_echo = Biquad::lowpass(1550.0, 0.78);
+    let mut lp_out = Biquad::lowpass(4800.0, 0.75);
+    let mut kick_phase = 0.0f32;
+    let mut ric_phase = 0.0f32;
+
+    for i in 0..n {
+        let t = i as f32 / SR_F;
+        let noise = rng.bipolar();
+
+        // Layer 1: crisp metallic hammer-primer click (0..8ms)
+        let hammer = (TAU * 3400.0 * t).sin() * (-t * 260.0).exp() * 0.26;
+
+        // Layer 2: sharp dry gunpowder whip-crack (0..28ms)
+        let crack = (bp_crack.process(noise) * 1.55).tanh() * (-t * 68.0).exp() * 0.92;
+
+        // Layer 3: tight wooden/iron chamber kick (210 -> 72 Hz)
+        let f_kick = 72.0 + 165.0 * (-t * 62.0).exp();
+        kick_phase += TAU * f_kick / SR_F;
+        let kick = (kick_phase.sin() * 1.3).tanh() * (-t * 36.0).exp() * 0.48
+            + bp_body.process(noise) * (-t * 48.0).exp() * 0.36;
+
+        // Layer 4: whisper-subtle Western steel ring / canyon twang tail
+        let f_ric = 840.0 + 780.0 * (-t * 22.0).exp();
+        ric_phase += TAU * f_ric / SR_F;
+        let ring = ric_phase.sin() * (t / 0.012).min(1.0) * (-t * 28.0).exp() * 0.08;
+
+        dry[i] = hammer + crack + kick + ring;
+    }
+
+    // Subtle 42ms desert canyon slapback echo (warm low-passed reflection for authentic Western space!)
+    let delay = (0.042 * SR_F) as usize;
+    let mut buf = vec![0.0f32; n];
+    for i in 0..n {
+        let echo = if i >= delay {
+            lp_echo.process(dry[i - delay]) * 0.30
+        } else {
+            0.0
+        };
+        buf[i] = lp_out.process(dry[i] + echo);
+    }
+    finalize_pcm(&buf, 0.64)
 }
 
 /// Crisp LoL/OSRS arrow shot ("flechazo"):

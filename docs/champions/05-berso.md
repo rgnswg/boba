@@ -1,6 +1,6 @@
 # Berso (ex-Flint) -- El Pistolero / The Bridge Outlaw
 
-- **ID / Estado**: `ChampionId::Flint` -> renombrar a `Berso` (`4`) | `En Diseno (Rig 3D + Stats Base implementados)`
+- **ID / Estado**: `ChampionId::Berso` (`4`) | `Implementado (Kit Completo + Rig 3D Cowboy)`
 - **Rol Principal / Secundario**: `Marksman` / `Skirmisher`
 - **Recurso**: `Mana` (`340` max) + posible tambor de balas (`6` tiros)
 - **Estilo de Ataque**: `Ranged` intermedio (`~6.2m - 7.0m`, tipo Graves; proyectil `Bullet` vel `30.0`) -- Arma: **Revolver**
@@ -30,22 +30,26 @@
 
 ---
 
-## 3. Kit de Habilidades (En Diseno)
+## 3. Kit de Habilidades (Implementado)
 
-### [P] Pasiva -- Tambor de Seis / Heavy Cylinder (Sugerencia)
-- **Idea / Mecanica**: Revolver de disparos pesados de rango intermedio (estilo Graves): tiros con gran pegada (opcional: la 6ta bala del tambor hace critico garantizado o perfora un poco de armadura).
+### [P] Pasiva -- Tambor de Seis / Six-Shooter
+- **Efecto**: Cada ataque basico carga el tambor (`1..5`); el **6to disparo** es un **Critico garantizado** (`1.75x`) con `+15% AD` de dano fisico extra y reinicia el tambor.
 
-### [Q] -- Tiro de Polvora / Ricochet Shot
-- **Idea / Mecanica**: Disparo en linea que explota en un segundo estallido al final del recorrido o al chocar contra la baranda del puente (guiño directo al Q de Graves).
+### [Q] -- Tiro de Polvora / Powder Shot
+- **Stats**: `55 Mana` | `7.5s CD` | `0.14s` cast | `8.2m` alcance | `Line`
+- **Efecto**: Disparo perforante (`65 + 75% AD` fisico) que detona en una explosion de polvora (`2.5m` radio, `95 + 90% AD` fisico) tras `0.45s` al final del recorrido, o casi al instante (`0.18s`) si golpea contra la baranda del puente.
 
-### [W] -- Cortina de Humo / Polvareda
-- **Idea / Mecanica**: Lanza un frasco de polvora que crea una zona de humo/polvo ralentizando enemigos y reduciendo visibilidad.
+### [W] -- Polvareda / Dust Cloud
+- **Stats**: `55 Mana` | `11.0s CD` | `0.12s` cast | `9.5m` alcance | `CircleAoe (2.9m)`
+- **Efecto**: Frasco de polvora que estalla en humo denso infligiendo `70 + 60% AP + 35% AD` (`Magic`), `45% Slow` (`2.2s`) y `0.75s Silence`.
 
-### [E] -- Desenfunde Rapido / Quickdraw Dash
-- **Idea / Mecanica**: Dash corto tactico que recarga balas / resetea el basico y otorga armadura temporal para aguantar peleas de rango medio.
+### [E] -- Desenfunde Rapido / Quickdraw
+- **Stats**: `40 Mana` | `9.0s CD` | `0.0s` cast | `4.6m` dash | `Line`
+- **Efecto**: Dash tactico que **resetea el ataque basico**, avanza `+1` bala el tambor y otorga **Temple** (`+18 Armor / +12 MR` por `4.5s`, acumulable hasta `3` cargas).
 
 ### [R] Definitiva -- Calibre Pesado / High Noon Blast
-- **Idea / Mecanica**: Disparo masivo de revolver en linea que explota en cono detras del primer campeon impactado y empuja a Berso ligeramente hacia atras por el retroceso.
+- **Stats**: `90 Mana` | `34.0s CD` | `0.18s` cast | `13.0m` alcance | `Line`
+- **Efecto**: Disparo explosivo (`210 + 115% AD` fisico al primer campeon) que estalla en un **cono trasero de `5.5m`** (`155 + 85% AD` fisico) mientras el retroceso empuja a Berso `2.6m` hacia atras.
 
 ---
 

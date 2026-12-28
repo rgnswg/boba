@@ -52,6 +52,17 @@ pub enum ProjectileEffect {
         damage: f32,
         stun_duration: f32,
     },
+    BersoPowderShot {
+        damage: f32,
+        detonate_damage: f32,
+        detonate_radius: f32,
+    },
+    BersoHighNoon {
+        primary_damage: f32,
+        cone_damage: f32,
+        cone_range: f32,
+        dir: Vec2,
+    },
     GenericSpell {
         damage: f32,
         dmg_type: DamageType,

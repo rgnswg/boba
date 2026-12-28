@@ -1146,3 +1146,48 @@
         );
         assert!(world.units[enemy].status.contains(StatusFlags::SILENCED));
     }
+
+    #[test]
+    fn berso_full_combo_passive_crit_q_detonate_w_smoke_e_grit_r_recoil() {
+        let mut world = World::new(GameMap::aram_bridge());
+        let berso = world.spawn_champion(ChampionId::Berso, Team::Blue, Vec2::new(-3.0, 0.0));
+        let enemy = world.spawn_champion(ChampionId::Walldo, Team::Red, Vec2::new(2.5, 0.0));
+        let base_armor = world.units[berso].stats.armor;
+
+        // E Quickdraw dashes forward, grants True Grit (+Armor) and loads +1 cylinder stack
+        assert!(world.order_cast_spell(berso, SpellSlot::E, Vec2::new(1.0, 0.0), None));
+        for _ in 0..16 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[berso].stats.armor >= base_armor + 17.5);
+        assert_eq!(world.units[berso].spells.passive_stacks, 1);
+
+        // W Dust Cloud slows and briefly silences enemy after canister lands
+        assert!(world.order_cast_spell(berso, SpellSlot::W, world.units[enemy].pos, None));
+        for _ in 0..28 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[enemy].status.contains(StatusFlags::SLOWED));
+        assert!(world.units[enemy].status.contains(StatusFlags::SILENCED));
+
+        // Q Powder Shot hits on pass-through AND detonates at end of range for second hit
+        let hp_before_q = world.units[enemy].hp;
+        assert!(world.order_cast_spell(berso, SpellSlot::Q, world.units[enemy].pos, None));
+        for _ in 0..65 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[enemy].hp < hp_before_q - 40.0);
+
+        // R High Noon Blast deals heavy damage and recoils Berso backward
+        let pos_before_r = world.units[berso].pos;
+        let hp_before_r = world.units[enemy].hp;
+        assert!(world.order_cast_spell(berso, SpellSlot::R, world.units[enemy].pos, None));
+        for _ in 0..30 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[enemy].hp < hp_before_r - 120.0);
+        assert!(
+            world.units[berso].pos.x < pos_before_r.x - 1.5,
+            "Berso R should recoil him backward"
+        );
+    }

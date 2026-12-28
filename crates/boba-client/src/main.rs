@@ -2103,6 +2103,29 @@ fn main() {
                         active_hooks[active_hook_count] = (p.net_id, p.pos, p.facing);
                         active_hook_count += 1;
                     }
+                    // Gunpowder smoke trail puffs for Berso Q (PowderShell) & R (HeavyShell)!
+                    if matches!(
+                        p.visual,
+                        boba_sim::ProjectileVisual::PowderShell
+                            | boba_sim::ProjectileVisual::HeavyShell
+                    ) && ((now * 28.0) as u32 != ((now - dt).max(0.0) * 28.0) as u32)
+                    {
+                        let is_r = p.visual == boba_sim::ProjectileVisual::HeavyShell;
+                        vfx.push_smoke_puff(
+                            p.pos,
+                            if is_r { 1.45 } else { 0.95 },
+                            if is_r { 0.36 } else { 0.26 },
+                            boba_sim::ZoneVisual::SmokeCloud,
+                        );
+                        if is_r {
+                            vfx.push_smoke_puff(
+                                p.pos,
+                                0.85,
+                                0.16,
+                                boba_sim::ZoneVisual::PowderBlast,
+                            );
+                        }
+                    }
                 }
                 let mut catcho_arms = [(0u32, Vec2::ZERO, 0.0f32); 4];
                 let mut catcho_arm_count = 0usize;
@@ -2127,6 +2150,50 @@ fn main() {
                     &world_shader,
                     world_material,
                 );
+                // Parabolic lobbed smoke-canister grenade for Berso W (Dust Cloud)!
+                let mut active_smokes = [(Vec2::ZERO, 0.0f32); 6];
+                let mut active_smoke_count = 0usize;
+                for z in &scene.zones {
+                    if z.visual == boba_sim::ZoneVisual::SmokeCloud
+                        && active_smoke_count < active_smokes.len()
+                    {
+                        active_smokes[active_smoke_count] = (z.pos, z.progress);
+                        active_smoke_count += 1;
+                    }
+                }
+                if active_smoke_count > 0 {
+                    let mut berso_hands = [Vec2::ZERO; 4];
+                    let mut berso_hand_count = 0usize;
+                    for u in &scene.units {
+                        if u.alive
+                            && u.kind == UnitKind::Champion(ChampionId::Berso)
+                            && berso_hand_count < berso_hands.len()
+                        {
+                            berso_hands[berso_hand_count] =
+                                u.pos + Vec2::from_angle(u.raw_facing - 0.35) * 0.40;
+                            berso_hand_count += 1;
+                        }
+                    }
+                    vfx.sync_and_draw_canisters(
+                        &active_smokes[..active_smoke_count],
+                        &berso_hands[..berso_hand_count],
+                        &proj_meshes,
+                        |pt| active_map.height_at_world(pt),
+                        now,
+                        &world_shader,
+                        world_material,
+                    );
+                } else {
+                    vfx.sync_and_draw_canisters(
+                        &[],
+                        &[],
+                        &proj_meshes,
+                        |pt| active_map.height_at_world(pt),
+                        now,
+                        &world_shader,
+                        world_material,
+                    );
+                }
 
                 unsafe { EndMode3D() };
 

@@ -1,3 +1,4 @@
+pub mod berso;
 pub mod catcho;
 pub mod kitena;
 pub mod mongo;
@@ -53,6 +54,7 @@ impl ChampionId {
             ChampionId::Walldo => &walldo::SPELLS,
             ChampionId::Catcho => &catcho::SPELLS,
             ChampionId::Kitena => &kitena::SPELLS,
+            ChampionId::Berso => &berso::SPELLS,
             _ => &PLACEHOLDER_SPELLS,
         }
     }
@@ -63,6 +65,7 @@ impl ChampionId {
             ChampionId::Walldo => "Baluarte de Runita",
             ChampionId::Catcho => "Chatarra Remachada",
             ChampionId::Kitena => "Tiro Escarchado",
+            ChampionId::Berso => "Tambor de Seis",
             _ => "Pasiva (Etapa 5)",
         }
     }
@@ -70,7 +73,11 @@ impl ChampionId {
     pub fn has_full_kit(self) -> bool {
         matches!(
             self,
-            ChampionId::Mongo | ChampionId::Walldo | ChampionId::Catcho | ChampionId::Kitena
+            ChampionId::Mongo
+                | ChampionId::Walldo
+                | ChampionId::Catcho
+                | ChampionId::Kitena
+                | ChampionId::Berso
         )
     }
 }
@@ -161,6 +168,7 @@ pub fn execute_spell(
         ChampionId::Walldo => walldo::cast(world, caster, slot, target_pos, target_unit),
         ChampionId::Catcho => catcho::cast(world, caster, slot, target_pos, target_unit),
         ChampionId::Kitena => kitena::cast(world, caster, slot, target_pos, target_unit),
+        ChampionId::Berso => berso::cast(world, caster, slot, target_pos, target_unit),
         _ => {
             // Simple energy bolt fallback for Stage 5 champions so every key feels responsive
             if slot == SpellSlot::Q {
@@ -308,29 +316,29 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
     ChampionMeta {
         id: ChampionId::Berso,
         name: "Berso",
-        title: "Artillero de Pólvora",
+        title: "El Pistolero",
         role: ChampionRole::Marksman,
         weapon: WeaponStyle::TwinPistols,
         base_stats: BaseStats {
-            max_hp: 585.0,
-            hp_regen: 1.4,
+            max_hp: 600.0,
+            hp_regen: 1.5,
             max_mana: 340.0,
             mana_regen: 3.6,
-            ad: 64.0,
+            ad: 68.0,
             ap: 0.0,
-            armor: 28.0,
+            armor: 32.0,
             mr: 30.0,
-            attack_speed: 0.88,
+            attack_speed: 0.86,
             attack_windup: 0.19,
-            attack_range: 7.8,
+            attack_range: 5.6,
             move_speed: 6.2,
             crit_chance: 0.10,
         },
         attack_projectile: Some((30.0, ProjectileVisual::Bullet)),
         radius: 0.60,
         ghosted_passive: false,
-        height_scale: 0.86,
-        body_width: 1.08,
+        height_scale: 1.02,
+        body_width: 0.94,
         primary_rgb: [176, 110, 56],
         accent_rgb: [242, 198, 72],
     },

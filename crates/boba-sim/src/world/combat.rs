@@ -246,7 +246,23 @@ impl World {
             )
         };
 
-        let is_crit = crit_chance > 0.0 && self.next_rand_f32() < crit_chance;
+        let mut is_crit = crit_chance > 0.0 && self.next_rand_f32() < crit_chance;
+        if kind == UnitKind::Champion(ChampionId::Berso) {
+            // Passive: Six-Shooter — every 6th shot (when cylinder already has 5 stacks) is a guaranteed Crit + 15% AD!
+            if let Some(me) = self.units.get_mut(attacker) {
+                let stacks = me.buffs.stacks(BuffKind::BersoCylinder);
+                if stacks >= 5 {
+                    is_crit = true;
+                    damage += me.stats.ad * 0.15;
+                    me.buffs.remove_kind(BuffKind::BersoCylinder);
+                    me.spells.passive_stacks = 0;
+                } else {
+                    me.buffs
+                        .apply(BuffKind::BersoCylinder, Some(attacker), 8.0, 1, 5, 1.0, 0.0);
+                    me.spells.passive_stacks = me.buffs.stacks(BuffKind::BersoCylinder);
+                }
+            }
+        }
         if is_crit {
             damage *= 1.75;
         }
@@ -471,7 +487,56 @@ impl World {
                         }
                     }
 
-                    if next_traveled >= max_range {
+                    let hit_wall = matches!(effect, ProjectileEffect::BersoPowderShot { .. })
+                        && !self.map.is_world_walkable(next_pos);
+                    if next_traveled >= max_range || hit_wall {
+                        match effect {
+                            ProjectileEffect::BersoPowderShot {
+                                detonate_damage,
+                                detonate_radius,
+                                ..
+                            } => {
+                                let blast_pos = if hit_wall {
+                                    self.projectiles[pid].pos
+                                } else {
+                                    next_pos
+                                };
+                                let delay = if hit_wall { 0.18 } else { 0.45 };
+                                let nid = self.alloc_net_id();
+                                self.zones.insert(crate::spells::AreaZone {
+                                    net_id: nid,
+                                    owner,
+                                    team,
+                                    pos: blast_pos,
+                                    radius: detonate_radius,
+                                    elapsed: 0.0,
+                                    duration: delay,
+                                    visual: ZoneVisual::PowderBlast,
+                                    effect: ZoneEffect::BersoPowderDetonate {
+                                        owner,
+                                        team,
+                                        damage: detonate_damage,
+                                    },
+                                });
+                            }
+                            ProjectileEffect::BersoHighNoon {
+                                cone_damage,
+                                cone_range,
+                                dir: r_dir,
+                                ..
+                            } => {
+                                self.trigger_berso_high_noon_cone(
+                                    owner,
+                                    team,
+                                    next_pos,
+                                    r_dir,
+                                    cone_range,
+                                    cone_damage,
+                                    None,
+                                );
+                            }
+                            _ => {}
+                        }
                         self.proj_remove_scratch.push(pid);
                     } else {
                         let pr = &mut self.projectiles[pid];
@@ -670,6 +735,41 @@ impl World {
                 }
                 crate::champions::catcho::try_trigger_scrap_shield(self, owner, target);
             }
+            ProjectileEffect::BersoPowderShot { damage, .. } => {
+                self.queue_damage(DamageRequest {
+                    source: owner,
+                    target,
+                    raw_amount: damage,
+                    dmg_type: DamageType::Physical,
+                    is_basic_attack: false,
+                    is_crit: false,
+                });
+            }
+            ProjectileEffect::BersoHighNoon {
+                primary_damage,
+                cone_damage,
+                cone_range,
+                dir,
+            } => {
+                self.queue_damage(DamageRequest {
+                    source: owner,
+                    target,
+                    raw_amount: primary_damage,
+                    dmg_type: DamageType::Physical,
+                    is_basic_attack: false,
+                    is_crit: false,
+                });
+                let owner_team = self.units.get(owner).map_or(Team::Neutral, |u| u.team);
+                self.trigger_berso_high_noon_cone(
+                    owner,
+                    owner_team,
+                    hit_pos,
+                    dir,
+                    cone_range,
+                    cone_damage,
+                    Some(target),
+                );
+            }
             ProjectileEffect::GenericSpell { damage, dmg_type } => {
                 self.queue_damage(DamageRequest {
                     source: owner,
@@ -696,34 +796,132 @@ impl World {
         });
 
         for (pos, radius, effect) in finished {
-            if let ZoneEffect::RelicHealPulse { heal_pct, mana_pct } = effect {
-                let ids: Vec<UnitId> = self
-                    .units
-                    .iter()
-                    .filter(|(_, u)| u.alive && u.kind.is_champion() && u.pos.distance(pos) <= radius)
-                    .map(|(id, _)| id)
-                    .collect();
-                for cid in ids {
-                    let (max_hp, max_mana) = {
-                        let u = &self.units[cid];
-                        (u.stats.max_hp, u.stats.max_mana)
-                    };
-                    self.queue_heal(HealRequest {
-                        source: cid,
-                        target: cid,
-                        raw_amount: max_hp * heal_pct,
-                    });
-                    if let Some(u) = self.units.get_mut(cid) {
-                        u.mana = (u.mana + max_mana * mana_pct).min(u.stats.max_mana);
+            match effect {
+                ZoneEffect::RelicHealPulse { heal_pct, mana_pct } => {
+                    let ids: Vec<UnitId> = self
+                        .units
+                        .iter()
+                        .filter(|(_, u)| u.alive && u.kind.is_champion() && u.pos.distance(pos) <= radius)
+                        .map(|(id, _)| id)
+                        .collect();
+                    for cid in ids {
+                        let (max_hp, max_mana) = {
+                            let u = &self.units[cid];
+                            (u.stats.max_hp, u.stats.max_mana)
+                        };
+                        self.queue_heal(HealRequest {
+                            source: cid,
+                            target: cid,
+                            raw_amount: max_hp * heal_pct,
+                        });
+                        if let Some(u) = self.units.get_mut(cid) {
+                            u.mana = (u.mana + max_mana * mana_pct).min(u.stats.max_mana);
+                        }
                     }
+                    self.events.push(SimEvent::ImpactBurst {
+                        pos,
+                        radius,
+                        visual: ZoneVisual::RelicHeal,
+                    });
                 }
-                self.events.push(SimEvent::ImpactBurst {
-                    pos,
-                    radius,
-                    visual: ZoneVisual::RelicHeal,
+                ZoneEffect::BersoPowderDetonate {
+                    owner,
+                    team,
+                    damage,
+                } => {
+                    let victims = self.query_enemies_in_radius(pos, radius, team);
+                    for vid in victims {
+                        self.queue_damage(DamageRequest {
+                            source: owner,
+                            target: vid,
+                            raw_amount: damage,
+                            dmg_type: DamageType::Physical,
+                            is_basic_attack: false,
+                            is_crit: false,
+                        });
+                    }
+                    self.events.push(SimEvent::ImpactBurst {
+                        pos,
+                        radius,
+                        visual: ZoneVisual::PowderBlast,
+                    });
+                }
+                ZoneEffect::BersoSmokeCloud {
+                    owner,
+                    team,
+                    damage,
+                    slow,
+                    silence_dur,
+                } => {
+                    let victims = self.query_enemies_in_radius(pos, radius, team);
+                    for vid in victims {
+                        self.queue_damage(DamageRequest {
+                            source: owner,
+                            target: vid,
+                            raw_amount: damage,
+                            dmg_type: DamageType::Magic,
+                            is_basic_attack: false,
+                            is_crit: false,
+                        });
+                        if self.units.get(vid).is_some_and(|e| !e.kind.is_structure()) {
+                            self.apply_cc_or_buff(vid, BuffKind::Slow, Some(owner), 2.2, 1, 1, slow);
+                            self.apply_cc_or_buff(
+                                vid,
+                                BuffKind::Silence,
+                                Some(owner),
+                                silence_dur,
+                                1,
+                                1,
+                                0.0,
+                            );
+                        }
+                    }
+                    self.events.push(SimEvent::ImpactBurst {
+                        pos,
+                        radius,
+                        visual: ZoneVisual::SmokeCloud,
+                    });
+                }
+                ZoneEffect::VisualOnly => {}
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn trigger_berso_high_noon_cone(
+        &mut self,
+        owner: UnitId,
+        owner_team: Team,
+        origin: Vec2,
+        dir: Vec2,
+        cone_range: f32,
+        cone_damage: f32,
+        exclude: Option<UnitId>,
+    ) {
+        let dir = dir.normalize_or_zero();
+        let victims = self.query_enemies_in_radius(origin, cone_range, owner_team);
+        for vid in victims {
+            if Some(vid) == exclude {
+                continue;
+            }
+            let Some(v) = self.units.get(vid) else { continue };
+            let to_v = (v.pos - origin).normalize_or_zero();
+            if dir.dot(to_v) >= 0.45 {
+                self.queue_damage(DamageRequest {
+                    source: owner,
+                    target: vid,
+                    raw_amount: cone_damage,
+                    dmg_type: DamageType::Physical,
+                    is_basic_attack: false,
+                    is_crit: false,
                 });
             }
         }
+        self.events.push(SimEvent::ImpactBurst {
+            pos: origin + dir * (cone_range * 0.45),
+            radius: cone_range * 0.65,
+            visual: ZoneVisual::PowderBlast,
+        });
     }
 
     pub(super) fn flush_combat_queues(&mut self) {

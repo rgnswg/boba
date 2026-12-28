@@ -339,12 +339,28 @@ pub static ES: Locale = Locale {
         ChampionLocale {
             title: "El Pistolero",
             passive_name: "Tambor de Seis",
-            passive_desc: "Campeón en vista previa - kit completo Q/W/E/R en Etapa 5.",
+            passive_desc: "Cada 6to disparo de revólver es Crítico garantizado e inflige +15% AD extra.",
             spells: [
-                SpellLocale { name: "Perdigonada", short_desc: "Proyectil de vista previa.", detail_desc: "70 + 50% AD daño mágico (vista previa)." },
-                SpellLocale { name: "Barril de Humo", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
-                SpellLocale { name: "Desenfreno", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
-                SpellLocale { name: "Andanada", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
+                SpellLocale {
+                    name: "Tiro de Pólvora",
+                    short_desc: "Disparo perforante que explota al final del recorrido o al golpear una baranda.",
+                    detail_desc: "8.2m línea. 65 + 75% AD físico al atravesar + explosión de 95 + 90% AD físico.",
+                },
+                SpellLocale {
+                    name: "Polvareda",
+                    short_desc: "Lanza un frasco de pólvora que explota en humo denso, ralentizando y silenciando.",
+                    detail_desc: "Radio 2.9m. 70 + 60% AP + 35% AD mágico + 45% Slow (2.2s) + 0.75s Silencio.",
+                },
+                SpellLocale {
+                    name: "Desenfunde Rápido",
+                    short_desc: "Dash táctico que resetea el básico, carga +1 bala al tambor y suma Armadura/MR.",
+                    detail_desc: "Dash 4.6m. Resetea básico, +1 carga al tambor, +18 Armadura / +12 MR (hasta 3 cargas).",
+                },
+                SpellLocale {
+                    name: "Calibre Pesado",
+                    short_desc: "Disparo explosivo que estalla en cono detrás del impacto y empuja a Berso hacia atrás.",
+                    detail_desc: "210 + 115% AD primario + 155 + 85% AD físico en cono trasero + retroceso de 2.6m.",
+                },
             ],
         },
         // 5: Pyra

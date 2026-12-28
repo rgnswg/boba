@@ -163,6 +163,10 @@ pub enum BuffKind {
     KitenaFrost,         // Passive/W/R: slows & amplifies Kitena basic attacks by +15%
     KitenaFocusStacks,   // Passive stacks (0..4) built from basic attacks
     KitenaFocusActive,   // Q active: +45% AS + bonus physical on-hit damage
+
+    // Berso
+    BersoCylinder,       // Passive stacks (0..5); 6th shot is a guaranteed Crit + bonus physical damage
+    BersoGrit,           // E: Stacking +18 Armor / +12 MR per stack (up to 3)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -366,6 +370,12 @@ impl BuffContainer {
                 BuffKind::KitenaFocusStacks => {}
                 BuffKind::KitenaFocusActive => {
                     mods.bonus_as_pct += b.value;
+                }
+                BuffKind::BersoCylinder => {}
+                BuffKind::BersoGrit => {
+                    let s = b.stacks.max(1) as f32;
+                    mods.flat_armor += b.value * s;
+                    mods.flat_mr += (b.value * 0.67) * s;
                 }
             }
         }

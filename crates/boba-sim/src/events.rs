@@ -83,6 +83,8 @@ pub enum ProjectileVisual {
     TurretShot = 9,
     MinionBolt = 10,
     RustHook = 11,
+    HeavyShell = 12,
+    PowderShell = 13,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,6 +95,8 @@ pub enum ZoneVisual {
     FrostBurst = 2,
     RelicHeal = 3,
     StaticBurst = 4,
+    PowderBlast = 5,
+    SmokeCloud = 6,
 }
 
 /// Simulation events emitted during a tick for VFX, floating combat text, hit-flashes & network.

@@ -312,16 +312,23 @@ impl ChampionMeshLibrary {
                 0.0,
                 0.32,
             ),
-            AnimState::Dash => (
-                -0.45,
-                0.45,
-                rig.idle_right_arm_pitch - 0.45,
-                rig.idle_left_arm_pitch - 0.45,
-                0.04,
-                0.34,
-                0.10,
-                0.78,
-            ),
+            AnimState::Dash => {
+                if champ == ChampionId::Berso {
+                    // Tucked forward tactical combat roll (voltereta!)
+                    (0.95, 0.95, 1.15, 1.15, 0.0, 0.45, 0.0, 0.65)
+                } else {
+                    (
+                        -0.45,
+                        0.45,
+                        rig.idle_right_arm_pitch - 0.45,
+                        rig.idle_left_arm_pitch - 0.45,
+                        0.04,
+                        0.34,
+                        0.10,
+                        0.78,
+                    )
+                }
+            }
             AnimState::Stunned => {
                 let daze = (anim_time * 9.0).sin();
                 (
@@ -360,9 +367,19 @@ impl ChampionMeshLibrary {
 
         let s = size_scale.clamp(0.85, 1.85);
         let scale_v = Vec3::new(1.0 + (s - 1.0) * 0.55, 1.0 + (s - 1.0) * 0.22, s);
+        let roll_mat = if champ == ChampionId::Berso && anim_state == AnimState::Dash {
+            let pivot = 0.88;
+            let roll_ang = -(anim_time * 24.5);
+            Mat4::from_translation(Vec3::new(0.0, pivot, 0.0))
+                * Mat4::from_rotation_z(roll_ang)
+                * Mat4::from_translation(Vec3::new(0.0, -pivot, 0.0))
+        } else {
+            Mat4::IDENTITY
+        };
         let root = Mat4::from_translation(Vec3::new(pos.x, ground_y + height + bob, pos.y))
             * Mat4::from_rotation_y(-facing)
             * Mat4::from_translation(Vec3::new(melee_lunge, 0.0, 0.0))
+            * roll_mat
             * Mat4::from_scale(scale_v);
 
         // Local bone hierarchy relative to hero root (so 1 single DrawMesh renders all 7 parts!)
@@ -763,7 +780,6 @@ struct HeroStyle {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SkirtStyle {
     None,       // Platelegs / trousers
-    PlateV,     // Classic Rune Platebody pointed V bottom
     LongRobe,   // Wizard / Ahrim / Cleric flared long robe
     MonkRobe,   // Loose Buddhist monk robe ending below knees (exposing bare ankles + sandals)
     MiniSkirt,  // Short flared fantasy battle-skirt exposing thighs & high boots
@@ -860,23 +876,23 @@ fn style_for(champ: ChampionId) -> HeroStyle {
             idle_l_arm: 0.28, // Holds longbow forward
         },
         ChampionId::Berso => HeroStyle {
-            hs: 0.86, // Sturdy Keldagrim Dwarf
-            bw: 1.08,
-            body: Color::rgb(138, 86, 48),
-            body_dark: Color::rgb(94, 58, 32),
-            trim: Color::rgb(206, 164, 62),
-            sleeve: Color::rgb(112, 74, 46),
-            cuff: Color::rgb(68, 66, 70),
-            leg: Color::rgb(74, 64, 56),
-            knee: Some(Color::rgb(98, 96, 98)),
-            boot: Color::rgb(64, 46, 34),
-            boot_cuff: Color::rgb(108, 78, 48),
-            skin: Color::rgb(212, 170, 136),
+            hs: 1.02, // Tall, lean Clint Eastwood Spaghetti Western cowboy!
+            bw: 0.94,
+            body: Color::rgb(138, 102, 62),      // Dusty olive-ochre Western poncho
+            body_dark: Color::rgb(78, 52, 34),   // Dark leather vest & poncho stripe
+            trim: Color::rgb(214, 174, 68),      // Brass belt buckle & woven poncho trim
+            sleeve: Color::rgb(164, 146, 122),   // Dusty tan frontier shirt sleeves
+            cuff: Color::rgb(82, 56, 36),        // Leather gunfighter cuffs
+            leg: Color::rgb(68, 62, 58),         // Dark dusty riding trousers
+            knee: None,
+            boot: Color::rgb(72, 46, 28),        // Worn leather cowboy boots
+            boot_cuff: Color::rgb(122, 82, 46),  // Boot tops
+            skin: Color::rgb(212, 172, 138),
             pauldron: None,
-            skirt: SkirtStyle::PlateV,
-            chest_detail: ChestDetail::CrossStraps,
-            idle_r_arm: 0.34,
-            idle_l_arm: 0.34,
+            skirt: SkirtStyle::None,
+            chest_detail: ChestDetail::None,
+            idle_r_arm: 0.28, // Right hand holds iconic long-barrel revolver ready!
+            idle_l_arm: -0.06, // Left hand relaxed at hip (classic gunslinger stance)
         },
         ChampionId::Pyra => HeroStyle {
             hs: 0.96,
@@ -1102,19 +1118,6 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
                 push_diamond_patch(&mut tb, m, 0.06 * bw, 0.075 * hs, Color::rgb(96, 108, 92));
             }
         }
-        SkirtStyle::PlateV => {
-            // Classic OSRS Platebody lower flange flaring slightly at waist
-            tb.push_loft_solid(
-                &[
-                    LoftRing { center: Vec3::new(0.02 * bw, -0.02 * hs, 0.0), rx: 0.175 * bw, rz: 0.23 * bw, color: st.body },
-                    LoftRing { center: Vec3::new(0.01 * bw, 0.08 * hs, 0.0), rx: 0.155 * bw, rz: 0.205 * bw, color: st.body },
-                ],
-                6,
-                0.0,
-                true,
-                false,
-            );
-        }
         SkirtStyle::None => {}
     }
 
@@ -1196,6 +1199,56 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
                 true,
             );
         }
+    } else if champ == ChampionId::Berso {
+        // Dedicated Clint Eastwood Spaghetti Western Poncho torso (single clean loft -> zero neck z-fighting!)
+        // Lower shirt/waist below the poncho
+        tb.push_loft_solid(
+            &[
+                LoftRing { center: Vec3::new(0.01 * bw, 0.08 * hs, 0.0), rx: 0.145 * bw, rz: 0.195 * bw, color: st.body_dark },
+                LoftRing { center: Vec3::new(0.015 * bw, 0.22 * hs, 0.0), rx: 0.155 * bw, rz: 0.210 * bw, color: st.sleeve },
+            ],
+            8,
+            0.0,
+            false,
+            false,
+        );
+        // Wide draped Western poncho flaring cleanly over shoulders & chest with woven stripe + gold trim
+        tb.push_loft_solid(
+            &[
+                LoftRing { center: Vec3::new(0.015 * bw, 0.18 * hs, 0.0), rx: 0.245 * bw, rz: 0.345 * bw, color: st.trim },
+                LoftRing { center: Vec3::new(0.018 * bw, 0.24 * hs, 0.0), rx: 0.242 * bw, rz: 0.340 * bw, color: st.body_dark },
+                LoftRing { center: Vec3::new(0.020 * bw, 0.36 * hs, 0.0), rx: 0.228 * bw, rz: 0.330 * bw, color: st.body },
+                LoftRing { center: Vec3::new(0.015 * bw, 0.52 * hs, 0.0), rx: 0.185 * bw, rz: 0.295 * bw, color: st.body },
+                LoftRing { center: Vec3::new(0.005 * bw, 0.62 * hs, 0.0), rx: 0.118 * bw, rz: 0.175 * bw, color: st.body_dark },
+            ],
+            8,
+            0.0,
+            true,
+            true,
+        );
+        // Signature pointed V-drape front & back flaps hanging below the poncho hem
+        for sign in [-1.0_f32, 1.0] {
+            let flap = Mat4::from_translation(Vec3::new(sign * 0.235 * bw, 0.13 * hs, 0.0))
+                * Mat4::from_rotation_y(if sign > 0.0 {
+                    std::f32::consts::FRAC_PI_2
+                } else {
+                    -std::f32::consts::FRAC_PI_2
+                });
+            let pts = [
+                Vec2::new(-0.155 * bw, 0.09 * hs),
+                Vec2::new(0.155 * bw, 0.09 * hs),
+                Vec2::new(0.0, -0.14 * hs),
+            ];
+            tb.push_beveled_plate(flap, &pts, Vec2::new(0.0, 0.01 * hs), 0.022, 0.005, st.body, st.trim);
+        }
+        // Brass gunbelt buckle
+        let bm = Mat4::from_translation(Vec3::new(0.165 * bw, 0.07 * hs, 0.0));
+        tb.push_oriented_box_solid(
+            bm,
+            Vec3::new(0.024, 0.042 * hs, 0.062 * bw),
+            Vec3::new(0.024, 0.042 * hs, 0.062 * bw),
+            st.trim,
+        );
     } else {
         tb.push_loft_solid(
             &[
@@ -1557,27 +1610,47 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
             );
         }
         ChampionId::Berso => {
-            // Dwarf iron helm + thick orange OSRS pointed beard
+            // Classic Clint Eastwood wide-brim Stetson cowboy hat + dark band + rugged short jaw stubble!
+            let hat_col = Color::rgb(78, 54, 34);
+            let hat_dark = Color::rgb(52, 36, 24);
+            // Wide slightly-curved cowboy brim
             hb.push_loft_solid(
                 &[
-                    LoftRing { center: Vec3::new(0.0, 0.30 * hs, 0.0), rx: 0.165 * bw, rz: 0.165 * bw, color: Color::rgb(96, 94, 92) },
-                    LoftRing { center: Vec3::new(0.0, 0.42 * hs, 0.0), rx: 0.12 * bw, rz: 0.12 * bw, color: Color::rgb(112, 110, 108) },
+                    LoftRing { center: Vec3::new(0.015 * bw, 0.325 * hs, 0.0), rx: 0.315 * bw, rz: 0.305 * bw, color: hat_dark },
+                    LoftRing { center: Vec3::new(0.015 * bw, 0.348 * hs, 0.0), rx: 0.315 * bw, rz: 0.305 * bw, color: hat_col },
+                    LoftRing { center: Vec3::new(0.008 * bw, 0.355 * hs, 0.0), rx: 0.168 * bw, rz: 0.162 * bw, color: st.trim },
+                    LoftRing { center: Vec3::new(0.008 * bw, 0.390 * hs, 0.0), rx: 0.165 * bw, rz: 0.158 * bw, color: hat_col },
+                    LoftRing { center: Vec3::new(0.005 * bw, 0.515 * hs, 0.0), rx: 0.138 * bw, rz: 0.125 * bw, color: hat_col },
+                    LoftRing { center: Vec3::new(0.005 * bw, 0.540 * hs, 0.0), rx: 0.095 * bw, rz: 0.082 * bw, color: hat_dark },
                 ],
-                6,
+                8,
                 0.0,
                 true,
                 true,
             );
-            let beard_col = Color::rgb(168, 86, 36);
-            hb.push_loft_solid(
-                &[
-                    LoftRing { center: Vec3::new(0.11 * bw, -0.06 * hs, 0.0), rx: 0.035, rz: 0.045, color: beard_col },
-                    LoftRing { center: Vec3::new(0.105 * bw, 0.15 * hs, 0.0), rx: 0.085, rz: 0.105, color: beard_col },
-                ],
-                5,
-                0.0,
-                true,
-                true,
+            // Subtle rugged gunslinger stubble along jaw
+            let jm = Mat4::from_translation(Vec3::new(0.088 * bw, 0.125 * hs, 0.0));
+            hb.push_oriented_box_solid(
+                jm,
+                Vec3::new(0.042 * bw, 0.036 * hs, 0.072 * bw),
+                Vec3::new(0.048 * bw, 0.036 * hs, 0.078 * bw),
+                Color::rgb(96, 72, 52),
+            );
+            // Iconic Clint Eastwood cigarillo / cigarette clenched in the corner of his mouth with glowing ember tip!
+            let cig_m = Mat4::from_translation(Vec3::new(0.155 * bw, 0.150 * hs, 0.036 * bw))
+                * Mat4::from_rotation_y(-0.22)
+                * Mat4::from_rotation_z(-0.14);
+            hb.push_oriented_box_solid(
+                cig_m,
+                Vec3::new(0.052 * bw, 0.011 * hs, 0.011 * bw),
+                Vec3::new(0.052 * bw, 0.011 * hs, 0.011 * bw),
+                Color::rgb(232, 224, 206),
+            );
+            hb.push_oriented_box_solid(
+                cig_m * Mat4::from_translation(Vec3::new(0.056 * bw, 0.0, 0.0)),
+                Vec3::new(0.014 * bw, 0.012 * hs, 0.012 * bw),
+                Vec3::new(0.014 * bw, 0.012 * hs, 0.012 * bw),
+                Color::rgb(255, 92, 32),
             );
         }
         ChampionId::Jester => {
@@ -1755,9 +1828,6 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
         ChampionId::Jester => {
             add_osrs_dagger(&mut lab, left_hand, Color::rgb(186, 44, 52), st.trim);
         }
-        ChampionId::Berso => {
-            add_osrs_pistol(&mut lab, left_hand, st.trim);
-        }
         _ => {}
     }
     lab.compute_osrs_normals(55.0);
@@ -1883,7 +1953,7 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
             add_osrs_dagger(&mut rab, right_hand, Color::rgb(186, 44, 52), st.trim);
         }
         ChampionId::Berso => {
-            add_osrs_pistol(&mut rab, right_hand, st.trim);
+            add_osrs_revolver(&mut rab, right_hand, st.trim);
         }
         ChampionId::Kitena => {
             // Arrow ready in right hand
@@ -2094,11 +2164,48 @@ fn add_osrs_dagger(b: &mut MeshBuilder, hand: Vec3, blade_col: Color, hilt_col: 
     b.push_beveled_plate(m, &blade, Vec2::new(0.0, 0.28), 0.020, 0.005, blade_col, shade_rgb([blade_col.r, blade_col.g, blade_col.b], 0.7));
 }
 
-fn add_osrs_pistol(b: &mut MeshBuilder, hand: Vec3, trim: Color) {
-    let m = Mat4::from_translation(hand + Vec3::new(0.18, 0.04, 0.0));
-    b.push_oriented_box_solid(m, Vec3::new(0.22, 0.052, 0.042), Vec3::new(0.20, 0.046, 0.038), Color::rgb(78, 82, 88));
-    b.push_oriented_box_solid(m * Mat4::from_translation(Vec3::new(-0.14, -0.05, 0.0)) * Mat4::from_rotation_z(0.45), Vec3::new(0.045, 0.09, 0.036), Vec3::new(0.045, 0.09, 0.036), Color::rgb(112, 74, 42));
-    b.push_oriented_box_solid(m * Mat4::from_translation(Vec3::new(0.20, 0.0, 0.0)), Vec3::new(0.025, 0.058, 0.048), Vec3::new(0.025, 0.058, 0.048), trim);
+/// Classic long-barrel Western revolver (steel barrel, rotating 6-shot cylinder drum, walnut grip, brass trim).
+fn add_osrs_revolver(b: &mut MeshBuilder, hand: Vec3, trim: Color) {
+    let m = Mat4::from_translation(hand + Vec3::new(0.18, 0.05, 0.0));
+    let steel = Color::rgb(142, 150, 160);
+    let dark_steel = Color::rgb(68, 72, 78);
+    let walnut = Color::rgb(116, 72, 38);
+    // Long brushed-steel revolver barrel
+    b.push_oriented_box_solid(
+        m * Mat4::from_translation(Vec3::new(0.12, 0.035, 0.0)),
+        Vec3::new(0.24, 0.036, 0.030),
+        Vec3::new(0.24, 0.032, 0.026),
+        steel,
+    );
+    // Front brass sight
+    b.push_oriented_box_solid(
+        m * Mat4::from_translation(Vec3::new(0.33, 0.072, 0.0)),
+        Vec3::new(0.018, 0.024, 0.014),
+        Vec3::new(0.010, 0.024, 0.010),
+        trim,
+    );
+    // Iconic rotating 6-shot cylinder drum!
+    let cyl_m = m
+        * Mat4::from_translation(Vec3::new(-0.04, 0.022, 0.0))
+        * Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_2);
+    b.push_loft_solid_transformed(
+        cyl_m,
+        &[
+            LoftRing { center: Vec3::new(0.0, -0.065, 0.0), rx: 0.054, rz: 0.054, color: dark_steel },
+            LoftRing { center: Vec3::new(0.0, 0.065, 0.0), rx: 0.054, rz: 0.054, color: steel },
+        ],
+        6,
+        0.0,
+        true,
+        true,
+    );
+    // Angled walnut revolver grip
+    b.push_oriented_box_solid(
+        m * Mat4::from_translation(Vec3::new(-0.14, -0.065, 0.0)) * Mat4::from_rotation_z(0.46),
+        Vec3::new(0.044, 0.095, 0.034),
+        Vec3::new(0.038, 0.095, 0.030),
+        walnut,
+    );
 }
 
 fn push_diamond_patch(b: &mut MeshBuilder, mat: Mat4, hw: f32, hh: f32, col: Color) {

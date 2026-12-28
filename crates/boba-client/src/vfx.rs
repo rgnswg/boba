@@ -64,6 +64,8 @@ impl ProjectileMeshes {
             }
             ProjectileVisual::MinionBolt => (self.orb, [0.86, 0.93, 1.0, 1.0], true, 0.0, time * 6.0, Vec3::new(0.74, 0.54, 0.54)),
             ProjectileVisual::RustHook => (self.rust_hook, [1.0, 1.0, 1.0, 1.0], false, 0.0, 0.0, Vec3::splat(1.0)),
+            ProjectileVisual::PowderShell => (self.bullet, [1.0, 0.58, 0.18, 1.0], true, 0.0, 0.0, Vec3::new(1.75, 1.45, 1.45)),
+            ProjectileVisual::HeavyShell => (self.bullet, [1.0, 0.42, 0.14, 1.0], true, 0.0, 0.0, Vec3::new(2.55, 2.25, 2.25)),
         };
 
         shader.set_pass_mode(if emissive { PASS_FLAME } else { PASS_NORMAL });
@@ -82,6 +84,26 @@ impl ProjectileMeshes {
             DrawMesh(mesh, mat, Matrix::from_glam(m));
         }
         shader.set_pass_mode(PASS_NORMAL);
+        shader.set_tint([1.0, 1.0, 1.0, 1.0]);
+    }
+
+    /// Draws a small tumbling dark-iron smoke grenade/canister along a parabolic lob arc (Berso W!).
+    pub fn draw_canister(
+        &self,
+        pos_3d: Vec3,
+        spin: f32,
+        shader: &WorldShader,
+        mat: Material,
+    ) {
+        shader.set_pass_mode(PASS_NORMAL);
+        shader.set_tint([0.36, 0.32, 0.28, 1.0]);
+        let m = Mat4::from_translation(pos_3d)
+            * Mat4::from_rotation_y(spin)
+            * Mat4::from_rotation_x(spin * 1.4)
+            * Mat4::from_scale(Vec3::new(0.55, 0.72, 0.72));
+        unsafe {
+            DrawMesh(self.orb, mat, Matrix::from_glam(m));
+        }
         shader.set_tint([1.0, 1.0, 1.0, 1.0]);
     }
 }
@@ -304,13 +326,23 @@ fn build_orb_mesh() -> Mesh {
 }
 
 fn build_bullet_mesh() -> Mesh {
-    let mut b = MeshBuilder::with_capacity(16);
-    b.push_oriented_box_solid(
-        Mat4::IDENTITY,
-        Vec3::new(0.24, 0.06, 0.06),
-        Vec3::new(0.18, 0.04, 0.04),
-        Color::WHITE,
+    // Crisp glowing brass revolver tracer streak oriented along +X (highly readable from isometric camera!)
+    let mut b = MeshBuilder::with_capacity(32);
+    let m = Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_2);
+    b.push_loft_solid_transformed(
+        m,
+        &[
+            LoftRing { center: Vec3::new(0.0, -0.58, 0.0), rx: 0.015, rz: 0.015, color: Color::rgb(176, 152, 128) },
+            LoftRing { center: Vec3::new(0.0, -0.10, 0.0), rx: 0.075, rz: 0.075, color: Color::rgb(245, 196, 98) },
+            LoftRing { center: Vec3::new(0.0, 0.26, 0.0), rx: 0.105, rz: 0.105, color: Color::WHITE },
+            LoftRing { center: Vec3::new(0.0, 0.44, 0.0), rx: 0.025, rz: 0.025, color: Color::WHITE },
+        ],
+        6,
+        0.0,
+        false,
+        true,
     );
+    b.compute_osrs_normals(60.0);
     b.upload()
 }
 
@@ -373,10 +405,17 @@ struct HookTrack {
     seen_this_frame: bool,
 }
 
+struct CanisterTrack {
+    target_pos: Vec2,
+    start_pos: Vec2,
+    seen_this_frame: bool,
+}
+
 pub struct CombatVfx {
     bursts: Vec<BurstFx>,
     texts: Vec<FloatingText>,
     hooks: Vec<HookTrack>,
+    canisters: Vec<CanisterTrack>,
     pub active_pings: Vec<ActivePing>,
     rng: u32,
 }
@@ -387,9 +426,60 @@ impl CombatVfx {
             bursts: Vec::with_capacity(24),
             texts: Vec::with_capacity(64),
             hooks: Vec::with_capacity(4),
+            canisters: Vec::with_capacity(4),
             active_pings: Vec::with_capacity(12),
             rng: 1337,
         }
+    }
+
+    /// Draws a parabolic lobbed smoke canister from Berso's hand to the center of each active W Dust Cloud!
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_and_draw_canisters(
+        &mut self,
+        active_smoke_zones: &[(Vec2, f32)],
+        berso_hands: &[Vec2],
+        proj_meshes: &ProjectileMeshes,
+        height_at: impl Fn(Vec2) -> f32,
+        now: f32,
+        shader: &WorldShader,
+        mat: Material,
+    ) {
+        for c in &mut self.canisters {
+            c.seen_this_frame = false;
+        }
+        for &(target_pos, progress) in active_smoke_zones {
+            let start_pos = if let Some(c) = self
+                .canisters
+                .iter_mut()
+                .find(|c| c.target_pos.distance_squared(target_pos) < 0.04)
+            {
+                c.seen_this_frame = true;
+                c.start_pos
+            } else {
+                let s = berso_hands
+                    .iter()
+                    .copied()
+                    .min_by(|a, b| a.distance_squared(target_pos).total_cmp(&b.distance_squared(target_pos)))
+                    .unwrap_or(target_pos);
+                self.canisters.push(CanisterTrack {
+                    target_pos,
+                    start_pos: s,
+                    seen_this_frame: true,
+                });
+                s
+            };
+            let t = progress.clamp(0.0, 1.0);
+            let horiz = start_pos.lerp(target_pos, t);
+            let gy = height_at(horiz);
+            let arc_y = gy + 1.15 * (1.0 - t) + 2.35 * (t * std::f32::consts::PI).sin();
+            proj_meshes.draw_canister(
+                Vec3::new(horiz.x, arc_y, horiz.y),
+                now * 16.0 + t * 9.0,
+                shader,
+                mat,
+            );
+        }
+        self.canisters.retain(|c| c.seen_this_frame);
     }
 
     /// Draws taut steel chains for active Catch-o Q hooks AND animates the claw reeling back into his arm!
@@ -459,6 +549,18 @@ impl CombatVfx {
             }
         }
         self.hooks.retain(|h| h.seen_this_frame || h.retract_elapsed < retract_dur);
+    }
+
+    pub fn push_smoke_puff(&mut self, pos: Vec2, max_radius: f32, duration: f32, visual: ZoneVisual) {
+        if self.bursts.len() < 96 {
+            self.bursts.push(BurstFx {
+                pos,
+                max_radius,
+                elapsed: 0.0,
+                duration,
+                visual,
+            });
+        }
     }
 
     pub fn push_ping(&mut self, pos: Vec2, kind: PingKind, sender: String) {
@@ -639,6 +741,8 @@ impl CombatVfx {
                 ZoneVisual::FrostBurst => Color::rgba(116, 214, 255, alpha),
                 ZoneVisual::RelicHeal => Color::rgba(92, 242, 142, alpha),
                 ZoneVisual::StaticBurst => Color::rgba(232, 186, 82, alpha),
+                ZoneVisual::PowderBlast => Color::rgba(248, 142, 48, alpha),
+                ZoneVisual::SmokeCloud => Color::rgba(148, 138, 126, alpha),
             };
             draw_ground_ring(b.pos, 0.08, (r - 0.35).max(0.05), r, col);
             draw_ground_disc(b.pos, 0.07, r, Color::rgba(col.r, col.g, col.b, alpha / 4));
@@ -763,6 +867,8 @@ pub fn draw_ground_zone(pos: Vec2, radius: f32, progress: f32, visual: ZoneVisua
         ZoneVisual::FrostBurst => Color::rgba(104, 206, 255, 175),
         ZoneVisual::RelicHeal => Color::rgba(82, 236, 136, 185),
         ZoneVisual::StaticBurst => Color::rgba(232, 178, 74, 175),
+        ZoneVisual::PowderBlast => Color::rgba(248, 134, 42, 185),
+        ZoneVisual::SmokeCloud => Color::rgba(136, 126, 114, 175),
     };
     draw_ground_ring(pos, 0.06, radius - 0.14, radius, base_col);
     draw_ground_disc(

@@ -172,4 +172,16 @@ pub enum ZoneEffect {
         heal_pct: f32,
         mana_pct: f32,
     },
+    BersoPowderDetonate {
+        owner: UnitId,
+        team: Team,
+        damage: f32,
+    },
+    BersoSmokeCloud {
+        owner: UnitId,
+        team: Team,
+        damage: f32,
+        slow: f32,
+        silence_dur: f32,
+    },
 }

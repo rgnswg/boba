@@ -338,13 +338,29 @@ pub static EN: Locale = Locale {
         // 4: Berso
         ChampionLocale {
             title: "The Bridge Outlaw",
-            passive_name: "Heavy Cylinder",
-            passive_desc: "Preview champion - full Q/W/E/R kit coming in Stage 5.",
+            passive_name: "Six-Shooter",
+            passive_desc: "Every 6th revolver shot is a guaranteed Critical Strike dealing +15% AD bonus damage.",
             spells: [
-                SpellLocale { name: "Buckshot", short_desc: "Preview energy bolt.", detail_desc: "70 + 50% AD magic damage (preview)." },
-                SpellLocale { name: "Smoke Keg", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
-                SpellLocale { name: "Quickdraw", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
-                SpellLocale { name: "Broadside", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
+                SpellLocale {
+                    name: "Powder Shot",
+                    short_desc: "Fire a piercing round that detonates at max range or instantly on bridge walls.",
+                    detail_desc: "8.2m line. 65 + 75% AD physical damage on pass-through + 95 + 90% AD physical blast.",
+                },
+                SpellLocale {
+                    name: "Dust Cloud",
+                    short_desc: "Lob a powder canister that explodes in blinding smoke, slowing and briefly silencing foes.",
+                    detail_desc: "2.9m radius. 70 + 60% AP + 35% AD magic damage + 45% Slow (2.2s) + 0.75s Silence.",
+                },
+                SpellLocale {
+                    name: "Quickdraw",
+                    short_desc: "Dash tactically, resetting basic attack, loading +1 cylinder stack, and gaining Grit.",
+                    detail_desc: "4.6m dash. Resets AA, +1 cylinder stack, +18 Armor / +12 MR per stack (up to 3) for 4.5s.",
+                },
+                SpellLocale {
+                    name: "High Noon Blast",
+                    short_desc: "Fire a massive explosive shell that blasts a shrapnel cone behind impact and recoils Berso.",
+                    detail_desc: "210 + 115% AD primary + 155 + 85% AD cone shrapnel physical damage + 2.6m recoil.",
+                },
             ],
         },
         // 5: Pyra

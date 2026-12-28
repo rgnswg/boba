@@ -148,14 +148,14 @@ pub enum BuffKind {
     MongoFlurry,        // Passive: +40% AS for next 2 attacks
     MongoQMark,         // Marked by Mongo Q1 (enables Q2 dash)
 
-    // Valkor
-    ValkorEmpowerQ,     // Next basic attack deals bonus dmg + stuns
-    ValkorIronWall,     // W: +Armor/+MR and reflects magic damage when hit
+    // Walldo
+    WalldoEmpowerQ,     // Next basic attack deals bonus dmg + stuns
+    WalldoIronWall,     // W: +Armor/+MR and reflects magic damage when hit
 
-    // Sylva
-    SylvaFrost,         // Passive/W/R: slows & amplifies Sylva basic attacks by +15%
-    SylvaFocusStacks,   // Passive stacks (0..4) built from basic attacks
-    SylvaFocusActive,   // Q active: +45% AS + bonus physical on-hit damage
+    // Kitena
+    KitenaFrost,         // Passive/W/R: slows & amplifies Kitena basic attacks by +15%
+    KitenaFocusStacks,   // Passive stacks (0..4) built from basic attacks
+    KitenaFocusActive,   // Q active: +45% AS + bonus physical on-hit damage
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -198,7 +198,7 @@ impl BuffContainer {
         };
 
         // Refresh or stack existing buff of same kind (and same source for marks)
-        let match_same_source = matches!(kind, BuffKind::MongoQMark | BuffKind::SylvaFrost);
+        let match_same_source = matches!(kind, BuffKind::MongoQMark | BuffKind::KitenaFrost);
         if let Some(existing) = self.buffs.iter_mut().find(|b| {
             b.kind == kind && (!match_same_source || b.source == source)
         }) {
@@ -330,19 +330,19 @@ impl BuffContainer {
                     mods.bonus_as_pct += b.value;
                 }
                 BuffKind::MongoQMark => {}
-                BuffKind::ValkorEmpowerQ => {
+                BuffKind::WalldoEmpowerQ => {
                     mods.flat_attack_range += 0.45;
                 }
-                BuffKind::ValkorIronWall => {
+                BuffKind::WalldoIronWall => {
                     mods.flat_armor += b.value;
                     mods.flat_mr += b.value;
                 }
-                BuffKind::SylvaFrost => {
+                BuffKind::KitenaFrost => {
                     flags.insert(StatusFlags::SLOWED);
                     mods.strongest_slow = mods.strongest_slow.max(b.value);
                 }
-                BuffKind::SylvaFocusStacks => {}
-                BuffKind::SylvaFocusActive => {
+                BuffKind::KitenaFocusStacks => {}
+                BuffKind::KitenaFocusActive => {
                     mods.bonus_as_pct += b.value;
                 }
             }

@@ -536,7 +536,7 @@ impl AudioEngine {
         cam_center: Vec2,
         now: f32,
     ) {
-        // Projectiles like Mongo Q1, Sylva E, and Sylva R play their launch SFX via `observe_projectiles`
+        // Projectiles like Mongo Q1, Kitena E, and Kitena R play their launch SFX via `observe_projectiles`
         // so they never double-trigger/phase on the same frame.
         let (sfx, pitch) = match (champ, slot) {
             (ChampionId::Mongo, SpellSlot::Q) if is_recast => (Some(SfxId::SpellDash), 1.16),
@@ -544,14 +544,14 @@ impl AudioEngine {
             (ChampionId::Mongo, SpellSlot::W) => (Some(SfxId::SpellDash), 1.0),
             (ChampionId::Mongo, SpellSlot::E) => (Some(SfxId::SpellTempest), 1.0),
             (ChampionId::Mongo, SpellSlot::R) => (Some(SfxId::SpellDragonKick), 1.0),
-            (ChampionId::Valkor, SpellSlot::Q) => (Some(SfxId::HitMeleeHeavy), 1.0),
-            (ChampionId::Valkor, SpellSlot::W) => (Some(SfxId::SpellIronWall), 1.0),
-            (ChampionId::Valkor, SpellSlot::E) => (Some(SfxId::SpellDash), 0.88),
-            (ChampionId::Valkor, SpellSlot::R) => (Some(SfxId::SpellSeismicSlam), 1.0),
-            (ChampionId::Sylva, SpellSlot::Q) => (Some(SfxId::UiConfirm), 1.05),
-            (ChampionId::Sylva, SpellSlot::W) => (Some(SfxId::SpellFrostVolley), 1.0),
-            (ChampionId::Sylva, SpellSlot::E) => (None, 1.0),
-            (ChampionId::Sylva, SpellSlot::R) => (None, 1.0),
+            (ChampionId::Walldo, SpellSlot::Q) => (Some(SfxId::HitMeleeHeavy), 1.0),
+            (ChampionId::Walldo, SpellSlot::W) => (Some(SfxId::SpellIronWall), 1.0),
+            (ChampionId::Walldo, SpellSlot::E) => (Some(SfxId::SpellDash), 0.88),
+            (ChampionId::Walldo, SpellSlot::R) => (Some(SfxId::SpellSeismicSlam), 1.0),
+            (ChampionId::Kitena, SpellSlot::Q) => (Some(SfxId::UiConfirm), 1.05),
+            (ChampionId::Kitena, SpellSlot::W) => (Some(SfxId::SpellFrostVolley), 1.0),
+            (ChampionId::Kitena, SpellSlot::E) => (None, 1.0),
+            (ChampionId::Kitena, SpellSlot::R) => (None, 1.0),
             (_, SpellSlot::R) => (Some(SfxId::SpellSeismicSlam), 1.0),
             _ => (Some(SfxId::SpellWhoosh), 1.0),
         };
@@ -615,7 +615,7 @@ impl AudioEngine {
                                 if amount >= 95.0 {
                                     SfxId::HitMeleeHeavy
                                 } else if my_net_id == Some(source_net_id)
-                                    && matches!(my_champ, ChampionId::Sylva | ChampionId::Flint)
+                                    && matches!(my_champ, ChampionId::Kitena | ChampionId::Berso)
                                 {
                                     SfxId::HitArrow
                                 } else {
@@ -649,7 +649,7 @@ impl AudioEngine {
                 }
                 SimEvent::ImpactBurst { pos, visual, .. } => {
                     let id = match visual {
-                        ZoneVisual::ValkorSlam => SfxId::SpellSeismicSlam,
+                        ZoneVisual::WalldoSlam => SfxId::SpellSeismicSlam,
                         ZoneVisual::MongoTempest => SfxId::SpellTempest,
                         ZoneVisual::FrostBurst => SfxId::SpellCrystalArrow,
                         ZoneVisual::RelicHeal => SfxId::Heal,
@@ -713,7 +713,7 @@ impl AudioEngine {
                 ProjectileVisual::MongoWave => {
                     self.play_world(SfxId::SpellWhoosh, pos, cam_center, 0.66, 1.0);
                 }
-                ProjectileVisual::SylvaNet => {
+                ProjectileVisual::KitenaNet => {
                     self.play_world(SfxId::SpellSnareNet, pos, cam_center, 0.64, 1.0);
                 }
                 ProjectileVisual::TurretShot => {
@@ -887,7 +887,7 @@ impl AudioEngine {
         }
     }
 
-    /// Preview button in Settings -> Audio: cycles through Mongo / Valkor / Sylva villager mumbles.
+    /// Preview button in Settings -> Audio: cycles through Mongo / Walldo / Kitena villager mumbles.
     pub fn preview_mumble(&mut self) {
         if !self.ready {
             return;
@@ -895,10 +895,10 @@ impl AudioEngine {
         const SHOWCASE: [(ChampionId, MumbleIntent); 6] = [
             (ChampionId::Mongo, MumbleIntent::Move),
             (ChampionId::Mongo, MumbleIntent::Ult),
-            (ChampionId::Valkor, MumbleIntent::Move),
-            (ChampionId::Valkor, MumbleIntent::Ult),
-            (ChampionId::Sylva, MumbleIntent::Move),
-            (ChampionId::Sylva, MumbleIntent::Ult),
+            (ChampionId::Walldo, MumbleIntent::Move),
+            (ChampionId::Walldo, MumbleIntent::Ult),
+            (ChampionId::Kitena, MumbleIntent::Move),
+            (ChampionId::Kitena, MumbleIntent::Ult),
         ];
         let (champ, intent) = SHOWCASE[self.test_mumble_idx % SHOWCASE.len()];
         self.test_mumble_idx = self.test_mumble_idx.wrapping_add(1);
@@ -1068,9 +1068,9 @@ struct VoiceProfile {
     nasal: f32,
     /// Breathiness / noise mix.
     breath: f32,
-    /// Metallic Runite helm ring (Valkor).
+    /// Metallic Runite helm ring (Walldo).
     metallic: f32,
-    /// Hollow crypt slapback echo (Vexar).
+    /// Hollow crypt slapback echo (Pathovic).
     crypt_echo: f32,
 }
 
@@ -1084,7 +1084,7 @@ fn voice_profile_for(champ: ChampionId) -> VoiceProfile {
             metallic: 0.0,
             crypt_echo: 0.0,
         },
-        ChampionId::Valkor => VoiceProfile {
+        ChampionId::Walldo => VoiceProfile {
             f0: 92.0,
             formants: [360.0, 920.0, 2050.0],
             nasal: 0.40,
@@ -1092,7 +1092,7 @@ fn voice_profile_for(champ: ChampionId) -> VoiceProfile {
             metallic: 0.42, // Closed Runite helm resonance!
             crypt_echo: 0.0,
         },
-        ChampionId::Sylva => VoiceProfile {
+        ChampionId::Kitena => VoiceProfile {
             f0: 238.0,
             formants: [540.0, 1680.0, 2850.0],
             nasal: 0.34,
@@ -1100,7 +1100,7 @@ fn voice_profile_for(champ: ChampionId) -> VoiceProfile {
             metallic: 0.0,
             crypt_echo: 0.0,
         },
-        ChampionId::Krag => VoiceProfile {
+        ChampionId::Catcho => VoiceProfile {
             f0: 82.0,
             formants: [340.0, 860.0, 1950.0],
             nasal: 0.52,
@@ -1108,7 +1108,7 @@ fn voice_profile_for(champ: ChampionId) -> VoiceProfile {
             metallic: 0.0,
             crypt_echo: 0.0,
         },
-        ChampionId::Flint => VoiceProfile {
+        ChampionId::Berso => VoiceProfile {
             f0: 168.0,
             formants: [520.0, 1420.0, 2600.0],
             nasal: 0.62,
@@ -1124,7 +1124,7 @@ fn voice_profile_for(champ: ChampionId) -> VoiceProfile {
             metallic: 0.0,
             crypt_echo: 0.0,
         },
-        ChampionId::Zephyr => VoiceProfile {
+        ChampionId::Rick => VoiceProfile {
             f0: 158.0,
             formants: [440.0, 1340.0, 2550.0],
             nasal: 0.38,
@@ -1132,7 +1132,7 @@ fn voice_profile_for(champ: ChampionId) -> VoiceProfile {
             metallic: 0.0,
             crypt_echo: 0.14,
         },
-        ChampionId::Nyx => VoiceProfile {
+        ChampionId::Jester => VoiceProfile {
             f0: 215.0,
             formants: [490.0, 1550.0, 2750.0],
             nasal: 0.28,
@@ -1140,7 +1140,7 @@ fn voice_profile_for(champ: ChampionId) -> VoiceProfile {
             metallic: 0.0,
             crypt_echo: 0.0,
         },
-        ChampionId::Solara => VoiceProfile {
+        ChampionId::Sorora => VoiceProfile {
             f0: 248.0,
             formants: [560.0, 1620.0, 2780.0],
             nasal: 0.25,
@@ -1148,7 +1148,7 @@ fn voice_profile_for(champ: ChampionId) -> VoiceProfile {
             metallic: 0.0,
             crypt_echo: 0.10,
         },
-        ChampionId::Vexar => VoiceProfile {
+        ChampionId::Pathovic => VoiceProfile {
             f0: 76.0,
             formants: [320.0, 820.0, 1850.0],
             nasal: 0.44,

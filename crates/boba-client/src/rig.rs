@@ -733,6 +733,7 @@ fn build_osrs_dummy() -> Mesh {
     b.upload()
 }
 
+#[derive(Clone, Copy)]
 struct HeroStyle {
     hs: f32,
     bw: f32,
@@ -758,11 +759,13 @@ enum SkirtStyle {
     None,       // Platelegs / trousers
     PlateV,     // Classic Rune Platebody pointed V bottom
     LongRobe,   // Wizard / Ahrim / Cleric flared long robe
+    MonkRobe,   // Loose Buddhist monk robe ending below knees (exposing bare ankles + sandals)
     BarrowsSkirt, // Guthan's chainskirt with diamond scales
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChestDetail {
+    None,
     DragonScales, // Green/Blue d'hide diamond patches
     BoneSpikes,   // Dharok abdominal triangles
     GuthanStuds,  // 4 chest studs
@@ -774,24 +777,24 @@ fn style_for(champ: ChampionId) -> HeroStyle {
     match champ {
         ChampionId::Mongo => HeroStyle {
             hs: 1.00,
-            bw: 0.98,
-            body: Color::rgb(164, 52, 42),       // Martial crimson gi
-            body_dark: Color::rgb(112, 34, 28),
-            trim: Color::rgb(212, 172, 62),      // Gold sash
-            sleeve: Color::rgb(164, 52, 42),
-            cuff: Color::rgb(216, 198, 158),     // Hand wraps
-            leg: Color::rgb(68, 56, 46),
-            knee: Some(Color::rgb(118, 96, 62)),
-            boot: Color::rgb(78, 54, 34),
-            boot_cuff: Color::rgb(132, 96, 56),
+            bw: 1.02,
+            body: Color::rgb(224, 126, 34),      // Loose Buddhist saffron-orange kasaya robe
+            body_dark: Color::rgb(176, 78, 22),  // Deep saffron fold shadow
+            trim: Color::rgb(154, 46, 24),       // Maroon monk waist/drape accent
+            sleeve: Color::rgb(208, 166, 128),   // Bare right shoulder/arm (left arm gets loose saffron drape)
+            cuff: Color::rgb(208, 166, 128),     // Bare forearms
+            leg: Color::rgb(208, 166, 128),      // Bare ankles/shins visible below the knee-length robe
+            knee: None,
+            boot: Color::rgb(96, 68, 42),        // Simple brown monk sandals
+            boot_cuff: Color::rgb(208, 166, 128), // Bare ankle above sandal
             skin: Color::rgb(208, 166, 128),
             pauldron: None,
-            skirt: SkirtStyle::PlateV,
-            chest_detail: ChestDetail::GoldTrimV,
+            skirt: SkirtStyle::MonkRobe,
+            chest_detail: ChestDetail::None,
             idle_r_arm: 0.16,
             idle_l_arm: -0.04,
         },
-        ChampionId::Valkor => HeroStyle {
+        ChampionId::Walldo => HeroStyle {
             hs: 1.08,
             bw: 1.08,
             // Authentic OSRS Rune Armour teal-steel palette (from Rune armour ref!)
@@ -811,7 +814,7 @@ fn style_for(champ: ChampionId) -> HeroStyle {
             idle_r_arm: 0.12,
             idle_l_arm: 0.22, // Holds kiteshield slightly forward
         },
-        ChampionId::Krag => HeroStyle {
+        ChampionId::Catcho => HeroStyle {
             hs: 1.12,
             bw: 1.14,
             // Authentic Dharok Barrows olive-iron palette (from ref_dharok!)
@@ -831,7 +834,7 @@ fn style_for(champ: ChampionId) -> HeroStyle {
             idle_r_arm: 0.42, // Rests giant cleaver/axe on shoulder like Dharok!
             idle_l_arm: -0.06,
         },
-        ChampionId::Sylva => HeroStyle {
+        ChampionId::Kitena => HeroStyle {
             hs: 0.98,
             bw: 0.90,
             // Authentic OSRS Dragonhide Ranger silhouette (Blue d'hide inspired by ref_range!)
@@ -851,7 +854,7 @@ fn style_for(champ: ChampionId) -> HeroStyle {
             idle_r_arm: 0.04,
             idle_l_arm: 0.28, // Holds longbow forward
         },
-        ChampionId::Flint => HeroStyle {
+        ChampionId::Berso => HeroStyle {
             hs: 0.86, // Sturdy Keldagrim Dwarf
             bw: 1.08,
             body: Color::rgb(138, 86, 48),
@@ -890,7 +893,7 @@ fn style_for(champ: ChampionId) -> HeroStyle {
             idle_r_arm: 0.24, // Holds tall Fire Battlestaff upright
             idle_l_arm: -0.05,
         },
-        ChampionId::Zephyr => HeroStyle {
+        ChampionId::Rick => HeroStyle {
             hs: 1.02,
             bw: 0.94,
             // Authentic Ahrim / Mystic Robes silhouette (from ref_ahrim!)
@@ -910,7 +913,7 @@ fn style_for(champ: ChampionId) -> HeroStyle {
             idle_r_arm: 0.24, // Holds tall gnarled staff upright like Ahrim!
             idle_l_arm: -0.05,
         },
-        ChampionId::Nyx => HeroStyle {
+        ChampionId::Jester => HeroStyle {
             hs: 0.97,
             bw: 0.88,
             // Classic OSRS Rogue / Assassin Dark Leather
@@ -930,7 +933,7 @@ fn style_for(champ: ChampionId) -> HeroStyle {
             idle_r_arm: 0.24,
             idle_l_arm: 0.20,
         },
-        ChampionId::Solara => HeroStyle {
+        ChampionId::Sorora => HeroStyle {
             hs: 1.00,
             bw: 0.90,
             // Saradomin / Monk Robes (warm cream + gold trim)
@@ -950,7 +953,7 @@ fn style_for(champ: ChampionId) -> HeroStyle {
             idle_r_arm: 0.22,
             idle_l_arm: -0.04,
         },
-        ChampionId::Vexar => HeroStyle {
+        ChampionId::Pathovic => HeroStyle {
             hs: 1.12,
             bw: 1.12,
             // Authentic Guthan's Barrows Armour (from ref_guthan!)
@@ -978,8 +981,8 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
     let hs = st.hs;
     let bw = st.bw;
 
-    // Classic OSRS Team Cape colors (Saradomin cobalt / Zamorak crimson)
-    let (cape_col, cape_trim) = match team {
+    // Team accent color (used for team plumes/details; team capes removed so silhouettes & backs stay crisp)
+    let (cape_col, _cape_trim) = match team {
         Team::Blue => (Color::rgb(42, 102, 196), Color::rgb(218, 188, 84)),
         Team::Red => (Color::rgb(174, 38, 34), Color::rgb(52, 44, 44)),
         Team::Neutral => (Color::rgb(168, 144, 68), Color::rgb(212, 198, 144)),
@@ -1040,6 +1043,22 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
                 }
             }
         }
+        SkirtStyle::MonkRobe => {
+            // Wide, loose Buddhist kasaya robe flaring generously down to below the knees
+            // so bare ankles and sandals remain cleanly visible underneath!
+            tb.push_loft_solid(
+                &[
+                    LoftRing { center: Vec3::new(0.0, -0.58 * hs, 0.0), rx: 0.30 * bw, rz: 0.36 * bw, color: st.body_dark },
+                    LoftRing { center: Vec3::new(0.0, -0.52 * hs, 0.0), rx: 0.29 * bw, rz: 0.35 * bw, color: st.body },
+                    LoftRing { center: Vec3::new(0.0, -0.24 * hs, 0.0), rx: 0.24 * bw, rz: 0.30 * bw, color: st.body },
+                    LoftRing { center: Vec3::new(0.0, 0.04 * hs, 0.0), rx: 0.19 * bw, rz: 0.25 * bw, color: st.body },
+                ],
+                8,
+                0.0,
+                true,
+                true,
+            );
+        }
         SkirtStyle::BarrowsSkirt => {
             // Guthan's chainskirt (ends above knees, jagged dark/olive chainmail diamond pattern!)
             tb.push_loft_solid(
@@ -1092,21 +1111,55 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
     );
 
     // Sculpted OSRS Chest (pinched waist -> convex sternum -> sloped shoulders -> collar)
-    tb.push_loft_solid(
-        &[
-            LoftRing { center: Vec3::new(0.01 * bw, 0.10 * hs, 0.0), rx: 0.15 * bw, rz: 0.205 * bw, color: st.body },
-            LoftRing { center: Vec3::new(0.03 * bw, 0.34 * hs, 0.0), rx: 0.185 * bw, rz: 0.255 * bw, color: st.body },
-            LoftRing { center: Vec3::new(0.025 * bw, 0.54 * hs, 0.0), rx: 0.175 * bw, rz: 0.275 * bw, color: st.body },
-            LoftRing { center: Vec3::new(0.005 * bw, 0.64 * hs, 0.0), rx: 0.115 * bw, rz: 0.185 * bw, color: st.body },
-        ],
-        8,
-        0.0,
-        false,
-        true,
-    );
+    if champ == ChampionId::Mongo {
+        // Asymmetric Buddhist monk kasaya: bare right shoulder/upper chest + wide loose saffron wrap over left shoulder!
+        tb.push_loft_solid(
+            &[
+                LoftRing { center: Vec3::new(0.01 * bw, 0.10 * hs, 0.0), rx: 0.195 * bw, rz: 0.255 * bw, color: st.body },
+                LoftRing { center: Vec3::new(0.03 * bw, 0.34 * hs, 0.0), rx: 0.215 * bw, rz: 0.285 * bw, color: st.body },
+                LoftRing { center: Vec3::new(0.025 * bw, 0.54 * hs, 0.0), rx: 0.185 * bw, rz: 0.285 * bw, color: st.skin },
+                LoftRing { center: Vec3::new(0.005 * bw, 0.64 * hs, 0.0), rx: 0.120 * bw, rz: 0.195 * bw, color: st.skin },
+            ],
+            8,
+            0.0,
+            false,
+            true,
+        );
+        // Sleek, fitted saffron robe wrap sweeping over the LEFT shoulder (-Z) without protruding into the cape
+        let drape = Mat4::from_translation(Vec3::new(0.03 * bw, 0.43 * hs, -0.09 * bw))
+            * Mat4::from_rotation_x(-0.48);
+        tb.push_oriented_box_solid(
+            drape,
+            Vec3::new(0.165 * bw, 0.22 * hs, 0.145 * bw),
+            Vec3::new(0.145 * bw, 0.22 * hs, 0.125 * bw),
+            st.body,
+        );
+        let fold = Mat4::from_translation(Vec3::new(0.02 * bw, 0.51 * hs, -0.175 * bw))
+            * Mat4::from_rotation_x(-0.22);
+        tb.push_oriented_box_solid(
+            fold,
+            Vec3::new(0.145 * bw, 0.11 * hs, 0.095 * bw),
+            Vec3::new(0.125 * bw, 0.11 * hs, 0.075 * bw),
+            st.body_dark,
+        );
+    } else {
+        tb.push_loft_solid(
+            &[
+                LoftRing { center: Vec3::new(0.01 * bw, 0.10 * hs, 0.0), rx: 0.15 * bw, rz: 0.205 * bw, color: st.body },
+                LoftRing { center: Vec3::new(0.03 * bw, 0.34 * hs, 0.0), rx: 0.185 * bw, rz: 0.255 * bw, color: st.body },
+                LoftRing { center: Vec3::new(0.025 * bw, 0.54 * hs, 0.0), rx: 0.175 * bw, rz: 0.275 * bw, color: st.body },
+                LoftRing { center: Vec3::new(0.005 * bw, 0.64 * hs, 0.0), rx: 0.115 * bw, rz: 0.185 * bw, color: st.body },
+            ],
+            8,
+            0.0,
+            false,
+            true,
+        );
+    }
 
     // Distinct OSRS flat geometric chest emblems (zero texture needed, 100% RuneScape charm!)
     match st.chest_detail {
+        ChestDetail::None => {}
         ChestDetail::DragonScales => {
             // Exact Green/Blue d'hide diamond scales pattern from ref_range!
             let coords = [
@@ -1196,7 +1249,7 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
     );
 
     // Sculpted OSRS head: pointed chin -> cheeks -> temples -> rounded cranium
-    let show_face = !matches!(champ, ChampionId::Valkor | ChampionId::Vexar);
+    let show_face = !matches!(champ, ChampionId::Walldo | ChampionId::Pathovic);
     hb.push_loft_solid(
         &[
             LoftRing { center: Vec3::new(0.04 * bw, 0.09 * hs, 0.0), rx: 0.085 * bw, rz: 0.075 * bw, color: st.skin },
@@ -1211,7 +1264,7 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
     );
 
     // Classic OSRS twin dark slit eyes flush against the face (never bulging like goggles!)
-    if show_face && champ != ChampionId::Zephyr {
+    if show_face && champ != ChampionId::Rick {
         for sign in [-1.0_f32, 1.0] {
             let em = Mat4::from_translation(Vec3::new(0.130 * bw, 0.245 * hs, sign * 0.044 * bw))
                 * Mat4::from_rotation_y(sign * -0.28);
@@ -1225,7 +1278,7 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
     }
 
     match champ {
-        ChampionId::Valkor => {
+        ChampionId::Walldo => {
             // AUTHENTIC OSRS RUNE FULL HELM (ref_rune.png):
             // Rounded teal dome + curved chin guard + 3 vertical black visor slits + curved plume!
             hb.push_loft_solid(
@@ -1267,7 +1320,7 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
                 true,
             );
         }
-        ChampionId::Krag => {
+        ChampionId::Catcho => {
             // AUTHENTIC DHAROK'S HELM (ref_dharok.png): open face + cheek guards + bone crest spike!
             hb.push_loft_solid(
                 &[
@@ -1301,7 +1354,7 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
                 false,
             );
         }
-        ChampionId::Vexar => {
+        ChampionId::Pathovic => {
             // AUTHENTIC GUTHAN'S HORNED HELM (ref_guthan.png): dark bucket helm + horizontal eye slit + twin bone horns!
             hb.push_loft_solid(
                 &[
@@ -1354,7 +1407,7 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
                 false,
             );
         }
-        ChampionId::Zephyr => {
+        ChampionId::Rick => {
             // AUTHENTIC AHRIM'S DEEP OPEN COWL (ref_ahrim.png):
             // Peaked overhang shadowing eyes while showing lower face/chin cleanly!
             // Back & crown cowl
@@ -1382,7 +1435,7 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
                 * Mat4::from_rotation_z(-0.26);
             hb.push_oriented_box_solid(peak, Vec3::new(0.14 * bw, 0.04 * hs, 0.17 * bw), Vec3::new(0.09 * bw, 0.04 * hs, 0.11 * bw), st.body);
         }
-        ChampionId::Sylva => {
+        ChampionId::Kitena => {
             // Authentic OSRS Ranger Hair with twin side bangs framing face (ref_range.png!)
             let hair = Color::rgb(218, 224, 232);
             hb.push_loft_solid(
@@ -1403,7 +1456,7 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
                 hb.push_oriented_box_solid(bm, Vec3::new(0.032, 0.08 * hs, 0.035), Vec3::new(0.045, 0.08 * hs, 0.045), hair);
             }
         }
-        ChampionId::Flint => {
+        ChampionId::Berso => {
             // Dwarf iron helm + thick orange OSRS pointed beard
             hb.push_loft_solid(
                 &[
@@ -1427,7 +1480,7 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
                 true,
             );
         }
-        ChampionId::Nyx => {
+        ChampionId::Jester => {
             // Sleek Rogue hood + fitted lower-face ninja/rogue cowl leaving eyes cleanly visible
             hb.push_loft_solid(
                 &[
@@ -1451,7 +1504,7 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
                 true,
             );
         }
-        ChampionId::Solara => {
+        ChampionId::Sorora => {
             // Blonde OSRS hair + golden Saradomin circlet
             let hair = Color::rgb(228, 194, 78);
             hb.push_loft_solid(
@@ -1478,55 +1531,16 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
             );
         }
         ChampionId::Mongo => {
-            // Classic OSRS adventurer short hair + team headband!
-            let hair = Color::rgb(64, 46, 32);
-            hb.push_loft_solid(
-                &[
-                    LoftRing { center: Vec3::new(-0.015, 0.29 * hs, 0.0), rx: 0.142 * bw, rz: 0.138 * bw, color: hair },
-                    LoftRing { center: Vec3::new(-0.01, 0.42 * hs, 0.0), rx: 0.125 * bw, rz: 0.125 * bw, color: hair },
-                ],
-                7,
-                0.0,
-                false,
-                true,
-            );
-            hb.push_loft_solid(
-                &[
-                    LoftRing { center: Vec3::new(0.01, 0.29 * hs, 0.0), rx: 0.148 * bw, rz: 0.144 * bw, color: cape_col },
-                    LoftRing { center: Vec3::new(0.01, 0.33 * hs, 0.0), rx: 0.148 * bw, rz: 0.144 * bw, color: cape_col },
-                ],
-                7,
-                0.0,
-                false,
-                false,
-            );
+            // Pure clean bald Buddhist monk head (uses the base sculpted OSRS skull with zero hair)
         }
     }
 
     hb.compute_osrs_normals(62.0);
 
     // =========================================================================
-    // 3. THIN OSRS TEAM CAPE (hanging cleanly down the back, origin at upper back)
+    // 3. BACK ACCESSORY BONE (kept as bone 2 for future tails/back props; no generic team cape)
     // =========================================================================
-    let mut cb = MeshBuilder::with_capacity(28);
-    let cape_outline = [
-        Vec2::new(-0.18 * bw, 0.0),
-        Vec2::new(0.18 * bw, 0.0),
-        Vec2::new(0.28 * bw, -0.96 * hs),
-        Vec2::new(0.0, -1.04 * hs),
-        Vec2::new(-0.28 * bw, -0.96 * hs),
-    ];
-    let cape_rot = Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
-    cb.push_beveled_plate(
-        cape_rot,
-        &cape_outline,
-        Vec2::new(0.0, -0.45 * hs),
-        0.022,
-        0.010,
-        cape_col,
-        cape_trim,
-    );
-    cb.compute_osrs_normals(50.0);
+    let cb = MeshBuilder::with_capacity(0);
 
     // =========================================================================
     // 4. AUTHENTIC LONG OSRS LEGS (diamond calves + sculpted knees + folded boots!)
@@ -1585,9 +1599,14 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
     // 5. LEFT ARM (2-segment bent elbow + cuff + fingerless fist + offhand)
     // =========================================================================
     let mut lab = MeshBuilder::with_capacity(120);
-    let left_hand = build_osrs_arm(&mut lab, hs, bw, &st, -1.0);
+    let mut left_st = st;
+    if champ == ChampionId::Mongo {
+        // Left shoulder/upper arm draped in loose saffron robe (right shoulder stays bare!)
+        left_st.sleeve = st.body;
+    }
+    let left_hand = build_osrs_arm(&mut lab, hs, bw, &left_st, -1.0);
     match champ {
-        ChampionId::Valkor => {
+        ChampionId::Walldo => {
             // AUTHENTIC V-BENT OSRS RUNE KITESHIELD WITH GOLD BORDER & CROSS (ref_rune.png!)
             add_osrs_kiteshield(
                 &mut lab,
@@ -1596,14 +1615,14 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
                 Color::rgb(138, 102, 34), // Iconic bronze/gold shield rim from ref_rune!
             );
         }
-        ChampionId::Sylva => {
+        ChampionId::Kitena => {
             // Curved OSRS Magic / Frost Longbow with bowstring
             add_osrs_longbow(&mut lab, left_hand + Vec3::new(0.06, 0.02, -0.02));
         }
-        ChampionId::Nyx => {
+        ChampionId::Jester => {
             add_osrs_dagger(&mut lab, left_hand, Color::rgb(186, 44, 52), st.trim);
         }
-        ChampionId::Flint => {
+        ChampionId::Berso => {
             add_osrs_pistol(&mut lab, left_hand, st.trim);
         }
         _ => {}
@@ -1616,15 +1635,15 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
     let mut rab = MeshBuilder::with_capacity(140);
     let right_hand = build_osrs_arm(&mut rab, hs, bw, &st, 1.0);
     match champ {
-        ChampionId::Valkor => {
+        ChampionId::Walldo => {
             // Classic OSRS Rune Scimitar!
             add_osrs_scimitar(&mut rab, right_hand, Color::rgb(106, 154, 174), st.trim);
         }
-        ChampionId::Krag => {
+        ChampionId::Catcho => {
             // Authentic DHAROK'S GREATAXE resting back over the shoulder (ref_dharok.png!)
             add_dharok_greataxe(&mut rab, right_hand, st.trim);
         }
-        ChampionId::Vexar => {
+        ChampionId::Pathovic => {
             // Authentic GUTHAN'S WARSPEAR held vertically touching ground (ref_guthan.png!)
             add_guthan_warspear(&mut rab, right_hand);
         }
@@ -1638,7 +1657,7 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
                 true,
             );
         }
-        ChampionId::Zephyr => {
+        ChampionId::Rick => {
             // Authentic AHRIM'S GNARLED STORM STAFF held vertically (ref_ahrim.png!)
             add_osrs_staff(
                 &mut rab,
@@ -1648,7 +1667,7 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
                 false,
             );
         }
-        ChampionId::Solara => {
+        ChampionId::Sorora => {
             add_osrs_staff(
                 &mut rab,
                 right_hand,
@@ -1675,13 +1694,13 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
                 true,
             );
         }
-        ChampionId::Nyx => {
+        ChampionId::Jester => {
             add_osrs_dagger(&mut rab, right_hand, Color::rgb(186, 44, 52), st.trim);
         }
-        ChampionId::Flint => {
+        ChampionId::Berso => {
             add_osrs_pistol(&mut rab, right_hand, st.trim);
         }
-        ChampionId::Sylva => {
+        ChampionId::Kitena => {
             // Arrow ready in right hand
             let m = Mat4::from_translation(right_hand + Vec3::new(0.14, 0.0, 0.0))
                 * Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_2);

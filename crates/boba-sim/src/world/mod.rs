@@ -248,7 +248,7 @@ impl Unit {
         }
     }
 
-    /// Resets basic attack timer immediately (e.g. Valkor Q auto-attack reset).
+    /// Resets basic attack timer immediately (e.g. Walldo Q auto-attack reset).
     pub fn reset_attack_timer(&mut self) {
         self.attack_cooldown = 0.0;
         self.windup_remaining = 0.0;
@@ -657,12 +657,12 @@ impl World {
         world.human_units.push(player_id);
 
         // Allied champions (for Mongo W Safeguard dash + 3v3 ARAM feel!)
-        world.spawn_champion(ChampionId::Valkor, Team::Blue, Vec2::new(-18.0, -14.0));
-        world.spawn_champion(ChampionId::Sylva, Team::Blue, Vec2::new(-14.0, -18.0));
+        world.spawn_champion(ChampionId::Walldo, Team::Blue, Vec2::new(-18.0, -14.0));
+        world.spawn_champion(ChampionId::Kitena, Team::Blue, Vec2::new(-14.0, -18.0));
 
         // Enemy champions on Red side of center
-        world.spawn_champion(ChampionId::Valkor, Team::Red, Vec2::new(10.0, 9.0));
-        world.spawn_champion(ChampionId::Sylva, Team::Red, Vec2::new(13.0, 11.0));
+        world.spawn_champion(ChampionId::Walldo, Team::Red, Vec2::new(10.0, 9.0));
+        world.spawn_champion(ChampionId::Kitena, Team::Red, Vec2::new(13.0, 11.0));
         world.spawn_champion(ChampionId::Mongo, Team::Red, Vec2::new(11.0, 14.0));
 
         // 2 Immortal Target Dummies in center bridge for quick combo/DPS practice
@@ -1111,7 +1111,7 @@ impl World {
                 u.spells.slots[slot.index()].cooldown = eff_cd;
                 u.spells.slots[slot.index()].max_cooldown = eff_cd;
             }
-            // Instant turn toward target on cast (except self-cast buffs like Valkor Q/W or Sylva Q)
+            // Instant turn toward target on cast (except self-cast buffs like Walldo Q/W or Kitena Q)
             if spec.range > 0.0 {
                 let aim = target_unit
                     .and_then(|tid| Some(tid))
@@ -1338,7 +1338,7 @@ impl World {
             self.step_sparring_ai();
         }
 
-        // 2. Tick timers, buffs, shields, regen, Valkor passive, respawn & stat recomputation
+        // 2. Tick timers, buffs, shields, regen, Walldo passive, respawn & stat recomputation
         self.step_units_timers_and_stats(dt);
 
         // 3. Process spell cast windups and buffered inputs
@@ -1570,11 +1570,11 @@ impl World {
                 UnitKind::Champion(ChampionId::Mongo) => {
                     u.spells.passive_stacks = u.buffs.stacks(BuffKind::MongoFlurry);
                 }
-                UnitKind::Champion(ChampionId::Sylva) => {
-                    u.spells.passive_stacks = u.buffs.stacks(BuffKind::SylvaFocusStacks);
+                UnitKind::Champion(ChampionId::Kitena) => {
+                    u.spells.passive_stacks = u.buffs.stacks(BuffKind::KitenaFocusStacks);
                 }
-                UnitKind::Champion(ChampionId::Valkor) => {
-                    // Valkor Passive: automatic 10% Max HP shield after 7s out of combat damage
+                UnitKind::Champion(ChampionId::Walldo) => {
+                    // Walldo Passive: automatic 10% Max HP shield after 7s out of combat damage
                     if u.time_since_damaged >= 7.0 && u.spells.passive_cd <= 0.0 {
                         let sh = u.stats.max_hp * 0.10;
                         u.shields.add(ShieldKind::All, sh, 4.5);

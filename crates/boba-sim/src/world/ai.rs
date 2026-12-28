@@ -590,7 +590,7 @@ impl World {
                 } else if tkind.is_champion()
                     && dist <= 8.5
                     && self.units[id].spells.slots[1].cooldown <= 0.0
-                    && champ == ChampionId::Sylva
+                    && champ == ChampionId::Kitena
                 {
                     self.order_cast_spell(id, SpellSlot::W, tpos, Some(tid));
                 } else {

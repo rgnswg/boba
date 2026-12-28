@@ -10,9 +10,9 @@
         // Alive at 50% HP: keeps 50% of the new champion's max HP.
         let max = world.units[id].stats.max_hp;
         world.units[id].hp = max * 0.5;
-        world.swap_champion_keep_state(id, ChampionId::Valkor);
+        world.swap_champion_keep_state(id, ChampionId::Walldo);
         let u = &world.units[id];
-        assert_eq!(u.kind, UnitKind::Champion(ChampionId::Valkor));
+        assert_eq!(u.kind, UnitKind::Champion(ChampionId::Walldo));
         assert!(u.alive);
         assert!((u.hp / u.stats.max_hp - 0.5).abs() < 1e-3);
 
@@ -20,9 +20,9 @@
         world.units[id].alive = false;
         world.units[id].hp = 0.0;
         world.units[id].respawn_timer = 7.0;
-        world.swap_champion_keep_state(id, ChampionId::Sylva);
+        world.swap_champion_keep_state(id, ChampionId::Kitena);
         let u = &world.units[id];
-        assert_eq!(u.kind, UnitKind::Champion(ChampionId::Sylva));
+        assert_eq!(u.kind, UnitKind::Champion(ChampionId::Kitena));
         assert!(!u.alive);
         assert_eq!(u.hp, 0.0);
         assert_eq!(u.respawn_timer, 7.0);
@@ -110,7 +110,7 @@
 
     #[test]
     fn stats_haste_mitigation_slow_priority_and_cc_rules() {
-        let base = ChampionId::Valkor.meta().base_stats;
+        let base = ChampionId::Walldo.meta().base_stats;
         let mut mods = StatModifiers::default();
         mods.ability_haste = 100.0;
         let sb = StatBlock::compute(&base, &mods);
@@ -137,21 +137,21 @@
     #[test]
     fn basic_attack_windup_cancel_and_orb_walking_and_shields() {
         let mut world = World::new(GameMap::aram_bridge());
-        let sylva = world.spawn_champion(ChampionId::Sylva, Team::Blue, Vec2::new(-2.0, 0.0));
+        let kitena = world.spawn_champion(ChampionId::Kitena, Team::Blue, Vec2::new(-2.0, 0.0));
         let dummy = world.spawn_dummy(Vec2::new(3.0, 0.0));
         world.units[dummy].shields.add(ShieldKind::All, 50.0, 3.0);
 
         // Start basic attack, then cancel BEFORE windup finishes -> 0 projectiles!
-        world.order_attack_unit(sylva, dummy);
+        world.order_attack_unit(kitena, dummy);
         world.step(FIXED_DT);
         world.step(FIXED_DT);
-        assert!(world.units[sylva].windup_remaining > 0.0);
-        world.order_move(sylva, Vec2::new(-4.0, 0.0));
+        assert!(world.units[kitena].windup_remaining > 0.0);
+        world.order_move(kitena, Vec2::new(-4.0, 0.0));
         world.step(FIXED_DT);
         assert_eq!(world.projectiles.len(), 0);
 
         // Now complete windup -> fires arrow, hits shield first, then damages HP!
-        world.order_attack_unit(sylva, dummy);
+        world.order_attack_unit(kitena, dummy);
         for _ in 0..45 {
             world.step(FIXED_DT);
         }
@@ -162,8 +162,8 @@
     fn mongo_full_combo_q1_q2_w_e_r() {
         let mut world = World::new(GameMap::aram_bridge());
         let mongo = world.spawn_champion(ChampionId::Mongo, Team::Blue, Vec2::new(-4.0, -4.0));
-        let ally = world.spawn_champion(ChampionId::Valkor, Team::Blue, Vec2::new(-6.0, -6.0));
-        let enemy = world.spawn_champion(ChampionId::Sylva, Team::Red, Vec2::new(0.0, 0.0));
+        let ally = world.spawn_champion(ChampionId::Walldo, Team::Blue, Vec2::new(-6.0, -6.0));
+        let enemy = world.spawn_champion(ChampionId::Kitena, Team::Red, Vec2::new(0.0, 0.0));
         let start_hp = world.units[enemy].hp;
 
         // Q1 skillshot marks enemy
@@ -216,30 +216,30 @@
     }
 
     #[test]
-    fn valkor_full_combo_q_reset_w_thorns_e_charge_r_knockup() {
+    fn walldo_full_combo_q_reset_w_thorns_e_charge_r_knockup() {
         let mut world = World::new(GameMap::aram_bridge());
-        let valkor = world.spawn_champion(ChampionId::Valkor, Team::Blue, Vec2::new(-3.0, -3.0));
+        let walldo = world.spawn_champion(ChampionId::Walldo, Team::Blue, Vec2::new(-3.0, -3.0));
         let enemy = world.spawn_champion(ChampionId::Mongo, Team::Red, Vec2::new(2.0, 2.0));
 
         // E charges into enemy and slows
-        assert!(world.order_cast_spell(valkor, SpellSlot::E, Vec2::new(2.0, 2.0), None));
+        assert!(world.order_cast_spell(walldo, SpellSlot::E, Vec2::new(2.0, 2.0), None));
         for _ in 0..35 {
             world.step(FIXED_DT);
         }
         assert!(world.units[enemy].status.contains(StatusFlags::SLOWED));
 
         // Q resets attack timer and empowers next hit with stun
-        world.units[valkor].attack_cooldown = 1.0;
-        assert!(world.order_cast_spell(valkor, SpellSlot::Q, Vec2::ZERO, None));
-        assert_eq!(world.units[valkor].attack_cooldown, 0.0);
-        world.order_attack_unit(valkor, enemy);
+        world.units[walldo].attack_cooldown = 1.0;
+        assert!(world.order_cast_spell(walldo, SpellSlot::Q, Vec2::ZERO, None));
+        assert_eq!(world.units[walldo].attack_cooldown, 0.0);
+        world.order_attack_unit(walldo, enemy);
         for _ in 0..30 {
             world.step(FIXED_DT);
         }
         assert!(world.units[enemy].status.contains(StatusFlags::STUNNED));
 
         // R seismic leap applies Airborne knockup in AoE
-        assert!(world.order_cast_spell(valkor, SpellSlot::R, world.units[enemy].pos, None));
+        assert!(world.order_cast_spell(walldo, SpellSlot::R, world.units[enemy].pos, None));
         for _ in 0..50 {
             world.step(FIXED_DT);
         }
@@ -247,13 +247,13 @@
     }
 
     #[test]
-    fn sylva_w_volley_hits_once_per_target_and_e_roots_and_r_stuns() {
+    fn kitena_w_volley_hits_once_per_target_and_e_roots_and_r_stuns() {
         let mut world = World::new(GameMap::aram_bridge());
-        let sylva = world.spawn_champion(ChampionId::Sylva, Team::Blue, Vec2::new(-5.0, -5.0));
+        let kitena = world.spawn_champion(ChampionId::Kitena, Team::Blue, Vec2::new(-5.0, -5.0));
         let dummy = world.spawn_dummy(Vec2::new(0.0, 0.0));
 
         // W fires 7 arrows; dummy right in front must only take 1 hit (group_id deduplication!)
-        assert!(world.order_cast_spell(sylva, SpellSlot::W, Vec2::ZERO, None));
+        assert!(world.order_cast_spell(kitena, SpellSlot::W, Vec2::ZERO, None));
         let mut dmg_hits = 0;
         for _ in 0..45 {
             world.step(FIXED_DT);
@@ -263,19 +263,19 @@
                 }
             }
         }
-        assert_eq!(dmg_hits, 1, "Sylva W multi-arrow volley must hit each enemy at most once");
+        assert_eq!(dmg_hits, 1, "Kitena W multi-arrow volley must hit each enemy at most once");
 
-        // E roots enemy while Sylva dashes backward
-        let sylva_start = world.units[sylva].pos;
-        assert!(world.order_cast_spell(sylva, SpellSlot::E, Vec2::ZERO, None));
+        // E roots enemy while Kitena dashes backward
+        let kitena_start = world.units[kitena].pos;
+        assert!(world.order_cast_spell(kitena, SpellSlot::E, Vec2::ZERO, None));
         for _ in 0..40 {
             world.step(FIXED_DT);
         }
         assert!(world.units[dummy].status.contains(StatusFlags::ROOTED));
-        assert!(world.units[sylva].pos.distance(sylva_start) > 2.5);
+        assert!(world.units[kitena].pos.distance(kitena_start) > 2.5);
 
         // R giant crystal arrow stuns
-        assert!(world.order_cast_spell(sylva, SpellSlot::R, Vec2::ZERO, None));
+        assert!(world.order_cast_spell(kitena, SpellSlot::R, Vec2::ZERO, None));
         for _ in 0..45 {
             world.step(FIXED_DT);
         }
@@ -407,7 +407,7 @@
 
         // Red minion enters first -> turret locks minion
         let red_minion = world.spawn_minion(UnitKind::MinionMelee, Team::Red, tpos + Vec2::new(4.0, 4.0));
-        let blue_ally = world.spawn_champion(ChampionId::Sylva, Team::Blue, tpos + Vec2::new(2.0, 2.0));
+        let blue_ally = world.spawn_champion(ChampionId::Kitena, Team::Blue, tpos + Vec2::new(2.0, 2.0));
         let red_champ = world.spawn_champion(ChampionId::Mongo, Team::Red, tpos + Vec2::new(5.0, 5.0));
 
         world.step(FIXED_DT);
@@ -470,7 +470,7 @@
         let outside_pos = diag * -7.0 + perp * 1.0;
 
         let blue = world.spawn_champion(ChampionId::Mongo, Team::Blue, outside_pos);
-        let red = world.spawn_champion(ChampionId::Sylva, Team::Red, bush_pos);
+        let red = world.spawn_champion(ChampionId::Kitena, Team::Red, bush_pos);
         assert!(world.units[red].in_bush != 0, "Red should be inside flank bush");
 
         world.vision.recompute(&world.map, &world.units);
@@ -556,7 +556,7 @@
 
         // 2. Q1 hits a healthy enemy (unlocking Q2 recast), then enemy dies -> recast clears!
         world.units[mongo].spells.slots[0].cooldown = 0.0;
-        let enemy = world.spawn_champion(ChampionId::Sylva, Team::Red, Vec2::ZERO);
+        let enemy = world.spawn_champion(ChampionId::Kitena, Team::Red, Vec2::ZERO);
         assert!(world.order_cast_spell(mongo, SpellSlot::Q, Vec2::ZERO, None));
         for _ in 0..30 {
             world.step(FIXED_DT);
@@ -572,7 +572,7 @@
     fn mongo_q2_recast_respects_max_range() {
         let mut world = World::new(GameMap::aram_bridge());
         let mongo = world.spawn_champion(ChampionId::Mongo, Team::Blue, Vec2::new(-4.0, -4.0));
-        let _enemy = world.spawn_champion(ChampionId::Sylva, Team::Red, Vec2::ZERO);
+        let _enemy = world.spawn_champion(ChampionId::Kitena, Team::Red, Vec2::ZERO);
 
         assert!(world.order_cast_spell(mongo, SpellSlot::Q, Vec2::ZERO, None));
         for _ in 0..30 {
@@ -599,7 +599,7 @@
         let mongo = world.spawn_champion(ChampionId::Mongo, Team::Blue, Vec2::new(0.0, 0.0));
         let ally_minion = world.spawn_minion(UnitKind::MinionMelee, Team::Blue, Vec2::new(3.0, 0.0));
         let enemy_minion = world.spawn_minion(UnitKind::MinionMelee, Team::Red, Vec2::new(2.0, 0.0));
-        let enemy_champ = world.spawn_champion(ChampionId::Sylva, Team::Red, Vec2::new(2.2, 0.0));
+        let enemy_champ = world.spawn_champion(ChampionId::Kitena, Team::Red, Vec2::new(2.2, 0.0));
         let blue_turret = world
             .units
             .iter()
@@ -640,11 +640,11 @@
     #[test]
     fn solid_bodyblock_steers_around_without_pushing_stationary_champion() {
         let mut world = World::new(GameMap::aram_bridge());
-        let blocker = world.spawn_champion(ChampionId::Valkor, Team::Blue, Vec2::new(0.0, 0.0));
+        let blocker = world.spawn_champion(ChampionId::Walldo, Team::Blue, Vec2::new(0.0, 0.0));
         let mover = world.spawn_champion(ChampionId::Mongo, Team::Blue, Vec2::new(-3.0, 0.0));
         let blocker_start = world.units[blocker].pos;
 
-        // Walk straight through where Valkor is standing toward (+3, 0)
+        // Walk straight through where Walldo is standing toward (+3, 0)
         assert!(world.order_move(mover, Vec2::new(3.0, 0.0)));
         let mut max_lateral = 0.0_f32;
         for _ in 0..90 {
@@ -677,7 +677,7 @@
     fn ghosted_buff_ignores_minion_and_champion_block() {
         let mut world = World::new(GameMap::aram_bridge());
         let minion = world.spawn_minion(UnitKind::MinionMelee, Team::Blue, Vec2::new(-0.8, 0.0));
-        let champ = world.spawn_champion(ChampionId::Valkor, Team::Blue, Vec2::new(0.8, 0.0));
+        let champ = world.spawn_champion(ChampionId::Walldo, Team::Blue, Vec2::new(0.8, 0.0));
         // Root the minion in place so lane AI doesn't march it away during the test
         world.units[minion]
             .buffs
@@ -708,8 +708,8 @@
     fn dash_away_clears_basic_attack_lock() {
         let mut world = World::new(GameMap::aram_bridge());
         let mongo = world.spawn_champion(ChampionId::Mongo, Team::Blue, Vec2::new(0.0, 0.0));
-        let ally = world.spawn_champion(ChampionId::Valkor, Team::Blue, Vec2::new(-5.0, -5.0));
-        let enemy = world.spawn_champion(ChampionId::Sylva, Team::Red, Vec2::new(1.8, 1.8));
+        let ally = world.spawn_champion(ChampionId::Walldo, Team::Blue, Vec2::new(-5.0, -5.0));
+        let enemy = world.spawn_champion(ChampionId::Kitena, Team::Red, Vec2::new(1.8, 1.8));
 
         // Lock basic attack onto enemy
         assert!(world.order_attack_unit(mongo, enemy));
@@ -880,8 +880,8 @@
             .0;
         let tpos = world.units[blue_outer].pos;
 
-        let ally_def = world.spawn_champion(ChampionId::Sylva, Team::Blue, tpos + Vec2::new(-1.5, -1.5));
-        let diver1 = world.spawn_champion(ChampionId::Valkor, Team::Red, tpos + Vec2::new(4.0, 4.0));
+        let ally_def = world.spawn_champion(ChampionId::Kitena, Team::Blue, tpos + Vec2::new(-1.5, -1.5));
+        let diver1 = world.spawn_champion(ChampionId::Walldo, Team::Red, tpos + Vec2::new(4.0, 4.0));
         let diver2 = world.spawn_champion(ChampionId::Mongo, Team::Red, tpos + Vec2::new(4.8, 3.5));
 
         // Diver 1 hits defender -> turret locks Diver 1
@@ -1037,7 +1037,7 @@
         };
         let mut world = World::with_rules(rules);
         let killer = world.spawn_champion(ChampionId::Mongo, Team::Blue, Vec2::new(-2.0, 0.0));
-        let victim = world.spawn_champion(ChampionId::Sylva, Team::Red, Vec2::new(2.0, 0.0));
+        let victim = world.spawn_champion(ChampionId::Kitena, Team::Red, Vec2::new(2.0, 0.0));
 
         // Kill 1 -> match continues
         world.queue_damage(DamageRequest {

@@ -36,15 +36,15 @@ pub enum ProjectileEffect {
     MongoSonicWave {
         damage: f32,
     },
-    SylvaVolleyArrow {
+    KitenaVolleyArrow {
         damage: f32,
         slow: f32,
     },
-    SylvaSnareNet {
+    KitenaSnareNet {
         damage: f32,
         root_duration: f32,
     },
-    SylvaCrystalArrow {
+    KitenaCrystalArrow {
         base_damage: f32,
         splash_radius: f32,
     },
@@ -66,7 +66,7 @@ pub struct Projectile {
     pub filter: ProjectileHitFilter,
     pub visual: ProjectileVisual,
     pub effect: ProjectileEffect,
-    /// Shared group ID for multi-projectile volleys (e.g. Sylva W 7-arrow cone: max 1 hit/target).
+    /// Shared group ID for multi-projectile volleys (e.g. Kitena W 7-arrow cone: max 1 hit/target).
     pub group_id: u32,
     pub pierce_left: u8,
     pub hit_targets: Vec<UnitId>,

@@ -74,7 +74,7 @@ pub struct SpellBook {
     pub slots: [SpellSlotState; 4],
     pub passive_cd: f32,
     pub passive_max_cd: f32,
-    /// Secondary counter shown on HUD (e.g. Sylva Q stacks 0..4, Mongo passive attacks 0..2).
+    /// Secondary counter shown on HUD (e.g. Kitena Q stacks 0..4, Mongo passive attacks 0..2).
     pub passive_stacks: u8,
 }
 
@@ -146,12 +146,12 @@ pub enum ForcedMoveArrival {
     None,
     MongoQ2Strike { target: UnitId },
     MongoWShield { ally: Option<UnitId> },
-    ValkorECharge { hit_radius: f32, damage: f32 },
-    ValkorRSlam { radius: f32, damage: f32 },
+    WalldoECharge { hit_radius: f32, damage: f32 },
+    WalldoRSlam { radius: f32, damage: f32 },
     MongoRKickTarget { kicker: UnitId, wall_stun: f32, splash_damage: f32 },
 }
 
-/// Ground AoE zone with telegraph delay (e.g. Valkor R landing indicator, future Ziggs/Zephyr zones).
+/// Ground AoE zone with telegraph delay (e.g. Walldo R landing indicator, future Ziggs/Rick zones).
 #[derive(Debug, Clone)]
 pub struct AreaZone {
     pub net_id: u32,

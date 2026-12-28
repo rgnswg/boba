@@ -250,9 +250,9 @@ pub static ES: Locale = Locale {
                 },
             ],
         },
-        // 1: Valkor
+        // 1: Walldo
         ChampionLocale {
-            title: "Bastión Acorazado",
+            title: "La Muralla Andante",
             passive_name: "Baluarte de Runita",
             passive_desc: "Obtiene un escudo del 12% de su vida máxima tras 8 segundos fuera de combate.",
             spells: [
@@ -278,10 +278,10 @@ pub static ES: Locale = Locale {
                 },
             ],
         },
-        // 2: Krag
+        // 2: Catch-o
         ChampionLocale {
-            title: "El Ganchero",
-            passive_name: "Temple de Barrows",
+            title: "El Enganchador",
+            passive_name: "Chatarra Activa",
             passive_desc: "Campeón en vista previa - kit completo Q/W/E/R en Etapa 5.",
             spells: [
                 SpellLocale { name: "Hacha Arrojadiza", short_desc: "Proyectil de vista previa.", detail_desc: "70 + 50% AD daño mágico (vista previa)." },
@@ -290,9 +290,9 @@ pub static ES: Locale = Locale {
                 SpellLocale { name: "Ejecución", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
             ],
         },
-        // 3: Sylva
+        // 3: Kitena
         ChampionLocale {
-            title: "Guardabosques Glacial",
+            title: "Reina del Kiteo",
             passive_name: "Tiro Escarchado",
             passive_desc: "Tus ataques ralentizan un 18%. Golpear enemigos escarchados inflige +15% de daño.",
             spells: [
@@ -308,7 +308,7 @@ pub static ES: Locale = Locale {
                 },
                 SpellLocale {
                     name: "Red Evasiva",
-                    short_desc: "Dispara una red que Inmoviliza al rival mientras Sylva salta hacia atrás.",
+                    short_desc: "Dispara una red que Inmoviliza al rival mientras Kitena salta hacia atrás.",
                     detail_desc: "Salto atrás 3.6m + red de 9m. 65 + 65% AP daño mágico + 1.35s Inmovilizado.",
                 },
                 SpellLocale {
@@ -318,10 +318,10 @@ pub static ES: Locale = Locale {
                 },
             ],
         },
-        // 4: Flint
+        // 4: Berso
         ChampionLocale {
-            title: "Artillero de Pólvora",
-            passive_name: "Pólvora Negra",
+            title: "El Pistolero",
+            passive_name: "Tambor de Seis",
             passive_desc: "Campeón en vista previa - kit completo Q/W/E/R en Etapa 5.",
             spells: [
                 SpellLocale { name: "Perdigonada", short_desc: "Proyectil de vista previa.", detail_desc: "70 + 50% AD daño mágico (vista previa)." },
@@ -332,8 +332,8 @@ pub static ES: Locale = Locale {
         },
         // 5: Pyra
         ChampionLocale {
-            title: "Hija de la Brasa",
-            passive_name: "Ignición",
+            title: "Hechicera de la Brasa",
+            passive_name: "Brasa Viva",
             passive_desc: "Campeón en vista previa - kit completo Q/W/E/R en Etapa 5.",
             spells: [
                 SpellLocale { name: "Bola de Fuego", short_desc: "Proyectil de vista previa.", detail_desc: "70 + 50% AD daño mágico (vista previa)." },
@@ -342,10 +342,10 @@ pub static ES: Locale = Locale {
                 SpellLocale { name: "Meteoro", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
             ],
         },
-        // 6: Zephyr
+        // 6: Rick
         ChampionLocale {
-            title: "Arcanista de Tormenta",
-            passive_name: "Carga Eléctrica",
+            title: "Mago del Sombrero Infinito",
+            passive_name: "Sabiduría Infinita",
             passive_desc: "Campeón en vista previa - kit completo Q/W/E/R en Etapa 5.",
             spells: [
                 SpellLocale { name: "Orbe de Tormenta", short_desc: "Proyectil de vista previa.", detail_desc: "70 + 50% AD daño mágico (vista previa)." },
@@ -354,10 +354,10 @@ pub static ES: Locale = Locale {
                 SpellLocale { name: "Ojo de Tormenta", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
             ],
         },
-        // 7: Nyx
+        // 7: Jester
         ChampionLocale {
-            title: "Sombra Carmesí",
-            passive_name: "Puñalada",
+            title: "El Arlequín del Puente",
+            passive_name: "Puñalada Trapera",
             passive_desc: "Campeón en vista previa - kit completo Q/W/E/R en Etapa 5.",
             spells: [
                 SpellLocale { name: "Daga Sombría", short_desc: "Proyectil de vista previa.", detail_desc: "70 + 50% AD daño mágico (vista previa)." },
@@ -366,10 +366,10 @@ pub static ES: Locale = Locale {
                 SpellLocale { name: "Marca Mortal", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
             ],
         },
-        // 8: Solara
+        // 8: Sorora
         ChampionLocale {
-            title: "Clériga Solar",
-            passive_name: "Gracia de Saradomin",
+            title: "Enchanter Gatuna",
+            passive_name: "Instinto Felino",
             passive_desc: "Campeón en vista previa - kit completo Q/W/E/R en Etapa 5.",
             spells: [
                 SpellLocale { name: "Rayo Solar", short_desc: "Proyectil de vista previa.", detail_desc: "70 + 50% AD daño mágico (vista previa)." },
@@ -378,10 +378,10 @@ pub static ES: Locale = Locale {
                 SpellLocale { name: "Destello Solar", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
             ],
         },
-        // 9: Vexar
+        // 9: Pat'hovic
         ChampionLocale {
-            title: "Señor de la Cripta",
-            passive_name: "Drenaje de Guthan",
+            title: "El Verdugo Imparable",
+            passive_name: "Piel de Verdugo",
             passive_desc: "Campeón en vista previa - kit completo Q/W/E/R en Etapa 5.",
             spells: [
                 SpellLocale { name: "Estocada", short_desc: "Proyectil de vista previa.", detail_desc: "70 + 50% AD daño mágico (vista previa)." },

@@ -219,7 +219,7 @@ impl World {
     }
 
     pub(super) fn fire_basic_attack(&mut self, attacker: UnitId, target: UnitId) {
-        let (mut damage, crit_chance, kind, origin, has_valkor_q, has_sylva_q, target_frosted) = {
+        let (mut damage, crit_chance, kind, origin, has_walldo_q, has_kitena_q, target_frosted) = {
             let Some(u) = self.units.get(attacker) else { return };
             let Some(t) = self.units.get(target) else { return };
             if !t.alive {
@@ -230,9 +230,9 @@ impl World {
                 u.stats.crit_chance,
                 u.kind,
                 u.pos,
-                u.buffs.has(BuffKind::ValkorEmpowerQ),
-                u.buffs.has(BuffKind::SylvaFocusActive),
-                t.buffs.has(BuffKind::SylvaFrost),
+                u.buffs.has(BuffKind::WalldoEmpowerQ),
+                u.buffs.has(BuffKind::KitenaFocusActive),
+                t.buffs.has(BuffKind::KitenaFrost),
             )
         };
 
@@ -259,24 +259,24 @@ impl World {
                     }
                 }
             }
-            UnitKind::Champion(ChampionId::Sylva) => {
+            UnitKind::Champion(ChampionId::Kitena) => {
                 if target_frosted {
                     damage *= 1.15; // Passive: +15% damage vs Frosted targets!
                 }
-                if has_sylva_q {
+                if has_kitena_q {
                     damage += self.units[attacker].stats.ad * 0.18;
                 } else if let Some(me) = self.units.get_mut(attacker) {
                     me.buffs
-                        .apply(BuffKind::SylvaFocusStacks, Some(attacker), 5.0, 1, 4, 1.0, 0.0);
-                    me.spells.passive_stacks = me.buffs.stacks(BuffKind::SylvaFocusStacks);
+                        .apply(BuffKind::KitenaFocusStacks, Some(attacker), 5.0, 1, 4, 1.0, 0.0);
+                    me.spells.passive_stacks = me.buffs.stacks(BuffKind::KitenaFocusStacks);
                 }
             }
-            UnitKind::Champion(ChampionId::Valkor) => {
-                if has_valkor_q {
-                    let bonus = self.units[attacker].buffs.value(BuffKind::ValkorEmpowerQ)
+            UnitKind::Champion(ChampionId::Walldo) => {
+                if has_walldo_q {
+                    let bonus = self.units[attacker].buffs.value(BuffKind::WalldoEmpowerQ)
                         + self.units[attacker].stats.ad * 0.35;
                     damage += bonus;
-                    self.units[attacker].buffs.remove_kind(BuffKind::ValkorEmpowerQ);
+                    self.units[attacker].buffs.remove_kind(BuffKind::WalldoEmpowerQ);
                     self.apply_cc_or_buff(target, BuffKind::Stun, Some(attacker), 0.75, 1, 1, 0.0);
                 }
             }
@@ -319,7 +319,7 @@ impl World {
         };
 
         if let Some((speed, visual)) = proj_spec {
-            let frost_slow = if kind == UnitKind::Champion(ChampionId::Sylva) {
+            let frost_slow = if kind == UnitKind::Champion(ChampionId::Kitena) {
                 0.18
             } else {
                 0.0
@@ -503,7 +503,7 @@ impl World {
                 if frost_slow > 0.0 {
                     self.apply_cc_or_buff(
                         target,
-                        BuffKind::SylvaFrost,
+                        BuffKind::KitenaFrost,
                         Some(owner),
                         2.0,
                         1,
@@ -536,7 +536,7 @@ impl World {
                     me.spells.slots[SpellSlot::Q.index()].recast_target = Some(target);
                 }
             }
-            ProjectileEffect::SylvaVolleyArrow { damage, slow } => {
+            ProjectileEffect::KitenaVolleyArrow { damage, slow } => {
                 self.queue_damage(DamageRequest {
                     source: owner,
                     target,
@@ -545,9 +545,9 @@ impl World {
                     is_basic_attack: false,
                     is_crit: false,
                 });
-                self.apply_cc_or_buff(target, BuffKind::SylvaFrost, Some(owner), 2.0, 1, 1, slow);
+                self.apply_cc_or_buff(target, BuffKind::KitenaFrost, Some(owner), 2.0, 1, 1, slow);
             }
-            ProjectileEffect::SylvaSnareNet {
+            ProjectileEffect::KitenaSnareNet {
                 damage,
                 root_duration,
             } => {
@@ -561,7 +561,7 @@ impl World {
                 });
                 self.apply_cc_or_buff(target, BuffKind::Root, Some(owner), root_duration, 1, 1, 0.0);
             }
-            ProjectileEffect::SylvaCrystalArrow {
+            ProjectileEffect::KitenaCrystalArrow {
                 base_damage,
                 splash_radius,
             } => {
@@ -591,7 +591,7 @@ impl World {
                         is_basic_attack: false,
                         is_crit: false,
                     });
-                    self.apply_cc_or_buff(sid, BuffKind::SylvaFrost, Some(owner), 2.5, 1, 1, 0.35);
+                    self.apply_cc_or_buff(sid, BuffKind::KitenaFrost, Some(owner), 2.5, 1, 1, 0.35);
                 }
                 self.events.push(SimEvent::ImpactBurst {
                     pos: hit_pos,
@@ -720,7 +720,7 @@ impl World {
                         (s.net_id, s.kind.is_champion(), s.in_bush, s.pos, dk)
                     },
                 );
-            let target_has_iron_wall = target.buffs.has(BuffKind::ValkorIronWall);
+            let target_has_iron_wall = target.buffs.has(BuffKind::WalldoIronWall);
             let target_armor = target.stats.armor;
 
             // Bush combat reveal: attacking/damaging from inside a bush reveals you briefly (1.5s)
@@ -777,7 +777,7 @@ impl World {
                 }
             }
 
-            // Reactive Thorns (Valkor W) when struck by a basic attack
+            // Reactive Thorns (Walldo W) when struck by a basic attack
             if req.is_basic_attack && target_has_iron_wall && req.source != req.target {
                 self.damage_queue.push(DamageRequest {
                     source: req.target,

@@ -3194,15 +3194,15 @@ fn ring_color_for(team: Team, is_player: bool, is_hovered: bool) -> Color {
 fn check_champion_hotkey() -> Option<ChampionId> {
     const KEYS: [(i32, ChampionId); 10] = [
         (KEY_ONE, ChampionId::Mongo),
-        (KEY_TWO, ChampionId::Valkor),
-        (KEY_THREE, ChampionId::Krag),
-        (KEY_FOUR, ChampionId::Sylva),
-        (KEY_FIVE, ChampionId::Flint),
+        (KEY_TWO, ChampionId::Walldo),
+        (KEY_THREE, ChampionId::Catcho),
+        (KEY_FOUR, ChampionId::Kitena),
+        (KEY_FIVE, ChampionId::Berso),
         (KEY_SIX, ChampionId::Pyra),
-        (KEY_SEVEN, ChampionId::Zephyr),
-        (KEY_EIGHT, ChampionId::Nyx),
-        (KEY_NINE, ChampionId::Solara),
-        (KEY_ZERO, ChampionId::Vexar),
+        (KEY_SEVEN, ChampionId::Rick),
+        (KEY_EIGHT, ChampionId::Jester),
+        (KEY_NINE, ChampionId::Sorora),
+        (KEY_ZERO, ChampionId::Pathovic),
     ];
     for (k, champ) in KEYS {
         if unsafe { IsKeyPressed(k) } {

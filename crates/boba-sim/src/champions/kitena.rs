@@ -71,11 +71,11 @@ pub fn cast(
         SpellSlot::Q => {
             // Consumes Focus stacks (1..4) for scaled Attack Speed + empowered frost bolts
             if let Some(u) = world.units.get_mut(caster) {
-                let stacks = u.buffs.stacks(BuffKind::SylvaFocusStacks).max(1);
-                u.buffs.remove_kind(BuffKind::SylvaFocusStacks);
+                let stacks = u.buffs.stacks(BuffKind::KitenaFocusStacks).max(1);
+                u.buffs.remove_kind(BuffKind::KitenaFocusStacks);
                 let as_bonus = 0.25 + (stacks as f32) * 0.06; // up to +49% AS at 4 stacks!
                 u.buffs
-                    .apply(BuffKind::SylvaFocusActive, Some(caster), 4.0, 1, 1, as_bonus, 0.0);
+                    .apply(BuffKind::KitenaFocusActive, Some(caster), 4.0, 1, 1, as_bonus, 0.0);
                 u.spells.passive_stacks = 0;
             }
         }
@@ -107,7 +107,7 @@ pub fn cast(
                     0.38,
                     ProjectileHitFilter::Enemies,
                     ProjectileVisual::FrostArrow,
-                    ProjectileEffect::SylvaVolleyArrow {
+                    ProjectileEffect::KitenaVolleyArrow {
                         damage: 65.0 + ad * 0.75,
                         slow: 0.30,
                     },
@@ -135,8 +135,8 @@ pub fn cast(
                 SPELLS[2].range,
                 0.62,
                 ProjectileHitFilter::Enemies,
-                ProjectileVisual::SylvaNet,
-                ProjectileEffect::SylvaSnareNet {
+                ProjectileVisual::KitenaNet,
+                ProjectileEffect::KitenaSnareNet {
                     damage: 60.0 + u.stats.ap * 0.5,
                     root_duration: 1.1,
                 },
@@ -188,7 +188,7 @@ pub fn cast(
                 0.95,
                 ProjectileHitFilter::EnemyChampions,
                 ProjectileVisual::CrystalArrow,
-                ProjectileEffect::SylvaCrystalArrow {
+                ProjectileEffect::KitenaCrystalArrow {
                     base_damage: 185.0 + ad * 0.80,
                     splash_radius: 3.3,
                 },

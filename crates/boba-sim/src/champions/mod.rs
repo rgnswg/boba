@@ -1,6 +1,6 @@
 pub mod mongo;
-pub mod sylva;
-pub mod valkor;
+pub mod kitena;
+pub mod walldo;
 
 use crate::events::ProjectileVisual;
 use crate::spells::{IndicatorShape, SpellSlot, SpellSpec, SpellTargetRule};
@@ -13,29 +13,29 @@ use serde::{Deserialize, Serialize};
 #[repr(u8)]
 pub enum ChampionId {
     Mongo = 0,
-    Valkor = 1,
-    Krag = 2,
-    Sylva = 3,
-    Flint = 4,
+    Walldo = 1,
+    Catcho = 2,
+    Kitena = 3,
+    Berso = 4,
     Pyra = 5,
-    Zephyr = 6,
-    Nyx = 7,
-    Solara = 8,
-    Vexar = 9,
+    Rick = 6,
+    Jester = 7,
+    Sorora = 8,
+    Pathovic = 9,
 }
 
 impl ChampionId {
     pub const ALL: [ChampionId; 10] = [
         ChampionId::Mongo,
-        ChampionId::Valkor,
-        ChampionId::Krag,
-        ChampionId::Sylva,
-        ChampionId::Flint,
+        ChampionId::Walldo,
+        ChampionId::Catcho,
+        ChampionId::Kitena,
+        ChampionId::Berso,
         ChampionId::Pyra,
-        ChampionId::Zephyr,
-        ChampionId::Nyx,
-        ChampionId::Solara,
-        ChampionId::Vexar,
+        ChampionId::Rick,
+        ChampionId::Jester,
+        ChampionId::Sorora,
+        ChampionId::Pathovic,
     ];
 
     pub fn from_index(idx: usize) -> Option<Self> {
@@ -49,8 +49,8 @@ impl ChampionId {
     pub fn spell_specs(self) -> &'static [SpellSpec; 4] {
         match self {
             ChampionId::Mongo => &mongo::SPELLS,
-            ChampionId::Valkor => &valkor::SPELLS,
-            ChampionId::Sylva => &sylva::SPELLS,
+            ChampionId::Walldo => &walldo::SPELLS,
+            ChampionId::Kitena => &kitena::SPELLS,
             _ => &PLACEHOLDER_SPELLS,
         }
     }
@@ -58,14 +58,14 @@ impl ChampionId {
     pub fn passive_name(self) -> &'static str {
         match self {
             ChampionId::Mongo => "Flujo Marcial",
-            ChampionId::Valkor => "Baluarte de Runita",
-            ChampionId::Sylva => "Tiro Escarchado",
+            ChampionId::Walldo => "Baluarte de Runita",
+            ChampionId::Kitena => "Tiro Escarchado",
             _ => "Pasiva (Etapa 5)",
         }
     }
 
     pub fn has_full_kit(self) -> bool {
-        matches!(self, ChampionId::Mongo | ChampionId::Valkor | ChampionId::Sylva)
+        matches!(self, ChampionId::Mongo | ChampionId::Walldo | ChampionId::Kitena)
     }
 }
 
@@ -152,8 +152,8 @@ pub fn execute_spell(
 ) {
     match champ {
         ChampionId::Mongo => mongo::cast(world, caster, slot, target_pos, target_unit),
-        ChampionId::Valkor => valkor::cast(world, caster, slot, target_pos, target_unit),
-        ChampionId::Sylva => sylva::cast(world, caster, slot, target_pos, target_unit),
+        ChampionId::Walldo => walldo::cast(world, caster, slot, target_pos, target_unit),
+        ChampionId::Kitena => kitena::cast(world, caster, slot, target_pos, target_unit),
         _ => {
             // Simple energy bolt fallback for Stage 5 champions so every key feels responsive
             if slot == SpellSlot::Q {
@@ -212,8 +212,8 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
         accent_rgb: [238, 185, 62],
     },
     ChampionMeta {
-        id: ChampionId::Valkor,
-        name: "Valkor",
+        id: ChampionId::Walldo,
+        name: "Walldo",
         title: "Bastión Acorazado",
         role: ChampionRole::Tank,
         weapon: WeaponStyle::WarhammerShield,
@@ -241,8 +241,8 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
         accent_rgb: [224, 194, 94],
     },
     ChampionMeta {
-        id: ChampionId::Krag,
-        name: "Krag",
+        id: ChampionId::Catcho,
+        name: "Catch-o",
         title: "El Ganchero",
         role: ChampionRole::Catcher,
         weapon: WeaponStyle::CleaverHook,
@@ -270,8 +270,8 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
         accent_rgb: [188, 92, 54],
     },
     ChampionMeta {
-        id: ChampionId::Sylva,
-        name: "Sylva",
+        id: ChampionId::Kitena,
+        name: "Kitena",
         title: "Guardabosques Glacial",
         role: ChampionRole::Marksman,
         weapon: WeaponStyle::FrostBow,
@@ -299,8 +299,8 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
         accent_rgb: [215, 240, 255],
     },
     ChampionMeta {
-        id: ChampionId::Flint,
-        name: "Flint",
+        id: ChampionId::Berso,
+        name: "Berso",
         title: "Artillero de Pólvora",
         role: ChampionRole::Marksman,
         weapon: WeaponStyle::TwinPistols,
@@ -357,8 +357,8 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
         accent_rgb: [255, 214, 76],
     },
     ChampionMeta {
-        id: ChampionId::Zephyr,
-        name: "Zephyr",
+        id: ChampionId::Rick,
+        name: "Rick",
         title: "Arcanista de Tormenta",
         role: ChampionRole::ControlMage,
         weapon: WeaponStyle::StormStaff,
@@ -386,8 +386,8 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
         accent_rgb: [122, 224, 255],
     },
     ChampionMeta {
-        id: ChampionId::Nyx,
-        name: "Nyx",
+        id: ChampionId::Jester,
+        name: "Jester",
         title: "Sombra Carmesí",
         role: ChampionRole::Assassin,
         weapon: WeaponStyle::TwinDaggers,
@@ -415,8 +415,8 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
         accent_rgb: [232, 64, 118],
     },
     ChampionMeta {
-        id: ChampionId::Solara,
-        name: "Solara",
+        id: ChampionId::Sorora,
+        name: "Sorora",
         title: "Clériga Solar",
         role: ChampionRole::Support,
         weapon: WeaponStyle::SunScepter,
@@ -444,8 +444,8 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
         accent_rgb: [255, 246, 198],
     },
     ChampionMeta {
-        id: ChampionId::Vexar,
-        name: "Vexar",
+        id: ChampionId::Pathovic,
+        name: "Pat'hovic",
         title: "Señor de la Cripta",
         role: ChampionRole::Juggernaut,
         weapon: WeaponStyle::CryptMace,

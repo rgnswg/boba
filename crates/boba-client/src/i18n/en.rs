@@ -250,9 +250,9 @@ pub static EN: Locale = Locale {
                 },
             ],
         },
-        // 1: Valkor
+        // 1: Walldo
         ChampionLocale {
-            title: "Runite Bastion",
+            title: "The Walking Wall",
             passive_name: "Runite Bulwark",
             passive_desc: "Periodically gains a 12% max HP shield when out of combat for 8 seconds.",
             spells: [
@@ -278,10 +278,10 @@ pub static EN: Locale = Locale {
                 },
             ],
         },
-        // 2: Krag
+        // 2: Catch-o
         ChampionLocale {
-            title: "The Hook Butcher",
-            passive_name: "Barrows Grit",
+            title: "The Rust Catcher",
+            passive_name: "Scrap Overdrive",
             passive_desc: "Preview champion - full Q/W/E/R kit coming in Stage 5.",
             spells: [
                 SpellLocale { name: "Cleaver Toss", short_desc: "Preview energy bolt.", detail_desc: "70 + 50% AD magic damage (preview)." },
@@ -290,9 +290,9 @@ pub static EN: Locale = Locale {
                 SpellLocale { name: "Execution", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
             ],
         },
-        // 3: Sylva
+        // 3: Kitena
         ChampionLocale {
-            title: "Frost Ranger",
+            title: "Queen of Kiting",
             passive_name: "Frost Shot",
             passive_desc: "Basic attacks chill targets by 18%. Attacks against Frosted enemies deal +15% damage.",
             spells: [
@@ -308,7 +308,7 @@ pub static EN: Locale = Locale {
                 },
                 SpellLocale {
                     name: "Evasive Net",
-                    short_desc: "Fire a snare net that Roots the target while vaulting Sylva backward.",
+                    short_desc: "Fire a snare net that Roots the target while vaulting Kitena backward.",
                     detail_desc: "Backflip 3.6m while firing 9m net. Deals 65 + 65% AP magic damage + 1.35s Root.",
                 },
                 SpellLocale {
@@ -318,10 +318,10 @@ pub static EN: Locale = Locale {
                 },
             ],
         },
-        // 4: Flint
+        // 4: Berso
         ChampionLocale {
-            title: "Powder Gunner",
-            passive_name: "Black Powder",
+            title: "The Bridge Outlaw",
+            passive_name: "Heavy Cylinder",
             passive_desc: "Preview champion - full Q/W/E/R kit coming in Stage 5.",
             spells: [
                 SpellLocale { name: "Buckshot", short_desc: "Preview energy bolt.", detail_desc: "70 + 50% AD magic damage (preview)." },
@@ -332,8 +332,8 @@ pub static EN: Locale = Locale {
         },
         // 5: Pyra
         ChampionLocale {
-            title: "Ember Witch",
-            passive_name: "Ignition",
+            title: "Ember Sorceress",
+            passive_name: "Living Ember",
             passive_desc: "Preview champion - full Q/W/E/R kit coming in Stage 5.",
             spells: [
                 SpellLocale { name: "Fireball", short_desc: "Preview energy bolt.", detail_desc: "70 + 50% AD magic damage (preview)." },
@@ -342,10 +342,10 @@ pub static EN: Locale = Locale {
                 SpellLocale { name: "Meteor", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
             ],
         },
-        // 6: Zephyr
+        // 6: Rick
         ChampionLocale {
-            title: "Storm Arcanist",
-            passive_name: "Tempest Charge",
+            title: "Infinite Hat Mage",
+            passive_name: "Infinite Wisdom",
             passive_desc: "Preview champion - full Q/W/E/R kit coming in Stage 5.",
             spells: [
                 SpellLocale { name: "Storm Orb", short_desc: "Preview energy bolt.", detail_desc: "70 + 50% AD magic damage (preview)." },
@@ -354,9 +354,9 @@ pub static EN: Locale = Locale {
                 SpellLocale { name: "Eye of Storm", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
             ],
         },
-        // 7: Nyx
+        // 7: Jester
         ChampionLocale {
-            title: "Crimson Shadow",
+            title: "Bridge Harlequin",
             passive_name: "Backstab",
             passive_desc: "Preview champion - full Q/W/E/R kit coming in Stage 5.",
             spells: [
@@ -366,10 +366,10 @@ pub static EN: Locale = Locale {
                 SpellLocale { name: "Death Mark", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
             ],
         },
-        // 8: Solara
+        // 8: Sorora
         ChampionLocale {
-            title: "Solar Cleric",
-            passive_name: "Saradomin Grace",
+            title: "Astral Cat Cleric",
+            passive_name: "Feline Sprint",
             passive_desc: "Preview champion - full Q/W/E/R kit coming in Stage 5.",
             spells: [
                 SpellLocale { name: "Sun Bolt", short_desc: "Preview energy bolt.", detail_desc: "70 + 50% AD magic damage (preview)." },
@@ -378,10 +378,10 @@ pub static EN: Locale = Locale {
                 SpellLocale { name: "Solar Flare", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
             ],
         },
-        // 9: Vexar
+        // 9: Pat'hovic
         ChampionLocale {
-            title: "Crypt Warlord",
-            passive_name: "Guthan Leech",
+            title: "Masked Executioner",
+            passive_name: "Unstoppable Grit",
             passive_desc: "Preview champion - full Q/W/E/R kit coming in Stage 5.",
             spells: [
                 SpellLocale { name: "Spear Thrust", short_desc: "Preview energy bolt.", detail_desc: "70 + 50% AD magic damage (preview)." },

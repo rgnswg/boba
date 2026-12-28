@@ -33,8 +33,8 @@ enum MatchPhase {
 /// (match seconds) waiting for them to reconnect before it is removed.
 const RECONNECT_HOLD_SECS: f32 = 60.0;
 
-const STARTERS: [ChampionId; 3] = [ChampionId::Mongo, ChampionId::Sylva, ChampionId::Valkor];
-const BOT_POOL: [ChampionId; 3] = [ChampionId::Valkor, ChampionId::Sylva, ChampionId::Mongo];
+const STARTERS: [ChampionId; 3] = [ChampionId::Mongo, ChampionId::Kitena, ChampionId::Walldo];
+const BOT_POOL: [ChampionId; 3] = [ChampionId::Walldo, ChampionId::Kitena, ChampionId::Mongo];
 
 struct PeerSession {
     slot_id: u32,
@@ -1462,7 +1462,7 @@ mod tests {
                     NetEvent::Connect { .. } => {
                         c1_conn = true;
                         c1.send_reliable(p1, CHANNEL_RELIABLE, &encode(&ClientMessage::Hello { name: "Pujas".into(), token: 1 }).unwrap());
-                        c1.send_reliable(p1, CHANNEL_RELIABLE, &encode(&ClientMessage::LobbySelectChampion(ChampionId::Sylva)).unwrap());
+                        c1.send_reliable(p1, CHANNEL_RELIABLE, &encode(&ClientMessage::LobbySelectChampion(ChampionId::Kitena)).unwrap());
                         c1.send_reliable(p1, CHANNEL_RELIABLE, &encode(&ClientMessage::LobbyToggleReady).unwrap());
                         c1.send_unreliable_sequenced(p1, CHANNEL_UNRELIABLE, &encode(&ClientMessage::Ping { client_time_ms: 42 }).unwrap());
                         c1.flush();
@@ -1514,7 +1514,7 @@ mod tests {
                     NetEvent::Connect { .. } => {
                         c2_conn = true;
                         c2.send_reliable(p2, CHANNEL_RELIABLE, &encode(&ClientMessage::Hello { name: "Amigo".into(), token: 2 }).unwrap());
-                        c2.send_reliable(p2, CHANNEL_RELIABLE, &encode(&ClientMessage::LobbySelectChampion(ChampionId::Valkor)).unwrap());
+                        c2.send_reliable(p2, CHANNEL_RELIABLE, &encode(&ClientMessage::LobbySelectChampion(ChampionId::Walldo)).unwrap());
                         c2.send_reliable(p2, CHANNEL_RELIABLE, &encode(&ClientMessage::LobbyToggleReady).unwrap());
                         c2.flush();
                     }
@@ -1676,24 +1676,24 @@ mod tests {
         let mut a = TestClient::connect(port, "Alice", 11);
         let mut b = TestClient::connect(port, "Bob", 22);
         assert!(pump(&mut [&mut a, &mut b], 3.0, |c| c[0].lobby.is_some() && c[1].lobby.is_some()));
-        ready_up(&mut a, ChampionId::Sylva);
-        ready_up(&mut b, ChampionId::Valkor);
+        ready_up(&mut a, ChampionId::Kitena);
+        ready_up(&mut b, ChampionId::Walldo);
         assert!(pump(&mut [&mut a, &mut b], 6.0, |c| c[0].my_net_id.is_some() && c[1].my_net_id.is_some()));
         let alice_net_id = a.my_net_id.unwrap();
-        assert_eq!(a.me().unwrap().champion, ChampionId::Sylva);
+        assert_eq!(a.me().unwrap().champion, ChampionId::Kitena);
 
-        // Alice leaves: her Sylva stays and becomes a bot, still 6 champions.
+        // Alice leaves: her Kitena stays and becomes a bot, still 6 champions.
         a.leave();
         assert!(pump(&mut [&mut b], 3.0, |c| c[0].roster.iter().any(|r| r.net_id == alice_net_id && r.is_bot)));
         assert_eq!(b.roster.len(), 6);
         let bot = b.roster.iter().find(|r| r.net_id == alice_net_id).unwrap();
-        assert_eq!(bot.champion, ChampionId::Sylva);
+        assert_eq!(bot.champion, ChampionId::Kitena);
 
         // Alice comes back with the same token: same champion, not a random one.
         let mut a2 = TestClient::connect(port, "Alice", 11);
         assert!(pump(&mut [&mut a2, &mut b], 3.0, |c| c[0].my_net_id.is_some()));
         assert_eq!(a2.my_net_id, Some(alice_net_id));
-        assert_eq!(a2.me().unwrap().champion, ChampionId::Sylva);
+        assert_eq!(a2.me().unwrap().champion, ChampionId::Kitena);
         assert!(!a2.me().unwrap().is_bot);
         assert_eq!(a2.roster.len(), 6);
         assert!(pump(&mut [&mut b], 2.0, |c| c[0].roster.iter().any(|r| r.net_id == alice_net_id && !r.is_bot)));
@@ -1735,7 +1735,7 @@ mod tests {
         assert!(pump(&mut [&mut a], 3.0, |c| c[0].lobby.is_some()));
         ready_up(&mut a, ChampionId::Mongo);
         assert!(pump(&mut [&mut a], 6.0, |c| c[0].my_net_id.is_some()));
-        a.command(PlayerCommand::SelectChampion(ChampionId::Valkor));
+        a.command(PlayerCommand::SelectChampion(ChampionId::Walldo));
         a.command(PlayerCommand::SwitchTeam);
         pump(&mut [&mut a], 0.5, |_| false);
         assert_eq!(a.me().unwrap().champion, ChampionId::Mongo);
@@ -1754,14 +1754,14 @@ mod tests {
         ready_up(&mut a, ChampionId::Mongo);
         assert!(pump(&mut [&mut a], 6.0, |c| c[0].my_net_id.is_some()));
         // Swapping works in base (players spawn on their fountain)...
-        a.command(PlayerCommand::SelectChampion(ChampionId::Valkor));
-        assert!(pump(&mut [&mut a], 2.0, |c| c[0].me().is_some_and(|m| m.champion == ChampionId::Valkor)));
+        a.command(PlayerCommand::SelectChampion(ChampionId::Walldo));
+        assert!(pump(&mut [&mut a], 2.0, |c| c[0].me().is_some_and(|m| m.champion == ChampionId::Walldo)));
         // ...but not after walking out onto the lane.
         a.command(PlayerCommand::MoveTo(Vec2::ZERO));
         pump(&mut [&mut a], 2.0, |_| false);
-        a.command(PlayerCommand::SelectChampion(ChampionId::Krag));
+        a.command(PlayerCommand::SelectChampion(ChampionId::Catcho));
         pump(&mut [&mut a], 0.5, |_| false);
-        assert_eq!(a.me().unwrap().champion, ChampionId::Valkor, "no swapping mid lane");
+        assert_eq!(a.me().unwrap().champion, ChampionId::Walldo, "no swapping mid lane");
         let blue_net_id = a.my_net_id.unwrap();
         a.command(PlayerCommand::SwitchTeam);
         assert!(pump(&mut [&mut a], 2.0, |c| c[0].my_team == Some(Team::Red)));
@@ -1816,11 +1816,11 @@ mod tests {
         assert!(pump(&mut [&mut a, &mut b], 3.0, |c| c
             .iter()
             .all(|x| x.lobby.as_ref().is_some_and(|l| l.slots.len() == 2))));
-        b.send(&ClientMessage::LobbySelectChampion(ChampionId::Sylva));
+        b.send(&ClientMessage::LobbySelectChampion(ChampionId::Kitena));
         assert!(pump(&mut [&mut a, &mut b], 2.0, |c| c[0].lobby.as_ref().is_some_and(|l| l
             .slots
             .iter()
-            .any(|s| s.name == "Bob" && s.champion == ChampionId::Sylva))));
+            .any(|s| s.name == "Bob" && s.champion == ChampionId::Kitena))));
         a.leave();
         b.leave();
         server.stop();
@@ -1870,7 +1870,7 @@ mod tests {
             assert!(pump(&mut [&mut a, &mut b], 2.0, |c| team_of(c[0], "Alice") == team_of(c[0], "Bob")));
         }
         ready_up(&mut a, ChampionId::Mongo);
-        ready_up(&mut b, ChampionId::Sylva);
+        ready_up(&mut b, ChampionId::Kitena);
         assert!(pump(&mut [&mut a, &mut b], 6.0, |c| c[0].my_net_id.is_some() && c[1].my_net_id.is_some()));
         let team = a.my_team.unwrap();
         assert_eq!(b.my_team, Some(team));
@@ -1912,7 +1912,7 @@ mod tests {
             assert!(pump(&mut [&mut a, &mut b], 2.0, |c| team_of(c[0], "Alice") == team_of(c[0], "Bob")));
         }
         ready_up(&mut a, ChampionId::Mongo);
-        ready_up(&mut b, ChampionId::Sylva);
+        ready_up(&mut b, ChampionId::Kitena);
         assert!(pump(&mut [&mut a, &mut b], 6.0, |c| c[0].my_net_id.is_some() && c[1].my_net_id.is_some()));
 
         a.command(PlayerCommand::SurrenderVote(true));

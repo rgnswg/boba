@@ -75,7 +75,7 @@ pub enum ProjectileVisual {
     FrostArrow = 1,
     CrystalArrow = 2,
     MongoWave = 3,
-    SylvaNet = 4,
+    KitenaNet = 4,
     FireBolt = 5,
     StormOrb = 6,
     SunBolt = 7,
@@ -87,7 +87,7 @@ pub enum ProjectileVisual {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum ZoneVisual {
-    ValkorSlam = 0,
+    WalldoSlam = 0,
     MongoTempest = 1,
     FrostBurst = 2,
     RelicHeal = 3,

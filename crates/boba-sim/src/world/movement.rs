@@ -74,9 +74,9 @@ impl World {
                 u.height = if arrived { 0.0 } else { height };
             }
 
-            // Mid-flight collisions for Valkor E (stops at first enemy champion) & Mongo R bowling!
+            // Mid-flight collisions for Walldo E (stops at first enemy champion) & Mongo R bowling!
             match fm.on_complete {
-                ForcedMoveArrival::ValkorECharge { hit_radius, damage } => {
+                ForcedMoveArrival::WalldoECharge { hit_radius, damage } => {
                     let enemies = self.query_enemies_in_radius(next_pos, hit_radius, my_team);
                     if let Some(hit_id) = enemies.into_iter().find(|&eid| {
                         matches!(self.units[eid].kind, UnitKind::Champion(_) | UnitKind::Dummy)
@@ -176,7 +176,7 @@ impl World {
     fn resolve_forced_move_arrival(&mut self, mover: UnitId, pos: Vec2, arrival: ForcedMoveArrival) {
         match arrival {
             ForcedMoveArrival::None
-            | ForcedMoveArrival::ValkorECharge { .. }
+            | ForcedMoveArrival::WalldoECharge { .. }
             | ForcedMoveArrival::MongoRKickTarget { .. } => {}
             ForcedMoveArrival::MongoQ2Strike { target } => {
                 let Some(me) = self.units.get(mover) else { return };
@@ -210,7 +210,7 @@ impl World {
                     }
                 }
             }
-            ForcedMoveArrival::ValkorRSlam { radius, damage } => {
+            ForcedMoveArrival::WalldoRSlam { radius, damage } => {
                 let team = self.units.get(mover).map_or(Team::Neutral, |u| u.team);
                 let victims = self.query_enemies_in_radius(pos, radius, team);
                 for vid in victims {
@@ -227,7 +227,7 @@ impl World {
                 self.events.push(SimEvent::ImpactBurst {
                     pos,
                     radius,
-                    visual: ZoneVisual::ValkorSlam,
+                    visual: ZoneVisual::WalldoSlam,
                 });
             }
         }

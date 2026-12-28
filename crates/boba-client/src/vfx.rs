@@ -18,7 +18,7 @@ pub struct ProjectileMeshes {
     frost_arrow: Mesh,
     crystal_arrow: Mesh,
     mongo_wave: Mesh,
-    sylva_net: Mesh,
+    kitena_net: Mesh,
     orb: Mesh,
     bullet: Mesh,
 }
@@ -30,7 +30,7 @@ impl ProjectileMeshes {
             frost_arrow: build_arrow_mesh(Color::rgb(98, 186, 232), Color::rgb(208, 242, 255), 1.08),
             crystal_arrow: build_crystal_arrow_mesh(),
             mongo_wave: build_mongo_wave_mesh(),
-            sylva_net: build_net_mesh(),
+            kitena_net: build_net_mesh(),
             orb: build_orb_mesh(),
             bullet: build_bullet_mesh(),
         }
@@ -51,7 +51,7 @@ impl ProjectileMeshes {
             ProjectileVisual::FrostArrow => (self.frost_arrow, [1.0, 1.0, 1.0, 1.0], true, 0.0, 0.0, Vec3::splat(1.0)),
             ProjectileVisual::CrystalArrow => (self.crystal_arrow, [0.95, 1.0, 1.1, 1.0], true, 0.0, 0.0, Vec3::splat(1.0)),
             ProjectileVisual::MongoWave => (self.mongo_wave, [1.0, 0.92, 0.62, 1.0], true, time * 14.0, 0.0, Vec3::splat(1.0)),
-            ProjectileVisual::SylvaNet => (self.sylva_net, [0.85, 0.95, 1.0, 1.0], false, 0.0, 0.0, Vec3::splat(1.0)),
+            ProjectileVisual::KitenaNet => (self.kitena_net, [0.85, 0.95, 1.0, 1.0], false, 0.0, 0.0, Vec3::splat(1.0)),
             ProjectileVisual::FireBolt => (self.orb, [1.0, 0.56, 0.20, 1.0], true, 0.0, time * 7.0, Vec3::new(1.15, 0.92, 0.92)),
             ProjectileVisual::StormOrb => (self.orb, [0.52, 0.84, 1.0, 1.0], true, 0.0, time * 9.0, Vec3::new(1.15, 0.92, 0.92)),
             ProjectileVisual::SunBolt => (self.orb, [1.0, 0.92, 0.48, 1.0], true, 0.0, time * 6.0, Vec3::new(1.10, 0.90, 0.90)),
@@ -90,7 +90,7 @@ impl Drop for ProjectileMeshes {
             UnloadMesh(self.frost_arrow);
             UnloadMesh(self.crystal_arrow);
             UnloadMesh(self.mongo_wave);
-            UnloadMesh(self.sylva_net);
+            UnloadMesh(self.kitena_net);
             UnloadMesh(self.orb);
             UnloadMesh(self.bullet);
         }
@@ -421,7 +421,7 @@ impl CombatVfx {
                         max_radius: 5.0,
                         elapsed: 0.0,
                         duration: 0.65,
-                        visual: ZoneVisual::ValkorSlam,
+                        visual: ZoneVisual::WalldoSlam,
                     });
                     self.texts.push(FloatingText {
                         world_pos: pos,
@@ -462,7 +462,7 @@ impl CombatVfx {
             let r = b.max_radius * (0.25 + 0.75 * t.sqrt());
             let alpha = ((1.0 - t) * 185.0) as u8;
             let col = match b.visual {
-                ZoneVisual::ValkorSlam => Color::rgba(242, 182, 72, alpha),
+                ZoneVisual::WalldoSlam => Color::rgba(242, 182, 72, alpha),
                 ZoneVisual::MongoTempest => Color::rgba(255, 206, 86, alpha),
                 ZoneVisual::FrostBurst => Color::rgba(116, 214, 255, alpha),
                 ZoneVisual::RelicHeal => Color::rgba(92, 242, 142, alpha),
@@ -585,7 +585,7 @@ fn with_overlay_state(f: impl FnOnce()) {
 
 pub fn draw_ground_zone(pos: Vec2, radius: f32, progress: f32, visual: ZoneVisual) {
     let base_col = match visual {
-        ZoneVisual::ValkorSlam => Color::rgba(242, 168, 56, 175),
+        ZoneVisual::WalldoSlam => Color::rgba(242, 168, 56, 175),
         ZoneVisual::MongoTempest => Color::rgba(255, 208, 86, 165),
         ZoneVisual::FrostBurst => Color::rgba(104, 206, 255, 175),
         ZoneVisual::RelicHeal => Color::rgba(82, 236, 136, 185),

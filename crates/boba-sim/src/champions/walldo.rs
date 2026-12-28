@@ -63,14 +63,14 @@ pub fn cast(
             if let Some(u) = world.units.get_mut(caster) {
                 u.reset_attack_timer();
                 u.buffs
-                    .apply(BuffKind::ValkorEmpowerQ, Some(caster), 4.0, 1, 1, 55.0, 0.0);
+                    .apply(BuffKind::WalldoEmpowerQ, Some(caster), 4.0, 1, 1, 55.0, 0.0);
             }
         }
         SpellSlot::W => {
             // +35 Armor/MR + Thorns magic reflection for 3.5s
             if let Some(u) = world.units.get_mut(caster) {
                 u.buffs
-                    .apply(BuffKind::ValkorIronWall, Some(caster), 3.5, 1, 1, 35.0, 0.0);
+                    .apply(BuffKind::WalldoIronWall, Some(caster), 3.5, 1, 1, 35.0, 0.0);
             }
         }
         SpellSlot::E => {
@@ -101,7 +101,7 @@ pub fn cast(
                     can_cross_walls: false,
                     follow_target: None,
                     source: Some(caster),
-                    on_complete: ForcedMoveArrival::ValkorECharge {
+                    on_complete: ForcedMoveArrival::WalldoECharge {
                         hit_radius: 1.45,
                         damage: 85.0 + ad * 0.65,
                     },
@@ -136,7 +136,7 @@ pub fn cast(
                 radius: slam_radius,
                 elapsed: 0.0,
                 duration: dur,
-                visual: ZoneVisual::ValkorSlam,
+                visual: ZoneVisual::WalldoSlam,
                 effect: ZoneEffect::VisualOnly,
             });
 
@@ -157,7 +157,7 @@ pub fn cast(
                     can_cross_walls: true,
                     follow_target: None,
                     source: Some(caster),
-                    on_complete: ForcedMoveArrival::ValkorRSlam {
+                    on_complete: ForcedMoveArrival::WalldoRSlam {
                         radius: slam_radius,
                         damage: 175.0 + ad * 0.90,
                     },

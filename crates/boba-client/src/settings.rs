@@ -348,6 +348,11 @@ pub struct GameSettings {
     /// player on reconnect and as the host of a server they created. Never 0
     /// after `load()`.
     pub client_token: u64,
+    /// Generative audio volumes (0..=100%).
+    pub master_volume_pct: u8,
+    pub sfx_volume_pct: u8,
+    pub ui_ping_volume_pct: u8,
+    pub mumble_volume_pct: u8,
 }
 
 impl Default for GameSettings {
@@ -375,6 +380,10 @@ impl Default for GameSettings {
             recent_servers: Vec::new(),
             player_name: String::new(),
             client_token: 0,
+            master_volume_pct: 75,
+            sfx_volume_pct: 75,
+            ui_ping_volume_pct: 80,
+            mumble_volume_pct: 55,
         }
     }
 }
@@ -535,6 +544,10 @@ impl GameSettings {
                         .take(4)
                         .collect();
                 }
+                "master_vol" => if let Ok(p) = v.parse::<u8>() { s.master_volume_pct = p.min(100); },
+                "sfx_vol" => if let Ok(p) = v.parse::<u8>() { s.sfx_volume_pct = p.min(100); },
+                "ui_ping_vol" => if let Ok(p) = v.parse::<u8>() { s.ui_ping_volume_pct = p.min(100); },
+                "mumble_vol" => if let Ok(p) = v.parse::<u8>() { s.mumble_volume_pct = p.min(100); },
                 _ => {}
             }
         }
@@ -549,7 +562,7 @@ impl GameSettings {
     pub fn to_cfg_string(&self) -> String {
         let recents = self.recent_servers.join(",");
         format!(
-            "lang={}\nfps_limit={}\nfps_unlimited={}\nvsync={}\nborderless={}\nui_scale_pct={}\nminimap_scale_pct={}\nminimap_left={}\ncursor_scale_pct={}\nshadows={}\nanimated_env={}\neco_unfocused={}\ncast_q={}\ncast_w={}\ncast_e={}\ncast_r={}\nattack_move_cursor={}\ntco_toggle={}\nminimap_move={}\nname_display={}\nkey_q={}\nkey_w={}\nkey_e={}\nkey_r={}\nkey_attack_move={}\nkey_attack_move_click={}\nkey_tco={}\nkey_show_range={}\nkey_stop={}\nkey_ping_wheel={}\nkey_center_cam={}\nkey_lock_cam={}\nrecent_servers={}\nplayer_name={}\nclient_token={}\nlock_mouse={}\n",
+            "lang={}\nfps_limit={}\nfps_unlimited={}\nvsync={}\nborderless={}\nui_scale_pct={}\nminimap_scale_pct={}\nminimap_left={}\ncursor_scale_pct={}\nshadows={}\nanimated_env={}\neco_unfocused={}\ncast_q={}\ncast_w={}\ncast_e={}\ncast_r={}\nattack_move_cursor={}\ntco_toggle={}\nminimap_move={}\nname_display={}\nkey_q={}\nkey_w={}\nkey_e={}\nkey_r={}\nkey_attack_move={}\nkey_attack_move_click={}\nkey_tco={}\nkey_show_range={}\nkey_stop={}\nkey_ping_wheel={}\nkey_center_cam={}\nkey_lock_cam={}\nrecent_servers={}\nplayer_name={}\nclient_token={}\nlock_mouse={}\nmaster_vol={}\nsfx_vol={}\nui_ping_vol={}\nmumble_vol={}\n",
             self.language.code(),
             self.fps_limit.clamp(Self::FPS_MIN, Self::FPS_MAX),
             u8::from(self.fps_unlimited),
@@ -586,6 +599,10 @@ impl GameSettings {
             self.player_name,
             self.client_token,
             u8::from(self.lock_mouse),
+            self.master_volume_pct.min(100),
+            self.sfx_volume_pct.min(100),
+            self.ui_ping_volume_pct.min(100),
+            self.mumble_volume_pct.min(100),
         )
     }
 

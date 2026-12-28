@@ -406,6 +406,33 @@ pub struct ModelSkeleton {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
+pub struct Wave {
+    pub frame_count: c_uint,
+    pub sample_rate: c_uint,
+    pub sample_size: c_uint,
+    pub channels: c_uint,
+    pub data: *mut c_void,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct AudioStream {
+    pub buffer: *mut c_void,
+    pub processor: *mut c_void,
+    pub sample_rate: c_uint,
+    pub sample_size: c_uint,
+    pub channels: c_uint,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct Sound {
+    pub stream: AudioStream,
+    pub frame_count: c_uint,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
 pub struct Model {
     pub transform: Matrix,
     pub mesh_count: c_int,
@@ -555,6 +582,22 @@ unsafe extern "C" {
     pub fn rlSetFramebufferHeight(height: c_int);
     pub fn rlEnableShader(id: c_uint);
     pub fn rlSetUniformMatrices(loc_index: c_int, mat: *const Matrix, count: c_int);
+
+    // Raylib built-in raudio (miniaudio) — zero external DLLs on Windows/macOS/Linux
+    pub fn InitAudioDevice();
+    pub fn CloseAudioDevice();
+    pub fn IsAudioDeviceReady() -> bool;
+    pub fn SetMasterVolume(volume: f32);
+    pub fn LoadSoundFromWave(wave: Wave) -> Sound;
+    pub fn LoadSoundAlias(source: Sound) -> Sound;
+    pub fn UnloadSound(sound: Sound);
+    pub fn UnloadSoundAlias(alias: Sound);
+    pub fn PlaySound(sound: Sound);
+    pub fn StopSound(sound: Sound);
+    pub fn IsSoundPlaying(sound: Sound) -> bool;
+    pub fn SetSoundVolume(sound: Sound, volume: f32);
+    pub fn SetSoundPitch(sound: Sound, pitch: f32);
+    pub fn SetSoundPan(sound: Sound, pan: f32);
 }
 
 // OpenGL 1.1 core functions use `extern "system"` (stdcall on Win32 / Win64 ABI, C ABI on macOS/Linux)

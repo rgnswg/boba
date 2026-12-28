@@ -3,6 +3,7 @@
     windows_subsystem = "windows"
 )]
 
+mod audio;
 mod camera;
 mod ffi;
 mod fog;
@@ -21,6 +22,7 @@ mod text_edit;
 mod ui;
 mod vfx;
 
+use audio::{AudioEngine, MumbleIntent, SfxId};
 use boba_protocol::{DEFAULT_PORT, PlayerCommand};
 use boba_server::{EmbeddedServer, ServerConfig};
 use boba_sim::{
@@ -106,6 +108,7 @@ struct SceneUnit {
 }
 
 struct SceneProj {
+    net_id: u32,
     pos: Vec2,
     facing: f32,
     visual: boba_sim::ProjectileVisual,
@@ -130,8 +133,11 @@ struct SceneBuffers {
     projs: Vec<SceneProj>,
     zones: Vec<SceneZone>,
     relics: Vec<Vec2>,
+    relic_states: Vec<(Vec2, bool)>,
     lasers: Vec<SceneLaser>,
     labels: Vec<UnitHudData>,
+    audio_projs: Vec<(u32, Vec2, boba_sim::ProjectileVisual)>,
+    audio_turrets: Vec<(Vec2, u8)>,
 }
 
 impl SceneBuffers {
@@ -141,8 +147,11 @@ impl SceneBuffers {
             projs: Vec::with_capacity(32),
             zones: Vec::with_capacity(16),
             relics: Vec::with_capacity(4),
+            relic_states: Vec::with_capacity(4),
             lasers: Vec::with_capacity(8),
             labels: Vec::with_capacity(48),
+            audio_projs: Vec::with_capacity(32),
+            audio_turrets: Vec::with_capacity(8),
         }
     }
 
@@ -151,8 +160,11 @@ impl SceneBuffers {
         self.projs.clear();
         self.zones.clear();
         self.relics.clear();
+        self.relic_states.clear();
         self.lasers.clear();
         self.labels.clear();
+        self.audio_projs.clear();
+        self.audio_turrets.clear();
     }
 }
 
@@ -217,8 +229,10 @@ struct CliArgs {
     sandbox: bool,
     open_settings: bool,
     open_controls: bool,
+    open_audio: bool,
     open_browser: bool,
     show_range: bool,
+    mute: bool,
     name: Option<String>,
 }
 
@@ -230,8 +244,10 @@ fn parse_cli_args() -> CliArgs {
         sandbox: false,
         open_settings: false,
         open_controls: false,
+        open_audio: false,
         open_browser: false,
         show_range: false,
+        mute: false,
         name: None,
     };
     let mut args = std::env::args().skip(1);
@@ -259,11 +275,18 @@ fn parse_cli_args() -> CliArgs {
                 out.open_settings = true;
                 out.open_controls = true;
             }
+            "--audio" => {
+                out.open_settings = true;
+                out.open_audio = true;
+            }
             "--browser" => {
                 out.open_browser = true;
             }
             "--show-range" => {
                 out.show_range = true;
+            }
+            "--mute" => {
+                out.mute = true;
             }
             "--name" => {
                 out.name = args.next();
@@ -377,6 +400,8 @@ fn main() {
             HideCursor();
         }
     }
+    // 100% procedural bake-in-RAM audio (auto-disabled under --mute or --screenshot!)
+    let mut audio = AudioEngine::init(!cli.mute && cli.screenshot.is_none(), &settings);
     let mut applied_fps_cap: i32 = -1;
     let mut applied_borderless = settings.borderless;
     let mut visual_facing: HashMap<u32, f32> = HashMap::with_capacity(64);
@@ -388,6 +413,8 @@ fn main() {
     let mut settings_ui = SettingsUiState::new();
     if cli.open_controls {
         settings_ui.tab = SettingsTab::Controls;
+    } else if cli.open_audio {
+        settings_ui.tab = SettingsTab::Audio;
     }
     let mut lan_browser = LanBrowser::new();
     let mut minimap = MinimapRenderer::new(&shared_map);
@@ -627,6 +654,8 @@ fn main() {
                         let (world, player_id) = World::new_aram_sandbox();
                         camera = MobaCamera::new(world.units[player_id].pos);
                         vfx = CombatVfx::new();
+                        audio.reset_match_state();
+                        audio.play_ui(SfxId::MatchStart);
                         next_screen = Some(AppScreen::InGame {
                             mode: GameMode::Local {
                                 world,
@@ -645,12 +674,30 @@ fn main() {
                 if menu_state.settings_open {
                     let close_via_esc =
                         !settings_ui.is_capturing_key() && unsafe { IsKeyPressed(KEY_ESCAPE) };
-                    if close_via_esc
-                        || draw_settings_modal(&fonts, &mut settings, &mut settings_ui, ui_scale)
-                            == SettingsAction::Closed
-                    {
-                        settings_ui.reset_transient();
-                        menu_state.settings_open = false;
+                    let s_act = if close_via_esc {
+                        SettingsAction::Closed
+                    } else {
+                        draw_settings_modal(&fonts, &mut settings, &mut settings_ui, ui_scale)
+                    };
+                    match s_act {
+                        SettingsAction::Open => {}
+                        SettingsAction::Changed => {
+                            audio.apply_settings(&settings);
+                        }
+                        SettingsAction::TestMumble => {
+                            audio.apply_settings(&settings);
+                            audio.preview_mumble();
+                        }
+                        SettingsAction::TestSfx => {
+                            audio.apply_settings(&settings);
+                            audio.preview_sfx();
+                        }
+                        SettingsAction::Closed => {
+                            audio.apply_settings(&settings);
+                            audio.play_ui(SfxId::UiClick);
+                            settings_ui.reset_transient();
+                            menu_state.settings_open = false;
+                        }
                     }
                 }
 
@@ -764,15 +811,29 @@ fn main() {
                     ui_scale,
                 ) {
                     LobbyAction::None => {}
-                    LobbyAction::SelectChampion(c) => net.lobby_select_champion(c),
-                    LobbyAction::SwitchTeam => net.lobby_switch_team(),
-                    LobbyAction::ToggleReady => net.lobby_toggle_ready(),
+                    LobbyAction::SelectChampion(c) => {
+                        net.lobby_select_champion(c);
+                        audio.play_mumble(c, MumbleIntent::Cast, now, true, Vec2::ZERO, Vec2::ZERO);
+                    }
+                    LobbyAction::SwitchTeam => {
+                        net.lobby_switch_team();
+                        audio.play_ui(SfxId::UiClick);
+                    }
+                    LobbyAction::ToggleReady => {
+                        net.lobby_toggle_ready();
+                        audio.play_ui(SfxId::UiConfirm);
+                    }
                     LobbyAction::ToggleFillBots => {
                         let cur = net.lobby.as_ref().map_or(true, |l| l.fill_bots);
                         net.lobby_set_fill_bots(!cur);
+                        audio.play_ui(SfxId::UiClick);
                     }
-                    LobbyAction::SetOptions(options) => net.lobby_set_options(options),
+                    LobbyAction::SetOptions(options) => {
+                        net.lobby_set_options(options);
+                        audio.play_ui(SfxId::UiClick);
+                    }
                     LobbyAction::LeaveLobby => {
+                        audio.play_ui(SfxId::UiCancel);
                         next_screen = Some(AppScreen::MainMenu);
                     }
                 }
@@ -1051,9 +1112,15 @@ fn main() {
                         }
                         if let Some((kind, ppos)) = submitted_ping {
                             vfx.push_ping(ppos, kind, menu_state.player_name.clone());
+                            audio.play_ping(kind, ppos, camera.target);
                         }
                         if (attack_move_mode && lmb_pressed) || instant_attack_move_pressed {
                             attack_move_mode = false;
+                            if let UnitKind::Champion(c) = world.units[*player_id].kind {
+                                if world.units[*player_id].alive {
+                                    audio.play_mumble(c, MumbleIntent::Move, now, true, world.units[*player_id].pos, camera.target);
+                                }
+                            }
                             if let Some(tid) = hovered_net_id
                                 .and_then(|nid| world.find_by_net_id(nid))
                                 .filter(|&id| world.units[id].team != world.units[*player_id].team)
@@ -1084,6 +1151,11 @@ fn main() {
                             world.order_stop(*player_id);
                         } else if !cancel_consumed_rmb && rmb_pressed {
                             hold_move_cd = 0.14;
+                            if let UnitKind::Champion(c) = world.units[*player_id].kind {
+                                if world.units[*player_id].alive {
+                                    audio.play_mumble(c, MumbleIntent::Move, now, true, world.units[*player_id].pos, camera.target);
+                                }
+                            }
                             let clicked_enemy = hovered_net_id
                                 .and_then(|nid| world.find_by_net_id(nid))
                                 .filter(|&id| world.units[id].team != world.units[*player_id].team);
@@ -1127,6 +1199,13 @@ fn main() {
                             }
                             world.step(FIXED_DT);
                             vfx.ingest_events(&world.events, loc);
+                            let my_team_l = world.units[*player_id].team;
+                            let my_nid_l = Some(world.units[*player_id].net_id);
+                            let my_champ_l = match world.units[*player_id].kind {
+                                UnitKind::Champion(c) => c,
+                                _ => ChampionId::Mongo,
+                            };
+                            audio.ingest_events(&world.events, camera.target, my_team_l, my_nid_l, my_champ_l, now);
                             *accumulator -= FIXED_DT;
                         }
 
@@ -1202,6 +1281,16 @@ fn main() {
                             net.send_command(PlayerCommand::Stop, &shared_map);
                         } else if !cancel_consumed_rmb && rmb_pressed {
                             hold_move_cd = 0.14;
+                            if let Some((c, true)) = net.player_net_id.and_then(|pid| {
+                                net.latest_snapshot().and_then(|s| {
+                                    s.units.iter().find(|u| u.net_id == pid).and_then(|u| match u.kind {
+                                        UnitKind::Champion(c) => Some((c, u.alive())),
+                                        _ => None,
+                                    })
+                                })
+                            }) {
+                                audio.play_mumble(c, MumbleIntent::Move, now, true, focus_pos, camera.target);
+                            }
                             let clicked_enemy = hovered_net_id.filter(|&nid| {
                                 net.latest_snapshot().is_some_and(|s| {
                                     s.units
@@ -1248,12 +1337,25 @@ fn main() {
                         if !net.pending_events.is_empty() {
                             let evs: Vec<_> = net.pending_events.drain(..).collect();
                             vfx.ingest_events(&evs, loc);
+                            let my_champ_ev = net
+                                .player_net_id
+                                .and_then(|pid| {
+                                    net.latest_snapshot().and_then(|s| {
+                                        s.units.iter().find(|u| u.net_id == pid).and_then(|u| match u.kind {
+                                            UnitKind::Champion(c) => Some(c),
+                                            _ => None,
+                                        })
+                                    })
+                                })
+                                .unwrap_or(ChampionId::Mongo);
+                            audio.ingest_events(&evs, camera.target, net.player_team, net.player_net_id, my_champ_ev, now);
                         }
                         if !net.pending_pings.is_empty() {
                             let pings: Vec<_> = net.pending_pings.drain(..).collect();
                             for p in pings {
                                 let sender = net.display_name_for(p.sender_net_id, "Ally");
                                 vfx.push_ping(p.pos, p.kind, sender);
+                                audio.play_ping(p.kind, p.pos, camera.target);
                             }
                         }
 
@@ -1377,7 +1479,9 @@ fn main() {
                         }
 
                         for r in &world.relics {
-                            if r.available() {
+                            let avail = r.available();
+                            scene.relic_states.push((r.pos, avail));
+                            if avail {
                                 scene.relics.push(r.pos);
                             }
                         }
@@ -1477,6 +1581,7 @@ fn main() {
                                     .map_or(0.0, |t| (t.pos - p.pos).y.atan2((t.pos - p.pos).x)),
                             };
                             scene.projs.push(SceneProj {
+                                net_id: p.net_id,
                                 pos: p.pos,
                                 facing,
                                 visual: p.visual,
@@ -1492,8 +1597,10 @@ fn main() {
                                 my_attack_range_opt = Some((r, player_hud.champ, q2));
                             }
                             for r in &snap.relics {
+                                let rpos = r.pos();
+                                scene.relic_states.push((rpos, r.available));
                                 if r.available {
-                                    scene.relics.push(r.pos());
+                                    scene.relics.push(rpos);
                                 }
                             }
                             for z in &snap.zones {
@@ -1573,6 +1680,7 @@ fn main() {
                             }
                             for p in &snap.projectiles {
                                 scene.projs.push(SceneProj {
+                                    net_id: p.net_id,
                                     pos: net.sample_projectile(p),
                                     facing: p.facing(),
                                     visual: p.visual,
@@ -1581,6 +1689,32 @@ fn main() {
                         }
                     }
                 }
+
+                // Feed visible projectiles (with turret heat pitch) & relic transitions into generative audio!
+                for u in &scene.units {
+                    if u.alive && matches!(u.kind, UnitKind::Turret { .. }) {
+                        scene.audio_turrets.push((u.pos, u.turret_heat));
+                    }
+                }
+                for p in &scene.projs {
+                    scene.audio_projs.push((p.net_id, p.pos, p.visual));
+                }
+                let turret_targeting_me = scene.lasers.iter().any(|l| l.targeting_me);
+                audio.observe_projectiles(&scene.audio_projs, &scene.audio_turrets, cam_center);
+                audio.observe_relics(&scene.relic_states, cam_center);
+                audio.observe_local_player(
+                    player_hud.champ,
+                    player_hud.alive,
+                    focus_pos,
+                    player_hud.in_bush,
+                    player_hud.cooldowns,
+                    player_hud.recasts,
+                    turret_targeting_me,
+                    cam_center,
+                    now,
+                    *paused,
+                );
+                audio.update_ambience(cam_center, now, *paused);
 
                 let active_map: &GameMap = match &*mode {
                     GameMode::Local { world, .. } => &world.map,
@@ -2080,10 +2214,24 @@ fn main() {
                     }
                 } else if *paused {
                     if pause_settings_open {
-                        if draw_settings_modal(&fonts, &mut settings, &mut settings_ui, ui_scale)
-                            == SettingsAction::Closed
-                        {
-                            pause_settings_open = false;
+                        match draw_settings_modal(&fonts, &mut settings, &mut settings_ui, ui_scale) {
+                            SettingsAction::Open => {}
+                            SettingsAction::Changed => {
+                                audio.apply_settings(&settings);
+                            }
+                            SettingsAction::TestMumble => {
+                                audio.apply_settings(&settings);
+                                audio.preview_mumble();
+                            }
+                            SettingsAction::TestSfx => {
+                                audio.apply_settings(&settings);
+                                audio.preview_sfx();
+                            }
+                            SettingsAction::Closed => {
+                                audio.apply_settings(&settings);
+                                audio.play_ui(SfxId::UiClick);
+                                pause_settings_open = false;
+                            }
                         }
                     } else if leave_confirm_open {
                         let online = matches!(mode, GameMode::Online { .. });
@@ -2176,6 +2324,8 @@ fn main() {
                 camera = MobaCamera::new(spawn);
                 vfx = CombatVfx::new();
                 visual_facing.clear();
+                audio.reset_match_state();
+                audio.play_ui(SfxId::MatchStart);
                 screen = AppScreen::InGame {
                     mode: GameMode::Online {
                         net,
@@ -2189,6 +2339,7 @@ fn main() {
 
         if let Some(ns) = next_screen {
             screen = ns;
+            audio.reset_match_state();
             aiming_slot = None;
             attack_move_mode = false;
             rmb_drag_mode = RmbDragMode::None;

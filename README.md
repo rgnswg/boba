@@ -68,7 +68,22 @@ cargo run --release -p boba-client -- --connect IP_SERVIDOR:7777 --name TuNombre
 
 # Ver los 10 campeones OSRS de cerca
 cargo run --release -p boba-client -- --showcase
+
+# Ejecutar sin audio (mute completo)
+cargo run --release -p boba-client -- --mute
 ```
+
+---
+
+## Audio 100% Generativo (cero assets)
+
+Todo el sonido del juego se sintetiza matematicamente en RAM al arrancar (< 10 ms, sin `.wav`/`.mp3` externos ni DLLs adicionales) usando `raudio` incluido en Raylib:
+
+- **Murmullos de campeones (estilo aldeano)**: sintetizador de formantes vocales (`F0` + filtros resonantes) con timbre unico por campeon (baritono de Mongo, yelmo metalico de Valkor, registro aireado de Sylva, eco de cripta de Vexar, etc.) y anti-spam al clickear.
+- **Combate estilo OSRS**: cuerda de arco Karplus-Strong para Sylva, impactos modales de madera/martillo/muro, tono creciente de torreta segun su calor (*Warming Up* `0..3`) y pings tacticos diferenciados (`?`, `!`, `>>`, `+`).
+- **Configuracion en vivo**: en **Settings -> Audio** podes regular 4 sliders independientes (`Master`, `Combat SFX`, `UI & Pings`, `Champion Mumbles`) con botones de prueba, guardados en `boba_settings.cfg`.
+
+Ver documentacion tecnica completa en **[`docs/audio.md`](docs/audio.md)** y fichas de diseno de campeones en **[`docs/champions/ROSTER.md`](docs/champions/ROSTER.md)**.
 
 ---
 

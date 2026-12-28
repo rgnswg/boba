@@ -36,8 +36,8 @@ pub struct MapRenderData {
 
 impl MapRenderData {
     pub fn build(map: &GameMap) -> Self {
-        let mut landscape = MeshBuilder::with_capacity(28_000);
-        let mut bridge = MeshBuilder::with_capacity(24_000);
+        let mut landscape = MeshBuilder::with_capacity(28_600);
+        let mut bridge = MeshBuilder::with_capacity(24_400);
         let mut bushes = MeshBuilder::with_capacity(6_500);
         let mut water = MeshBuilder::with_capacity(3_000);
         let mut flames = Vec::with_capacity(32);
@@ -202,9 +202,11 @@ impl MapRenderData {
         let nexus_red = build_unit_struct(StructureType::Nexus, Team::Red, 2.3);
 
         // =====================================================================
-        // 5. SCENIC OSRS TREES & MINING ROCKS ON SURROUNDING HILLS
+        // 5. SCENIC OSRS TREES, MINING ROCKS & SPARSE GROUND ACCENTS
         // =====================================================================
         populate_scenic_props(&mut landscape, diag, perp, river_y);
+        populate_bridge_micro_details(&mut bridge, to_world);
+        populate_valley_micro_details(&mut landscape, diag, perp, river_y);
 
         // Shared flame tear-drop mesh (neutral bright white-gold core so team tints stay pure!)
         let mut fm = MeshBuilder::with_capacity(24);
@@ -1312,6 +1314,201 @@ fn add_dead_tree(b: &mut MeshBuilder, base: Vec3, scale: f32, seed: u32) {
             hi,
             lo,
         );
+    }
+}
+
+/// Bakes sparse OSRS-style pebbles & small grass tufts along the bridge parapet edges
+/// (0 extra draw calls, preserves the clean Gouraud bridge surface).
+fn populate_bridge_micro_details(
+    b: &mut MeshBuilder,
+    to_world: impl Fn(f32, f32, f32) -> Vec3,
+) {
+    // 1. A few small pebbles tucked near the stone parapet edges
+    for i in 0..24u32 {
+        let h1 = hash_u32(i * 227 + 11);
+        let h2 = hash_u32(i * 443 + 23);
+        let h3 = hash_u32(i * 683 + 37);
+
+        let u = (h1 as f32 / 255.0) * 68.0 - 34.0;
+        let side = if (i & 1) == 0 { 1.0 } else { -1.0 };
+        let half_w = bridge_half_width(u);
+        let edge_frac = 0.80 + (h2 as f32 / 255.0) * 0.17;
+        let pos = to_world(u, side * half_w * edge_frac, 0.0);
+
+        let side_t = ((u + 44.0) / 88.0).clamp(0.0, 1.0);
+        let rock_base = lerp_color(Color::rgb(112, 110, 102), Color::rgb(78, 72, 70), side_t);
+        let jit = 0.85 + (h3 as f32 / 255.0) * 0.25;
+        let col_hi = shade_rgb([rock_base.r, rock_base.g, rock_base.b], jit * 1.08);
+        let col_lo = shade_rgb([rock_base.r, rock_base.g, rock_base.b], jit * 0.72);
+
+        let rx = 0.09 + (h3 as f32 / 255.0) * 0.10;
+        let ry = 0.04 + (hash_u32(i * 911 + 5) as f32 / 255.0) * 0.05;
+        let yaw = (h2 as f32 / 255.0) * std::f32::consts::TAU;
+        push_micro_pebble(b, pos, rx, ry, yaw, col_hi, col_lo);
+    }
+
+    // 2. Sparse little grass tufts sprouting by the parapet joints
+    for i in 0..20u32 {
+        let h1 = hash_u32(i * 263 + 17);
+        let h2 = hash_u32(i * 509 + 29);
+        let h3 = hash_u32(i * 751 + 41);
+
+        let u = (h1 as f32 / 255.0) * 66.0 - 33.0;
+        let side = if (i & 1) == 0 { 1.0 } else { -1.0 };
+        let half_w = bridge_half_width(u);
+        let edge_frac = 0.88 + (h2 as f32 / 255.0) * 0.10;
+        let pos = to_world(u, side * half_w * edge_frac, 0.0);
+
+        let side_t = ((u + 44.0) / 88.0).clamp(0.0, 1.0);
+        let root = lerp_color(Color::rgb(36, 62, 28), Color::rgb(44, 46, 30), side_t);
+        let tip = lerp_color(Color::rgb(82, 128, 48), Color::rgb(88, 84, 46), side_t);
+        let jit = 0.90 + (h3 as f32 / 255.0) * 0.20;
+        let tip = shade_rgb([tip.r, tip.g, tip.b], jit);
+
+        let height = 0.16 + (h3 as f32 / 255.0) * 0.13;
+        push_micro_grass_tuft(b, pos, height, 2, i * 31 + 7, root, tip);
+    }
+}
+
+/// Bakes sparse OSRS-style grass tufts, a handful of wildflowers & small pebbles on the valley hills.
+fn populate_valley_micro_details(b: &mut MeshBuilder, diag: Vec2, perp: Vec2, river_y: f32) {
+    // 1. Sparse valley grass tufts & occasional OSRS wildflowers
+    for i in 0..56u32 {
+        let h1 = hash_u32(i * 179 + 3);
+        let h2 = hash_u32(i * 331 + 19);
+        let h3 = hash_u32(i * 547 + 47);
+
+        let u = (h1 as f32 / 255.0) * 108.0 - 54.0;
+        let side = if (i & 1) == 0 { 1.0 } else { -1.0 };
+        let v = side * (15.0 + (h2 as f32 / 255.0) * 30.0);
+        let wp = diag * u + perp * v;
+        let y = sample_hill_y(wp.x, wp.y, diag, perp);
+        if y < river_y + 0.70 || y > 3.5 {
+            continue;
+        }
+
+        let wild_t = ((u + 16.0) / 56.0).clamp(0.0, 1.0);
+        let root = lerp_color(Color::rgb(42, 70, 28), Color::rgb(52, 48, 32), wild_t);
+        let tip_base = lerp_color(Color::rgb(90, 138, 52), Color::rgb(96, 86, 52), wild_t);
+        let jit = 0.88 + (h3 as f32 / 255.0) * 0.22;
+        let tip = shade_rgb([tip_base.r, tip_base.g, tip_base.b], jit);
+
+        let height = 0.24 + (h3 as f32 / 255.0) * 0.20;
+        push_micro_grass_tuft(b, Vec3::new(wp.x, y - 0.02, wp.y), height, 2, i * 43 + 11, root, tip);
+
+        if wild_t < 0.45 && (i % 4 == 0) {
+            let flower_col = match i % 3 {
+                0 => Color::rgb(218, 206, 128),
+                1 => Color::rgb(220, 222, 212),
+                _ => Color::rgb(174, 158, 212),
+            };
+            push_micro_pebble(
+                b,
+                Vec3::new(wp.x + 0.08, y + height * 0.72, wp.y - 0.06),
+                0.08,
+                0.06,
+                (h2 as f32 / 255.0) * std::f32::consts::TAU,
+                flower_col,
+                shade_rgb([flower_col.r, flower_col.g, flower_col.b], 0.76),
+            );
+        }
+    }
+
+    // 2. Sparse valley pebbles & riverbank stones
+    for i in 0..34u32 {
+        let h1 = hash_u32(i * 211 + 13);
+        let h2 = hash_u32(i * 409 + 31);
+        let h3 = hash_u32(i * 643 + 53);
+
+        let u = (h1 as f32 / 255.0) * 110.0 - 55.0;
+        let side = if (i & 1) == 0 { 1.0 } else { -1.0 };
+        let v = side * (14.0 + (h2 as f32 / 255.0) * 32.0);
+        let wp = diag * u + perp * v;
+        let y = sample_hill_y(wp.x, wp.y, diag, perp);
+        if y < river_y + 0.15 {
+            continue;
+        }
+
+        let wild_t = ((u + 16.0) / 56.0).clamp(0.0, 1.0);
+        let rock_base = lerp_color(Color::rgb(108, 108, 102), Color::rgb(78, 74, 72), wild_t);
+        let jit = 0.82 + (h3 as f32 / 255.0) * 0.30;
+        let col_hi = shade_rgb([rock_base.r, rock_base.g, rock_base.b], jit * 1.08);
+        let col_lo = shade_rgb([rock_base.r, rock_base.g, rock_base.b], jit * 0.70);
+
+        let rx = 0.15 + (h3 as f32 / 255.0) * 0.22;
+        let ry = 0.07 + (hash_u32(i * 887 + 9) as f32 / 255.0) * 0.12;
+        let yaw = (h2 as f32 / 255.0) * std::f32::consts::TAU;
+        push_micro_pebble(b, Vec3::new(wp.x, y - 0.03, wp.y), rx, ry, yaw, col_hi, col_lo);
+    }
+}
+
+/// 4-triangle manifold low-poly pebble (visible from all angles with backface culling enabled).
+fn push_micro_pebble(
+    b: &mut MeshBuilder,
+    base: Vec3,
+    radius: f32,
+    height: f32,
+    yaw: f32,
+    col_top: Color,
+    col_bot: Color,
+) {
+    let mut ring = [Vec3::ZERO; 4];
+    for k in 0..4 {
+        let a = yaw + k as f32 * std::f32::consts::FRAC_PI_2;
+        let stretch = if k % 2 == 0 { 1.15 } else { 0.82 };
+        ring[k] = Vec3::new(
+            base.x + a.cos() * radius * stretch,
+            base.y - 0.01,
+            base.z + a.sin() * radius * stretch,
+        );
+    }
+    let apex = Vec3::new(
+        base.x + yaw.cos() * radius * 0.12,
+        base.y + height,
+        base.z + yaw.sin() * radius * 0.12,
+    );
+    for k in 0..4 {
+        let p0 = ring[k];
+        let p1 = ring[(k + 1) % 4];
+        // Outward-facing CCW side triangle
+        b.push_tri(p0, apex, p1, col_bot, col_top, col_bot);
+    }
+}
+
+/// Solid 3-sided miniature grass tuft (3 tris per blade, always visible with backface culling ON).
+fn push_micro_grass_tuft(
+    b: &mut MeshBuilder,
+    base: Vec3,
+    height: f32,
+    blades: usize,
+    seed: u32,
+    root_col: Color,
+    tip_col: Color,
+) {
+    for k in 0..blades {
+        let s = seed.wrapping_add(k as u32 * 53);
+        let ang = (hash_u32(s + 3) as f32 / 255.0) * std::f32::consts::TAU;
+        let lean = height * (0.28 + (hash_u32(s + 11) as f32 / 255.0) * 0.34);
+        let bh = height * (0.78 + (hash_u32(s + 19) as f32 / 255.0) * 0.38);
+        let r = 0.042 + (hash_u32(s + 29) as f32 / 255.0) * 0.022;
+
+        let off_x = (k as f32 - 0.5) * 0.06 * ang.cos();
+        let off_z = (k as f32 - 0.5) * 0.06 * ang.sin();
+        let cx = base.x + off_x;
+        let cz = base.z + off_z;
+
+        let mut ring = [Vec3::ZERO; 3];
+        for j in 0..3 {
+            let a = ang + j as f32 * (std::f32::consts::TAU / 3.0);
+            ring[j] = Vec3::new(cx + a.cos() * r, base.y - 0.01, cz + a.sin() * r);
+        }
+        let tip = Vec3::new(cx + ang.cos() * lean, base.y + bh, cz + ang.sin() * lean);
+
+        for j in 0..3 {
+            let p0 = ring[j];
+            let p1 = ring[(j + 1) % 3];
+            b.push_tri(p0, tip, p1, root_col, tip_col, root_col);
+        }
     }
 }
 

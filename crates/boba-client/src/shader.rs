@@ -154,7 +154,13 @@ vec3 applyFogOfWar(vec3 color, vec3 worldPos) {
     );
     float vis = texture(texture0, clamp(uv, 0.0, 1.0)).r;
     float lum = dot(color, vec3(0.299, 0.587, 0.114));
-    vec3 shrouded = mix(color, vec3(lum) * vec3(0.58, 0.68, 0.88), 0.62) * 0.42;
+    vec3 shrouded;
+    if (uPassMode == 4) {
+        // Bushes already have deep foliage colors; soften FoW darkening so they read as misty green instead of black
+        shrouded = mix(color, vec3(lum) * vec3(0.68, 0.78, 0.90), 0.42) * 0.64 + vec3(0.025, 0.038, 0.045);
+    } else {
+        shrouded = mix(color, vec3(lum) * vec3(0.58, 0.68, 0.88), 0.62) * 0.42;
+    }
     return mix(shrouded, color, smoothstep(0.12, 0.88, vis));
 }
 

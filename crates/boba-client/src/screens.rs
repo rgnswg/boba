@@ -29,6 +29,7 @@ const GOLD_TEXT: Color = Color::rgb(255, 222, 96);
 pub enum SettingsTab {
     Graphics,
     Ui,
+    Audio,
     Controls,
     Gameplay,
 }
@@ -417,6 +418,8 @@ pub enum SettingsAction {
     Open,
     Changed,
     Closed,
+    TestMumble,
+    TestSfx,
 }
 
 const FIELD_FULL_RED: Color = Color::rgb(226, 72, 58);
@@ -492,6 +495,10 @@ fn rect_hit(x: i32, y: i32, w: i32, h: i32, m: Vector2) -> bool {
 const PCT_SLIDER_UI_SCALE: u8 = 0;
 const PCT_SLIDER_MINIMAP: u8 = 1;
 const PCT_SLIDER_CURSOR: u8 = 2;
+const PCT_SLIDER_MASTER_VOL: u8 = 3;
+const PCT_SLIDER_SFX_VOL: u8 = 4;
+const PCT_SLIDER_UI_PING_VOL: u8 = 5;
+const PCT_SLIDER_MUMBLE_VOL: u8 = 6;
 
 /// Value a percent slider currently shows (its pending drag value, if dragging).
 fn pct_slider_value(ui_state: &SettingsUiState, id: u8, value: u16) -> u16 {
@@ -1214,16 +1221,17 @@ pub fn draw_settings_modal(
     let tw = fonts.measure_bold(loc.settings_title, 22.0 * s);
     fonts.draw_bold(loc.settings_title, px as f32 + (pw as f32 - tw) * 0.5, py as f32 + 12.0 * s, 22.0 * s, GOLD_TEXT);
 
-    // 4 Tabs: GRAPHICS | UI | CONTROLS | GAMEPLAY
+    // 5 Tabs: GRAPHICS | UI | AUDIO | CONTROLS | GAMEPLAY
     let tab_y = py + sc(42.0);
     let tab_h = sc(32.0);
-    let tab_gap = sc(8.0);
+    let tab_gap = sc(6.0);
     let tab_x = px + sc(24.0);
-    let tab_w = (pw - sc(48.0) - tab_gap * 3) / 4;
+    let tab_w = (pw - sc(48.0) - tab_gap * 4) / 5;
 
     for (idx, (tab, lbl)) in [
         (SettingsTab::Graphics, loc.tab_graphics),
         (SettingsTab::Ui, loc.tab_ui),
+        (SettingsTab::Audio, loc.tab_audio),
         (SettingsTab::Controls, loc.tab_controls),
         (SettingsTab::Gameplay, loc.tab_gameplay),
     ]
@@ -1238,7 +1246,7 @@ pub fn draw_settings_modal(
             tab_w,
             tab_h,
             lbl,
-            14.5 * s,
+            13.5 * s,
             if ui_state.tab == *tab {
                 Color::rgb(82, 66, 36)
             } else {
@@ -1685,6 +1693,111 @@ pub fn draw_settings_modal(
                 changed = true;
                 should_save = true;
             }
+        }
+
+        SettingsTab::Audio => {
+            let bx = px + sc(296.0);
+            let bw = pw - sc(320.0);
+            let rh = sc(36.0);
+            let step = sc(52.0);
+            let mut ry = tab_y + tab_h + sc(22.0);
+
+            // 1. Master Volume
+            fonts.draw_medium(loc.set_master_vol, lx, ry as f32 + 9.0 * s, lfs, GOLD_TEXT);
+            let mv_lbl = format!("{}%", pct_slider_value(ui_state, PCT_SLIDER_MASTER_VOL, settings.master_volume_pct as u16));
+            if let Some(v) = draw_pct_slider(
+                fonts, ui_state, PCT_SLIDER_MASTER_VOL, bx, ry, bw, rh, settings.master_volume_pct as u16,
+                0, 100, &mv_lbl, mouse, clicked, mouse_down, s,
+            ) {
+                settings.master_volume_pct = v.min(100) as u8;
+                changed = true;
+                should_save = true;
+            }
+            ry += step;
+
+            // 2. Combat SFX Volume
+            fonts.draw_medium(loc.set_sfx_vol, lx, ry as f32 + 9.0 * s, lfs, Color::rgb(228, 220, 204));
+            let sv_lbl = format!("{}%", pct_slider_value(ui_state, PCT_SLIDER_SFX_VOL, settings.sfx_volume_pct as u16));
+            if let Some(v) = draw_pct_slider(
+                fonts, ui_state, PCT_SLIDER_SFX_VOL, bx, ry, bw, rh, settings.sfx_volume_pct as u16,
+                0, 100, &sv_lbl, mouse, clicked, mouse_down, s,
+            ) {
+                settings.sfx_volume_pct = v.min(100) as u8;
+                changed = true;
+                should_save = true;
+            }
+            ry += step;
+
+            // 3. Pings & UI Volume
+            fonts.draw_medium(loc.set_ui_ping_vol, lx, ry as f32 + 9.0 * s, lfs, Color::rgb(228, 220, 204));
+            let uv_lbl = format!("{}%", pct_slider_value(ui_state, PCT_SLIDER_UI_PING_VOL, settings.ui_ping_volume_pct as u16));
+            if let Some(v) = draw_pct_slider(
+                fonts, ui_state, PCT_SLIDER_UI_PING_VOL, bx, ry, bw, rh, settings.ui_ping_volume_pct as u16,
+                0, 100, &uv_lbl, mouse, clicked, mouse_down, s,
+            ) {
+                settings.ui_ping_volume_pct = v.min(100) as u8;
+                changed = true;
+                should_save = true;
+            }
+            ry += step;
+
+            // 4. Champion Mumbles Volume
+            fonts.draw_medium(loc.set_mumble_vol, lx, ry as f32 + 9.0 * s, lfs, Color::rgb(228, 220, 204));
+            let cv_lbl = format!("{}%", pct_slider_value(ui_state, PCT_SLIDER_MUMBLE_VOL, settings.mumble_volume_pct as u16));
+            if let Some(v) = draw_pct_slider(
+                fonts, ui_state, PCT_SLIDER_MUMBLE_VOL, bx, ry, bw, rh, settings.mumble_volume_pct as u16,
+                0, 100, &cv_lbl, mouse, clicked, mouse_down, s,
+            ) {
+                settings.mumble_volume_pct = v.min(100) as u8;
+                changed = true;
+                should_save = true;
+            }
+            ry += step + sc(8.0);
+
+            // Live generative synth preview buttons
+            let half = (pw - sc(60.0)) / 2;
+            if draw_button(
+                fonts,
+                px + sc(24.0),
+                ry,
+                half,
+                sc(38.0),
+                loc.set_test_mumble,
+                14.5 * s,
+                Color::rgb(64, 54, 40),
+                mouse,
+                clicked,
+            ) {
+                if should_save {
+                    settings.save();
+                }
+                return SettingsAction::TestMumble;
+            }
+            if draw_button(
+                fonts,
+                px + sc(36.0) + half,
+                ry,
+                half,
+                sc(38.0),
+                loc.set_test_sfx,
+                14.5 * s,
+                Color::rgb(48, 62, 78),
+                mouse,
+                clicked,
+            ) {
+                if should_save {
+                    settings.save();
+                }
+                return SettingsAction::TestSfx;
+            }
+            ry += sc(52.0);
+            fonts.draw_medium(
+                loc.set_audio_note,
+                lx,
+                ry as f32,
+                13.0 * s,
+                Color::rgb(172, 164, 148),
+            );
         }
     }
 

@@ -32,7 +32,7 @@ BOBA is an ultra-fast, low-poly OSRS-HD MOBA built in pure Rust + Raylib FFI + E
 | `boba-protocol` | Compact wire types (`serde` + `postcard`) | Fixed-point quantized snapshots (`i16` cm coords, `i16` angles, `u8` bitflags). Never leak hidden enemy data (Fog of War, enemy R cooldowns). |
 | `boba-net` | Thin safe FFI wrapper over static `libenet` | Zero-copy packet inspection via `poll_with` callback; no heap clone per incoming datagram. |
 | `boba-server` | Headless & embeddable authoritative server + UDP 7778 LAN discovery | Authoritative 60 Hz tick, team-filtered Fog of War snapshots, anti-spam ping relay, hybrid spin-sleep. |
-| `boba-client` | Raylib/rlgl renderer, input, audio-free HUD, LAN browser, `i18n` | Unified `SceneUnit` render pipeline shared by Local Sandbox and Online modes; never duplicate render loops. |
+| `boba-client` | Raylib/rlgl renderer, input, generative audio (`raudio`), HUD, LAN browser, `i18n` | Unified `SceneUnit` render pipeline shared by Local Sandbox and Online modes; never duplicate render loops. 100% procedural bake-in-RAM audio (0 external sound assets). |
 
 ---
 
@@ -76,7 +76,15 @@ BOBA is an ultra-fast, low-poly OSRS-HD MOBA built in pure Rust + Raylib FFI + E
 - **Horizontal Ground Overlays (`rlgl`)**: all ground rings, discs, and indicators must emit **CCW upward-facing (`+Y` normal)** triangles and flush cleanly before restoring depth mask / cull state.
 - **Fonts & Sharpness**: triple-tier `UiFonts` (`20 px` / `36 px` / `64 px`) with `GenTextureMipmaps` + `TEXTURE_FILTER_TRILINEAR`, integer-snapped coordinates, and stack-allocated null-terminated C strings.
 - **Zero-Overhead Portraits**: pre-bake 3D champion/minion/turret/dummy face portraits once at startup into `96x96` `RenderTexture2D`s; render as 2D quads at runtime.
+- **Generative Audio (`audio.rs`, see `docs/audio.md`)**:
+  - 100% procedural PCM synthesis baked into RAM once at startup (`< 10 ms`, ~`2.5 MB`, 0 external `.wav`/`.ogg` files, 0 extra crates/DLLs) via Raylib's built-in `raudio` (`LoadSoundFromWave` + `LoadSoundAlias`).
+  - Villager-style formant voice mumbles per champion (`VoiceProfile`) with strict anti-spam cooldowns (`5.5 s` move/attack, immediate `R`/death).
+  - OSRS-style modal impacts, Karplus-Strong bowstring, turret heat pitch ladder (`heat 0..3`), and distinct 4-way tactical pings.
+  - Cross-version pan mapping (`#[cfg(raylib_mesh_v6)]` for `[-1..+1]` vs Raylib 5.0/5.5 `[1..0]`).
+  - Strictly driven by `TeamVision`-filtered events/snapshots (never leaks enemies hidden in Fog of War).
+  - Disabled automatically under `--screenshot` and `--mute`.
 - **Localization (`i18n/`)**: English (`Language::En`) is default; every user-facing string lives in the compiler-checked `Locale` struct (`en.rs`, `es.rs`, extensible to any new language).
+- **Champion Design Docs (`docs/champions/`)**: Master template (`_TEMPLATE.md`), roster overview (`ROSTER.md`), and per-champion specs (`01-mongo.md` .. `10-vexar.md`) mapping 1:1 to `boba-sim`.
 - **No Emojis**: never use emojis in UI strings, code comments, commit messages, or documentation.
 
 ---

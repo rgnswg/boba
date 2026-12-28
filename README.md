@@ -1,107 +1,96 @@
-# BOBA — MOBA 3v3 ARAM en Rust + Raylib
+# BOBA: 3v3 moba
 
-MOBA competitivo inspirado en la respuesta mecánica de **League of Legends** y la estética low-poly de **Old School RuneScape + 117 HD**, construido en Rust sobre bindings FFI directos a **Raylib (5.0 / 5.5 / 6.0)** y **ENet (UDP)** para máximo rendimiento.
+A fast, minimalist **3v3 ARAM MOBA** built in pure **Rust**, **Raylib**, and **ENet (UDP)** — combining the crisp mechanical feel of *League of Legends* with the low-poly *Old School RuneScape + 117 HD* aesthetic.
 
----
-
-## Instalación rápida (Linux y macOS)
-
-Necesitás **Rust** (`rustup.rs`), **`raylib`**, **`enet`** y **`pkg-config`**.
-
-### Linux
-
-**Arch / Manjaro / EndeavourOS:**
-```bash
-sudo pacman -S --needed raylib enet pkgconf base-devel
-```
-
-**Fedora:**
-```bash
-sudo dnf install raylib-devel enet-devel pkgconf-pkg-config mesa-libGL-devel libX11-devel
-```
-
-**Ubuntu / Debian / Pop!_OS:**
-```bash
-sudo apt update && sudo apt install -y build-essential pkg-config libenet-dev libgl1-mesa-dev libx11-dev libraylib-dev
-```
-*(Si tu versión de Ubuntu/Debian no trae `libraylib-dev` en apt, podés compilar Raylib 5.5 en 20 segundos: `git clone --depth 1 --branch 5.5 https://github.com/raysan5/raylib.git /tmp/raylib && cd /tmp/raylib/src && make PLATFORM=PLATFORM_DESKTOP RAYLIB_LIBTYPE=SHARED -j && sudo make install RAYLIB_LIBTYPE=SHARED && sudo ldconfig`)*
-
-### macOS (Homebrew)
-```bash
-brew install raylib enet pkg-config
-```
-
-### Windows (compilar `.exe` standalone desde macOS o Linux)
-```bash
-# 1 sola vez: instalar mingw-w64 (brew install mingw-w64 / sudo apt install mingw-w64)
-./scripts/build-windows.sh
-```
-Genera **`dist/boba-windows-x64.zip`** con `boba.exe` y `boba-server.exe` 100% autocontenidos (sin `.dll` sueltas ni instaladores: doble click y a jugar). También se generan automáticamente como artifacts en **GitHub Actions** (`.github/workflows/build.yml`).
+Zero external 3D models. Zero texture files. Zero audio files. Everything is generated mathematically in RAM in under 10 ms.
 
 ---
 
-## Cómo jugar con amigos ahora mismo
+## Download & Play
 
-1. Clonar y compilar en modo release:
+Click your operating system below to download the latest standalone build (unzip and run — no installer or extra DLLs required):
+
+<p align="left">
+  <a href="https://github.com/rgnswg/boba/releases/download/latest/boba-windows-x64.zip">
+    <img src="https://img.shields.io/badge/Windows_x64-Download-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download for Windows x64" />
+  </a>
+  <a href="https://github.com/rgnswg/boba/releases/download/latest/boba-macos-arm64.zip">
+    <img src="https://img.shields.io/badge/macOS_Apple_Silicon-Download-000000?style=for-the-badge&logo=apple&logoColor=white" alt="Download for macOS Apple Silicon" />
+  </a>
+  <a href="https://github.com/rgnswg/boba/releases/download/latest/boba-linux-x64.zip">
+    <img src="https://img.shields.io/badge/Linux_x64-Download-FCC624?style=for-the-badge&logo=linux&logoColor=black" alt="Download for Linux x64" />
+  </a>
+</p>
+
+> Looking for all builds or versioned tags? See the [Releases page](https://github.com/rgnswg/boba/releases).
+
+### Playing with Friends
+1. **Host**: Launch `boba`, enter your name, and click **HOST 3v3 MATCH** (listens on UDP port `7777` with LAN auto-discovery).
+2. **Friends**: Join from the **Server Browser** on LAN, or enter `HOST_IP:7777` (over LAN, Tailscale, ZeroTier, or port-forwarded UDP `7777`).
+3. **Solo Practice**: Click **PRACTICE SANDBOX (OFFLINE)** to test champions, combos, turrets, and sparring bots (`F2`).
+
+---
+
+## Screenshots
+
+![In-game 3v3 ARAM bridge combat and HUD](docs/screenshots/gameplay.png)
+
+![Procedural OSRS-HD champion roster showcase](docs/screenshots/champions.png)
+
+![Main menu](docs/screenshots/menu.png)
+
+---
+
+## Minimalist Philosophy & Tech
+
+BOBA is engineered to stay tiny (~2.8 MB executable), deterministic, stutter-free, and cool on laptops and integrated GPUs — borrowing heavily from **demoscene** techniques rather than shipping gigabytes of assets.
+
+### Demoscene Rendering
+- **1 draw call per champion**: All 7 articulated limbs/torso/weapon parts are merged into a single VAO using a 7-bone Matrix Palette (`uBoneMats[7]`) for body, planar shadow, and stencil outline.
+- **Ultra-lean fragment shader**: Zero loops, zero `sin()`, and zero `sqrt()` in the main world/bush fragment passes. Torch point-lights use branchless polynomial attenuation evaluated per-vertex.
+- **Single stencil clear per frame**: Incremental stencil IDs (`1` for planar shadows, `2..=250` for exterior unit outlines) keep tiled GPUs (such as Apple Silicon) inside a single render pass.
+- **Uniform dirty-caching**: Unchanged GPU shader state never triggers redundant driver calls.
+
+### 100% Generative Graphics
+- **Zero `.obj`, `.glb`, or `.png` assets**: The ARAM bridge, surrounding valley, trees, bushes, sparse OSRS ground pebbles/tufts, medieval turrets, and all 10 champions are procedurally built from constructive low-poly lofts and faceted geometry with crease-aware Gouraud normals.
+- **Pre-baked 3D portraits**: Champion, minion, and structure HUD portraits are rendered once at startup into `96x96` render textures and drawn as 2D quads at runtime.
+
+### 100% Generative Audio
+- **Zero `.wav`, `.ogg`, or `.mp3` assets**: Every sound is synthesized in pure Rust into 16-bit PCM in RAM at startup (`< 10 ms`, ~2.5 MB) and played with 0% hot-path DSP via Raylib's `raudio` alias pools.
+- **Organic living soundscape**: Villager-style formant voice mumbles per champion (`VoiceProfile`), Karplus-Strong bowstrings, Velvet Noise bush rustles, modal blade/armor impacts, turret Warming Up pitch ladder + tritone aggro lock warning, seamless low-passed river ambience, and choral respawn swells.
+- Full technical breakdown in [`docs/audio.md`](docs/audio.md).
+
+### Architecture
+BOBA is split into 5 small, focused Rust crates:
+
+| Crate | Responsibility |
+|---|---|
+| `boba-sim` | Pure 2D 60 Hz deterministic simulation (`glam` + `slotmap`), flat L1 `SpatialHash`, A* pathing, Fog of War, Riot-style minion/turret AI, champion kits (`Mongo`, `Valkor`, `Sylva`, with 7 more in [`docs/champions/ROSTER.md`](docs/champions/ROSTER.md)). Zero rendering or network dependencies. |
+| `boba-protocol` | Compact binary wire protocol (`serde` + `postcard`) keeping team-filtered 60 Hz snapshots under 1,200 bytes (single UDP MTU) with anti-maphack visibility filtering. |
+| `boba-net` | Thin zero-copy Rust FFI wrapper over `libenet`. |
+| `boba-server` | Authoritative 60 Hz headless & embeddable server with hybrid spin-sleep pacing and UDP `7778` LAN discovery. |
+| `boba-client` | Raylib (`5.0 / 5.5 / 6.0`) renderer, unified Sandbox/Online scene pipeline, procedural audio, HUD, and EN/ES localization. |
+
+---
+
+## Controls
+
+- **Right Click**: Move / attack enemy or structure (orb-walk cancel)
+- **A + Left Click**: Attack-Move (shows attack range)
+- **Q / W / E / R** (hold & release): Quick Cast with ground indicator (Right Click cancels)
+- **S**: Stop | **TAB**: Scoreboard | **ESC**: Cancel / Pause Menu
+- **Space / Y / Scroll**: Camera | **F2**: Sparring AI (Sandbox) | **F3**: Debug | **F4**: VSync
+
+---
+
+## Building from Source
+
+Requires **Rust** (`rustup.rs`), **Raylib**, **ENet**, and **pkg-config** (e.g. `brew install raylib enet pkg-config` on macOS, or your distro's `raylib` + `enet` dev packages on Linux):
+
 ```bash
 git clone https://github.com/rgnswg/boba.git
 cd boba
 cargo run --release -p boba-client
 ```
-2. **Host (quien crea la sala):**
-   - Escribí tu nombre y apretá **`CREAR PARTIDA 3v3 (HOST)`** (escucha en **UDP puerto `7777`**).
-3. **Amigos (quienes se unen):**
-   - Pongan la **IP:7777** del Host (en LAN, **Tailscale / ZeroTier**, o IP pública con UDP `7777` abierto) y aprieten **`UNIRSE A SERVIDOR`**.
-4. En el **Lobby 3v3**:
-   - Elijan campeón (**Mongo**, **Valkor** y **Sylva** ya tienen kit completo `P + Q/W/E/R`), cambien de equipo si quieren jugar `1v1` o juntos contra Bots, y aprieten **`¡LISTO PARA PELEAR!`**.
 
-### Atajos por consola
-```bash
-# Entrar directo al Sandbox offline (con Dummies e IA Sparring F2)
-cargo run --release -p boba-client -- --sandbox
-
-# Levantar servidor dedicado headless (ideal para VPS en Linux)
-cargo run --release -p boba-server 7777
-
-# Conectarse directo a un servidor
-cargo run --release -p boba-client -- --connect IP_SERVIDOR:7777 --name TuNombre
-
-# Ver los 10 campeones OSRS de cerca
-cargo run --release -p boba-client -- --showcase
-
-# Ejecutar sin audio (mute completo)
-cargo run --release -p boba-client -- --mute
-```
-
----
-
-## Audio 100% Generativo (cero assets)
-
-Todo el sonido del juego se sintetiza matematicamente en RAM al arrancar (< 10 ms, sin `.wav`/`.mp3` externos ni DLLs adicionales) usando `raudio` incluido en Raylib:
-
-- **Murmullos de campeones (estilo aldeano)**: sintetizador de formantes vocales (`F0` + filtros resonantes) con timbre unico por campeon (baritono de Mongo, yelmo metalico de Valkor, registro aireado de Sylva, eco de cripta de Vexar, etc.) y anti-spam al clickear.
-- **Combate estilo OSRS**: cuerda de arco Karplus-Strong para Sylva, impactos modales de madera/martillo/muro, tono creciente de torreta segun su calor (*Warming Up* `0..3`) y pings tacticos diferenciados (`?`, `!`, `>>`, `+`).
-- **Configuracion en vivo**: en **Settings -> Audio** podes regular 4 sliders independientes (`Master`, `Combat SFX`, `UI & Pings`, `Champion Mumbles`) con botones de prueba, guardados en `boba_settings.cfg`.
-
-Ver documentacion tecnica completa en **[`docs/audio.md`](docs/audio.md)** y fichas de diseno de campeones en **[`docs/champions/ROSTER.md`](docs/champions/ROSTER.md)**.
-
----
-
-## Controles en partida
-
-- **Click Derecho** en suelo: Moverse (cancela post-animación para *orb-walking*)
-- **Click Derecho** en enemigo/dummy: Atacar / perseguir
-- **A + Click Izquierdo**: *Attack-Move* (muestra rango de ataque)
-- **Q / W / E / R** (mantener y soltar): *Quick Cast* con indicador táctico en el suelo (Click Derecho cancela)
-- **S**: Detenerse (*Stop*)
-- **TAB** (mantener): Scoreboard 3v3
-- **ESC**: Cancelar apuntado / Menú de Pausa
-- **Espacio / Y / Rueda**: Cámara | **F2**: IA Sparring (Sandbox) | **F3**: Debug | **F4**: VSync
-
-## Arquitectura (Cargo Workspace)
-
-- `crates/boba-sim`: Simulación 2D determinista (60 Hz) sin gráficos ni red. Mapa ARAM ("El Puente de Gielinor"), `SpatialHash` O(1), A* con suavizado, Stats, Escudos, Buffs/CC, ataques con *windup/orb-walking*, proyectiles, dashes con muros y kits completos para **Mongo**, **Valkor** y **Sylva**.
-- `crates/boba-protocol`: Protocolo binario compacto (`serde` + `postcard`) con canal confiable para Lobby/Comandos/Eventos y canal no confiable secuenciado para Snapshots 60 Hz y Ping/Pong.
-- `crates/boba-net`: Wrapper Rust seguro y mínimo sobre `libenet`.
-- `crates/boba-server`: Servidor autoritativo headless 60 Hz + `EmbeddedServer` para hostear desde el cliente.
-- `crates/boba-client`: Cliente Raylib (compatible con Raylib 5.0, 5.5 y 6.0) con shader Gouraud OSRS, sombras/contornos por Stencil, cursor minimalista propio, Menú, Lobby 3v3 con vista previa 3D e interpolación + reconciliación suave.
+For dedicated servers, offline sandbox, and standalone Windows cross-compilation (`./scripts/build-windows.sh`), see [`AGENTS.md`](AGENTS.md) and [`docs/`](docs/).

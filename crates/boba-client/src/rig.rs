@@ -266,8 +266,56 @@ impl ChampionMeshLibrary {
             Team::Blue | Team::Neutral => &self.blue[champ as usize],
         };
 
-        let (l_leg, r_leg, r_arm, l_arm, bob, torso_lean, torso_twist, cape_lift) = match anim_state
-        {
+        let (l_leg, r_leg, r_arm, l_arm, bob, torso_lean, torso_twist, cape_lift) =
+            if champ == ChampionId::Pyra && anim_state != AnimState::Dead {
+                // Floating little demon girl: gentle hover + dangling legs + rhythmic mini-wing flutter!
+                let hover = (anim_time * 4.2).sin() * 0.08;
+                let flap = (anim_time * 11.5).sin() * 0.28;
+                let swing = (anim_time * 3.2).sin() * 0.10;
+                match anim_state {
+                    AnimState::Run => (
+                        -0.28 + swing,
+                        -0.42 - swing,
+                        rig.idle_right_arm_pitch + 0.12,
+                        rig.idle_left_arm_pitch - 0.10,
+                        0.36 + hover,
+                        0.16,
+                        0.0,
+                        0.20 + flap,
+                    ),
+                    AnimState::AttackWindup | AnimState::SpellCast => (
+                        -0.22,
+                        -0.32,
+                        rig.idle_right_arm_pitch + 0.95,
+                        rig.idle_left_arm_pitch + 0.65,
+                        0.40 + hover,
+                        0.05,
+                        -0.18,
+                        0.35 + flap * 1.2,
+                    ),
+                    AnimState::AttackSwing => (
+                        -0.24,
+                        -0.34,
+                        rig.idle_right_arm_pitch - 0.25,
+                        rig.idle_left_arm_pitch - 0.10,
+                        0.38 + hover,
+                        0.18,
+                        0.28,
+                        0.28 + flap,
+                    ),
+                    _ => (
+                        -0.18 + swing * 0.6,
+                        -0.28 - swing * 0.6,
+                        rig.idle_right_arm_pitch + hover * 0.5,
+                        rig.idle_left_arm_pitch - hover * 0.5,
+                        0.34 + hover,
+                        0.04,
+                        0.0,
+                        0.14 + flap * 0.85,
+                    ),
+                }
+            } else {
+                match anim_state {
             AnimState::Run => {
                 let w = anim_time * 10.5;
                 let s = w.sin();
@@ -355,7 +403,8 @@ impl ChampionMeshLibrary {
                     0.08 + breath * 0.02,
                 )
             }
-        };
+        }
+            };
 
         let melee_lunge = if anim_state == AnimState::AttackSwing
             && champ.meta().attack_projectile.is_none()
@@ -895,24 +944,23 @@ fn style_for(champ: ChampionId) -> HeroStyle {
             idle_l_arm: -0.06, // Left hand relaxed at hip (classic gunslinger stance)
         },
         ChampionId::Pyra => HeroStyle {
-            hs: 0.96,
-            bw: 0.90,
-            // Classic OSRS Zamorak / Fire Wizard Robes
-            body: Color::rgb(154, 42, 32),
-            body_dark: Color::rgb(106, 26, 22),
-            trim: Color::rgb(224, 178, 56),
-            sleeve: Color::rgb(148, 38, 30),
-            cuff: Color::rgb(224, 178, 56),
-            leg: Color::rgb(92, 28, 24),
+            hs: 0.78, // Petite floating violet demon girl (shorter than Catch-o!)
+            bw: 0.84,
+            body: Color::rgb(142, 34, 44),       // Simple cute dark-crimson dress
+            body_dark: Color::rgb(44, 26, 36),   // Charcoal-plum dress shadow & ribbon
+            trim: Color::rgb(242, 232, 224),     // Cute cream collar & dress trim
+            sleeve: Color::rgb(142, 34, 44),     // Short dress sleeves
+            cuff: Color::rgb(186, 152, 212),     // Little bare violet forearms
+            leg: Color::rgb(46, 34, 42),         // Dark stockings
             knee: None,
-            boot: Color::rgb(78, 52, 34),
-            boot_cuff: Color::rgb(112, 74, 42),
-            skin: Color::rgb(214, 178, 144),
+            boot: Color::rgb(38, 24, 30),        // Cute dark Mary-Jane shoes
+            boot_cuff: Color::rgb(238, 228, 220), // Little white sock cuffs
+            skin: Color::rgb(186, 152, 212),     // Soft demonic lilac-violet skin
             pauldron: None,
-            skirt: SkirtStyle::LongRobe,
-            chest_detail: ChestDetail::GoldTrimV,
-            idle_r_arm: 0.24, // Holds tall Fire Battlestaff upright
-            idle_l_arm: -0.05,
+            skirt: SkirtStyle::MiniSkirt,
+            chest_detail: ChestDetail::None,
+            idle_r_arm: 0.24, // Floating ember orb in right hand
+            idle_l_arm: -0.06,
         },
         ChampionId::Rick => HeroStyle {
             hs: 1.02,
@@ -1249,6 +1297,61 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
             Vec3::new(0.024, 0.042 * hs, 0.062 * bw),
             st.trim,
         );
+    } else if champ == ChampionId::Pyra {
+        // Simple cute A-line dark-crimson dress + cream collar + adorable bunny backpack on her back!
+        tb.push_loft_solid(
+            &[
+                LoftRing { center: Vec3::new(0.01 * bw, 0.08 * hs, 0.0), rx: 0.145 * bw, rz: 0.195 * bw, color: st.body },
+                LoftRing { center: Vec3::new(0.02 * bw, 0.34 * hs, 0.0), rx: 0.155 * bw, rz: 0.215 * bw, color: st.body },
+                LoftRing { center: Vec3::new(0.015 * bw, 0.54 * hs, 0.0), rx: 0.145 * bw, rz: 0.220 * bw, color: st.body },
+                LoftRing { center: Vec3::new(0.008 * bw, 0.62 * hs, 0.0), rx: 0.115 * bw, rz: 0.170 * bw, color: st.trim },
+            ],
+            8,
+            0.0,
+            false,
+            true,
+        );
+        // Cute plush white/pastel-pink bunny backpack ("mochilita de conejo") on her back!
+        let bunny_col = Color::rgb(242, 234, 238);
+        let bunny_pink = Color::rgb(238, 146, 170);
+        let bp_m = Mat4::from_translation(Vec3::new(-0.20 * bw, 0.30 * hs, 0.0));
+        tb.push_loft_solid_transformed(
+            bp_m,
+            &[
+                LoftRing { center: Vec3::new(0.0, -0.14 * hs, 0.0), rx: 0.085 * bw, rz: 0.115 * bw, color: bunny_col },
+                LoftRing { center: Vec3::new(0.0, 0.0, 0.0), rx: 0.105 * bw, rz: 0.135 * bw, color: bunny_col },
+                LoftRing { center: Vec3::new(0.0, 0.13 * hs, 0.0), rx: 0.075 * bw, rz: 0.095 * bw, color: bunny_col },
+            ],
+            7,
+            0.0,
+            true,
+            true,
+        );
+        // Tiny pink bunny nose/ribbon button on backpack
+        tb.push_oriented_box_solid(
+            Mat4::from_translation(Vec3::new(-0.305 * bw, 0.32 * hs, 0.0)),
+            Vec3::new(0.014, 0.024 * hs, 0.032 * bw),
+            Vec3::new(0.014, 0.024 * hs, 0.032 * bw),
+            bunny_pink,
+        );
+        // Twin tall adorable bunny ears peeking up behind her shoulders!
+        for sign in [-1.0_f32, 1.0] {
+            let em = Mat4::from_translation(Vec3::new(-0.20 * bw, 0.44 * hs, sign * 0.068 * bw))
+                * Mat4::from_rotation_x(sign * -0.18)
+                * Mat4::from_rotation_z(0.16);
+            tb.push_loft_solid_transformed(
+                em,
+                &[
+                    LoftRing { center: Vec3::ZERO, rx: 0.032 * bw, rz: 0.036 * bw, color: bunny_col },
+                    LoftRing { center: Vec3::new(0.0, 0.14 * hs, 0.0), rx: 0.036 * bw, rz: 0.042 * bw, color: bunny_pink },
+                    LoftRing { center: Vec3::new(0.0, 0.25 * hs, 0.0), rx: 0.018 * bw, rz: 0.022 * bw, color: bunny_col },
+                ],
+                6,
+                0.0,
+                false,
+                true,
+            );
+        }
     } else {
         tb.push_loft_solid(
             &[
@@ -1525,21 +1628,50 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
             }
         }
         ChampionId::Pyra => {
-            // AUTHENTIC OSRS WIZARD HAT (wide flat brim + gold band + bent pointed tip!)
-            let hat_col = Color::rgb(154, 42, 32);
+            // Cute demon girl: dark obsidian-plum bob haircut ("carre") + thick bangs ("flequillo") shading eyes + twin little violet demon horns!
+            let hair = Color::rgb(36, 26, 36);
+            let horn_col = Color::rgb(138, 62, 188);
+            let horn_tip = Color::rgb(64, 26, 98);
+            // Smooth rounded bob haircut down to chin level
             hb.push_loft_solid(
                 &[
-                    LoftRing { center: Vec3::new(-0.01, 0.32 * hs, 0.0), rx: 0.33 * bw, rz: 0.33 * bw, color: hat_col },
-                    LoftRing { center: Vec3::new(-0.01, 0.35 * hs, 0.0), rx: 0.175 * bw, rz: 0.175 * bw, color: st.trim },
-                    LoftRing { center: Vec3::new(-0.01, 0.40 * hs, 0.0), rx: 0.165 * bw, rz: 0.165 * bw, color: hat_col },
-                    LoftRing { center: Vec3::new(-0.06, 0.62 * hs, 0.0), rx: 0.105 * bw, rz: 0.105 * bw, color: hat_col },
-                    LoftRing { center: Vec3::new(-0.20, 0.78 * hs, 0.0), rx: 0.02, rz: 0.02, color: hat_col },
+                    LoftRing { center: Vec3::new(-0.022 * bw, 0.08 * hs, 0.0), rx: 0.148 * bw, rz: 0.168 * bw, color: hair },
+                    LoftRing { center: Vec3::new(-0.018 * bw, 0.23 * hs, 0.0), rx: 0.156 * bw, rz: 0.168 * bw, color: hair },
+                    LoftRing { center: Vec3::new(-0.008 * bw, 0.36 * hs, 0.0), rx: 0.152 * bw, rz: 0.158 * bw, color: hair },
+                    LoftRing { center: Vec3::new(-0.005 * bw, 0.44 * hs, 0.0), rx: 0.108 * bw, rz: 0.112 * bw, color: hair },
                 ],
                 8,
                 0.0,
                 true,
-                false,
+                true,
             );
+            // Thick straight front bangs ("flequillo") resting right over her brow/eyes so eyes barely peek out!
+            let bangs_m = Mat4::from_translation(Vec3::new(0.126 * bw, 0.305 * hs, 0.0))
+                * Mat4::from_rotation_z(-0.08);
+            hb.push_oriented_box_solid(
+                bangs_m,
+                Vec3::new(0.028 * bw, 0.058 * hs, 0.128 * bw),
+                Vec3::new(0.022 * bw, 0.058 * hs, 0.118 * bw),
+                hair,
+            );
+            // Twin cute curved little demon horns sprouting from her head!
+            for sign in [-1.0_f32, 1.0] {
+                let hm = Mat4::from_translation(Vec3::new(0.025 * bw, 0.39 * hs, sign * 0.095 * bw))
+                    * Mat4::from_rotation_x(sign * -0.42)
+                    * Mat4::from_rotation_z(-0.22);
+                hb.push_loft_solid_transformed(
+                    hm,
+                    &[
+                        LoftRing { center: Vec3::ZERO, rx: 0.036 * bw, rz: 0.036 * bw, color: horn_col },
+                        LoftRing { center: Vec3::new(0.015 * bw, 0.095 * hs, 0.0), rx: 0.024 * bw, rz: 0.024 * bw, color: horn_col },
+                        LoftRing { center: Vec3::new(0.040 * bw, 0.175 * hs, 0.0), rx: 0.008 * bw, rz: 0.008 * bw, color: horn_tip },
+                    ],
+                    6,
+                    0.0,
+                    false,
+                    true,
+                );
+            }
         }
         ChampionId::Rick => {
             // AUTHENTIC AHRIM'S DEEP OPEN COWL (ref_ahrim.png):
@@ -1711,9 +1843,38 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
     hb.compute_osrs_normals(62.0);
 
     // =========================================================================
-    // 3. BACK ACCESSORY BONE (kept as bone 2 for future tails/back props; no generic team cape)
+    // 3. BACK ACCESSORY BONE (Bone 2: animated demon wings for Pyra, future tail for Sorora)
     // =========================================================================
-    let cb = MeshBuilder::with_capacity(0);
+    let mut cb = MeshBuilder::with_capacity(if champ == ChampionId::Pyra { 64 } else { 0 });
+    if champ == ChampionId::Pyra {
+        // Wide-set flapping little demon bat wings spreading OUTWARD along +-Z, clear of her bunny backpack!
+        let wing_dark = Color::rgb(52, 24, 68);
+        let wing_violet = Color::rgb(132, 58, 186);
+        for sign in [-1.0_f32, 1.0] {
+            // Note: Mat4::from_rotation_y(-FRAC_PI_2) maps local +X -> +Z so `sign` spreads cleanly outward!
+            let wm = Mat4::from_translation(Vec3::new(-0.04 * bw, -0.10 * hs, sign * 0.20 * bw))
+                * Mat4::from_rotation_y(sign * 0.24)
+                * Mat4::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+            let pts = [
+                Vec2::new(0.0, 0.08 * hs),
+                Vec2::new(sign * 0.52 * bw, 0.36 * hs),
+                Vec2::new(sign * 0.62 * bw, -0.04 * hs),
+                Vec2::new(sign * 0.38 * bw, -0.14 * hs),
+                Vec2::new(sign * 0.20 * bw, -0.22 * hs),
+                Vec2::new(0.0, -0.14 * hs),
+            ];
+            cb.push_beveled_plate(
+                wm,
+                &pts,
+                Vec2::new(sign * 0.26 * bw, 0.04 * hs),
+                0.024,
+                0.005,
+                wing_dark,
+                wing_violet,
+            );
+        }
+        cb.compute_osrs_normals(55.0);
+    }
 
     // =========================================================================
     // 4. AUTHENTIC LONG OSRS LEGS (diamond calves + sculpted knees + folded boots!)
@@ -1903,12 +2064,19 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
             add_guthan_warspear(&mut rab, right_hand);
         }
         ChampionId::Pyra => {
-            // Classic OSRS Fire Battlestaff held vertically with glowing orb & claws
-            add_osrs_staff(
-                &mut rab,
-                right_hand,
-                Color::rgb(98, 64, 36),
-                Color::rgb(232, 112, 32),
+            // Cute floating fiery ember wisp hovering above her right hand!
+            let om = Mat4::from_translation(right_hand + Vec3::new(0.10, 0.14, 0.0));
+            rab.push_loft_solid_transformed(
+                om,
+                &[
+                    LoftRing { center: Vec3::new(0.0, -0.09, 0.0), rx: 0.025, rz: 0.025, color: Color::rgb(232, 82, 28) },
+                    LoftRing { center: Vec3::new(0.0, 0.0, 0.0), rx: 0.095, rz: 0.095, color: Color::rgb(255, 148, 42) },
+                    LoftRing { center: Vec3::new(0.0, 0.08, 0.0), rx: 0.055, rz: 0.055, color: Color::rgb(255, 224, 96) },
+                    LoftRing { center: Vec3::new(0.0, 0.15, 0.0), rx: 0.015, rz: 0.015, color: Color::rgb(255, 242, 168) },
+                ],
+                6,
+                0.0,
+                true,
                 true,
             );
         }

@@ -2,6 +2,7 @@ pub mod berso;
 pub mod catcho;
 pub mod kitena;
 pub mod mongo;
+pub mod pyra;
 pub mod walldo;
 
 use crate::events::ProjectileVisual;
@@ -55,6 +56,7 @@ impl ChampionId {
             ChampionId::Catcho => &catcho::SPELLS,
             ChampionId::Kitena => &kitena::SPELLS,
             ChampionId::Berso => &berso::SPELLS,
+            ChampionId::Pyra => &pyra::SPELLS,
             _ => &PLACEHOLDER_SPELLS,
         }
     }
@@ -66,6 +68,7 @@ impl ChampionId {
             ChampionId::Catcho => "Chatarra Remachada",
             ChampionId::Kitena => "Tiro Escarchado",
             ChampionId::Berso => "Tambor de Seis",
+            ChampionId::Pyra => "Brasa Viva",
             _ => "Pasiva (Etapa 5)",
         }
     }
@@ -78,6 +81,7 @@ impl ChampionId {
                 | ChampionId::Catcho
                 | ChampionId::Kitena
                 | ChampionId::Berso
+                | ChampionId::Pyra
         )
     }
 }
@@ -169,6 +173,7 @@ pub fn execute_spell(
         ChampionId::Catcho => catcho::cast(world, caster, slot, target_pos, target_unit),
         ChampionId::Kitena => kitena::cast(world, caster, slot, target_pos, target_unit),
         ChampionId::Berso => berso::cast(world, caster, slot, target_pos, target_unit),
+        ChampionId::Pyra => pyra::cast(world, caster, slot, target_pos, target_unit),
         _ => {
             // Simple energy bolt fallback for Stage 5 champions so every key feels responsive
             if slot == SpellSlot::Q {
@@ -345,7 +350,7 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
     ChampionMeta {
         id: ChampionId::Pyra,
         name: "Pyra",
-        title: "Hija de la Brasa",
+        title: "Demonia de la Brasa",
         role: ChampionRole::BurstMage,
         weapon: WeaponStyle::FlameOrb,
         base_stats: BaseStats {
@@ -364,12 +369,12 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
             crit_chance: 0.0,
         },
         attack_projectile: Some((22.0, ProjectileVisual::FireBolt)),
-        radius: 0.56,
+        radius: 0.54,
         ghosted_passive: false,
-        height_scale: 0.96,
-        body_width: 0.90,
-        primary_rgb: [224, 88, 36],
-        accent_rgb: [255, 214, 76],
+        height_scale: 0.78,
+        body_width: 0.84,
+        primary_rgb: [154, 42, 48],
+        accent_rgb: [242, 112, 38],
     },
     ChampionMeta {
         id: ChampionId::Rick,

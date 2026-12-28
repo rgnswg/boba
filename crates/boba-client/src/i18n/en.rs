@@ -365,14 +365,30 @@ pub static EN: Locale = Locale {
         },
         // 5: Pyra
         ChampionLocale {
-            title: "Ember Sorceress",
+            title: "Little Ember Demon",
             passive_name: "Living Ember",
-            passive_desc: "Preview champion - full Q/W/E/R kit coming in Stage 5.",
+            passive_desc: "Spells apply Burning (4s). At 3 stacks, embers detonate for 95 + 55% AP magic AoE; combo order unlocks spell bonuses.",
             spells: [
-                SpellLocale { name: "Fireball", short_desc: "Preview energy bolt.", detail_desc: "70 + 50% AD magic damage (preview)." },
-                SpellLocale { name: "Flame Ring", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
-                SpellLocale { name: "Blaze Step", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
-                SpellLocale { name: "Meteor", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
+                SpellLocale {
+                    name: "Ignition Bolt",
+                    short_desc: "Launch a fast fireball. Stuns the target if they are already Burning.",
+                    detail_desc: "11.5m line. 75 + 65% AP magic damage. If target is Burning, Stuns for 1.35s.",
+                },
+                SpellLocale {
+                    name: "Cinder Pillar",
+                    short_desc: "Erupt a delayed flame pillar. Burning targets take +25% damage and are Slowed.",
+                    detail_desc: "2.8m radius. 90 + 75% AP magic damage (+25% dmg & 30% Slow if Burning).",
+                },
+                SpellLocale {
+                    name: "Fan the Flames",
+                    short_desc: "Ignite an enemy champion, spreading fire nearby (doubled 5.0m radius if Burning).",
+                    detail_desc: "65 + 55% AP magic damage + spreads Burning in 2.6m (5.0m if target is Burning).",
+                },
+                SpellLocale {
+                    name: "Pyroclasm Bounce",
+                    short_desc: "Launch a fiery sphere that bounces up to 5 times between enemies (or off Pyra in 1v1!).",
+                    detail_desc: "145 + 55% AP magic damage per hit + applies Burning across up to 5 bounces.",
+                },
             ],
         },
         // 6: Rick

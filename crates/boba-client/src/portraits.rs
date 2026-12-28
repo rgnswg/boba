@@ -56,8 +56,9 @@ impl PortraitLibrary {
         for champ in ChampionId::ALL {
             let meta = champ.meta();
             let hs = meta.height_scale;
-            // Tight 3/4 bust portrait framing face, helm, and upper shoulders cleanly!
-            let target_y = 1.62 * hs;
+            // Tight 3/4 bust portrait framing face, helm, and upper shoulders cleanly (accounts for Pyra's hover!)
+            let float_offset = if champ == ChampionId::Pyra { 0.34 } else { 0.0 };
+            let target_y = 1.62 * hs + float_offset;
             let cam = Camera3D {
                 position: Vector3::new(1.58, target_y + 0.08, 0.56),
                 target: Vector3::new(0.0, target_y, 0.0),

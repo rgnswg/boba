@@ -1191,3 +1191,48 @@
             "Berso R should recoil him backward"
         );
     }
+
+    #[test]
+    fn pyra_full_combo_e_q_stun_w_detonate_r_bounce() {
+        let mut world = World::new(GameMap::aram_bridge());
+        let pyra = world.spawn_champion(ChampionId::Pyra, Team::Blue, Vec2::new(-3.0, 0.0));
+        let e1 = world.spawn_champion(ChampionId::Walldo, Team::Red, Vec2::new(1.5, 0.0));
+        let e2 = world.spawn_champion(ChampionId::Kitena, Team::Red, Vec2::new(3.5, 0.5));
+
+        // E applies PyraBurn (1 stack)
+        assert!(world.order_cast_spell(pyra, SpellSlot::E, world.units[e1].pos, Some(e1)));
+        for _ in 0..10 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[e1].buffs.has(BuffKind::PyraBurn));
+
+        // Q on Burning target Stuns for 1.35s and adds 2nd PyraBurn stack!
+        assert!(world.order_cast_spell(pyra, SpellSlot::Q, world.units[e1].pos, None));
+        for _ in 0..25 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[e1].status.contains(StatusFlags::STUNNED));
+
+        // W on Burning target triggers +25% bonus dmg, Slow, AND 3-stack Passive Detonation!
+        let hp_before_w = world.units[e1].hp;
+        assert!(world.order_cast_spell(pyra, SpellSlot::W, world.units[e1].pos, None));
+        for _ in 0..45 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[e1].status.contains(StatusFlags::SLOWED));
+        assert!(
+            world.units[e1].hp < hp_before_w - 130.0,
+            "Pyra W + 3-stack Living Ember detonation should chunk hard"
+        );
+
+        // R Pyroclasm bounces from e1 to e2!
+        let e2_hp_before = world.units[e2].hp;
+        assert!(world.order_cast_spell(pyra, SpellSlot::R, world.units[e1].pos, Some(e1)));
+        for _ in 0..55 {
+            world.step(FIXED_DT);
+        }
+        assert!(
+            world.units[e2].hp < e2_hp_before - 80.0,
+            "Pyra R should bounce to nearby enemy e2"
+        );
+    }

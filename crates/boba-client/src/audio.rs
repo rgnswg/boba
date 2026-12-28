@@ -73,10 +73,12 @@ pub enum SfxId {
     PlayerDeath = 41,
     PlayerRespawn = 42,
     RevolverShot = 43,
+    SpellFireball = 44,
+    SpellFlameBurst = 45,
 }
 
 impl SfxId {
-    const COUNT: usize = 44;
+    const COUNT: usize = 46;
 
     const ALL: [SfxId; Self::COUNT] = [
         SfxId::UiClick,
@@ -123,6 +125,8 @@ impl SfxId {
         SfxId::PlayerDeath,
         SfxId::PlayerRespawn,
         SfxId::RevolverShot,
+        SfxId::SpellFireball,
+        SfxId::SpellFlameBurst,
     ];
 
     fn alias_count(self) -> usize {
@@ -133,6 +137,7 @@ impl SfxId {
             | SfxId::HitMagic
             | SfxId::BowRelease
             | SfxId::RevolverShot
+            | SfxId::SpellFireball
             | SfxId::TurretFire
             | SfxId::MinionHit => 5,
             SfxId::UiClick
@@ -660,6 +665,7 @@ impl AudioEngine {
                         ZoneVisual::StaticBurst => SfxId::SpellTempest,
                         ZoneVisual::PowderBlast => SfxId::SpellSeismicSlam,
                         ZoneVisual::SmokeCloud => SfxId::SpellSnareNet,
+                        ZoneVisual::FlamePillar => SfxId::SpellFlameBurst,
                     };
                     self.play_world(id, pos, cam_center, 0.66, 1.0);
                 }
@@ -761,10 +767,14 @@ impl AudioEngine {
                 ProjectileVisual::HeavyShell => {
                     self.play_world(SfxId::RevolverShot, pos, cam_center, 0.88, 0.66);
                 }
-                ProjectileVisual::FireBolt
-                | ProjectileVisual::StormOrb
-                | ProjectileVisual::SunBolt => {
+                ProjectileVisual::FireBolt => {
+                    self.play_world(SfxId::SpellFireball, pos, cam_center, 0.62, 1.0);
+                }
+                ProjectileVisual::StormOrb | ProjectileVisual::SunBolt => {
                     self.play_world(SfxId::SpellWhoosh, pos, cam_center, 0.48, 1.15);
+                }
+                ProjectileVisual::Pyroclasm => {
+                    self.play_world(SfxId::SpellFlameBurst, pos, cam_center, 0.80, 1.14);
                 }
             }
         }
@@ -1340,6 +1350,8 @@ fn synthesize_sfx(id: SfxId) -> Vec<i16> {
         SfxId::PlayerDeath => synth_player_death(),
         SfxId::PlayerRespawn => synth_player_respawn(),
         SfxId::RevolverShot => synth_revolver_shot(&mut rng),
+        SfxId::SpellFireball => synth_fire_whoosh(&mut rng),
+        SfxId::SpellFlameBurst => synth_flame_burst(&mut rng),
     }
 }
 
@@ -1516,6 +1528,62 @@ fn synth_heavy_thump(
         let body = (phase.sin() * 1.25).tanh() * (-t * 20.0).exp();
         let crunch = lp.process(rng.bipolar()) * (-t * 36.0).exp() * grit;
         buf[i] = body + crunch;
+    }
+    finalize_pcm(&buf, 0.68)
+}
+
+/// Roaring fireball whoosh (warm low-mid flame body + crackling ember pops, Pyra AA/Q).
+fn synth_fire_whoosh(rng: &mut Rng) -> Vec<i16> {
+    let dur = 0.20;
+    let n = (dur * SR_F) as usize;
+    let mut buf = vec![0.0f32; n];
+    let mut lp_roar = Biquad::lowpass(620.0, 0.95);
+    let mut bp_crackle = Biquad::bandpass(2400.0, 2.2);
+    let mut lp_out = Biquad::lowpass(3600.0, 0.78);
+    let mut phase = 0.0f32;
+    for i in 0..n {
+        let t = i as f32 / SR_F;
+        let u = i as f32 / n as f32;
+        let noise = rng.bipolar();
+        // Warm swelling flame roar (fwoosh!)
+        let roar_env = smooth_env(u, 0.14, 0.72);
+        let roar = (lp_roar.process(noise) * 1.8).tanh() * roar_env * 0.85;
+        // Subtle sub-ignition puff
+        let f = 78.0 + 115.0 * (-t * 24.0).exp();
+        phase += TAU * f / SR_F;
+        let puff = phase.sin() * (-t * 26.0).exp() * 0.38;
+        // Sparse hot ember crackles
+        let c = (-((t - 0.03) * 120.0).powi(2)).exp()
+            + (-((t - 0.085) * 135.0).powi(2)).exp() * 0.8
+            + (-((t - 0.14) * 110.0).powi(2)).exp() * 0.6;
+        let crackle = bp_crackle.process(noise) * c * 0.65;
+        buf[i] = lp_out.process(roar + puff + crackle);
+    }
+    finalize_pcm(&buf, 0.58)
+}
+
+/// Deep furnace flame pillar / pyroclasm eruption (heavy *FWOOMPH* + roaring blaze + hot sizzle, Pyra W/E/R).
+fn synth_flame_burst(rng: &mut Rng) -> Vec<i16> {
+    let dur = 0.34;
+    let n = (dur * SR_F) as usize;
+    let mut buf = vec![0.0f32; n];
+    let mut lp_roar = Biquad::lowpass(540.0, 1.05);
+    let mut bp_blaze = Biquad::bandpass(1150.0, 1.1);
+    let mut bp_sizzle = Biquad::bandpass(3200.0, 2.0);
+    let mut lp_out = Biquad::lowpass(4200.0, 0.78);
+    let mut phase = 0.0f32;
+    for i in 0..n {
+        let t = i as f32 / SR_F;
+        let u = i as f32 / n as f32;
+        let noise = rng.bipolar();
+        let f = 48.0 + 125.0 * (-t * 16.0).exp();
+        phase += TAU * f / SR_F;
+        let boom = (phase.sin() * 1.45).tanh() * (-t * 11.0).exp() * 0.62;
+        let env = smooth_env(u, 0.08, 0.78);
+        let roar = (lp_roar.process(noise) * 2.0).tanh() * env * 0.88;
+        let blaze = bp_blaze.process(noise) * (-t * 9.5).exp() * 0.55;
+        let sizzle = bp_sizzle.process(noise) * (-t * 16.0).exp() * 0.38;
+        buf[i] = lp_out.process(boom + roar + blaze + sizzle);
     }
     finalize_pcm(&buf, 0.68)
 }

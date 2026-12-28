@@ -770,6 +770,108 @@ impl World {
                     Some(target),
                 );
             }
+            ProjectileEffect::PyraIgnitionBolt {
+                damage,
+                stun_duration,
+            } => {
+                let was_burning = crate::champions::pyra::apply_ember_and_check_combo(
+                    self, owner, target,
+                );
+                self.queue_damage(DamageRequest {
+                    source: owner,
+                    target,
+                    raw_amount: damage,
+                    dmg_type: DamageType::Magic,
+                    is_basic_attack: false,
+                    is_crit: false,
+                });
+                if was_burning {
+                    self.apply_cc_or_buff(
+                        target,
+                        BuffKind::Stun,
+                        Some(owner),
+                        stun_duration,
+                        1,
+                        1,
+                        0.0,
+                    );
+                }
+            }
+            ProjectileEffect::PyraPyroclasm {
+                damage,
+                bounces_left,
+            } => {
+                let owner_team = self.units.get(owner).map_or(Team::Neutral, |u| u.team);
+                // If it bounced off Pyra herself in a 1v1, don't damage Pyra — just launch it back at an enemy!
+                if target != owner {
+                    crate::champions::pyra::apply_ember_and_check_combo(self, owner, target);
+                    self.queue_damage(DamageRequest {
+                        source: owner,
+                        target,
+                        raw_amount: damage,
+                        dmg_type: DamageType::Magic,
+                        is_basic_attack: false,
+                        is_crit: false,
+                    });
+                    self.events.push(SimEvent::ImpactBurst {
+                        pos: hit_pos,
+                        radius: 1.65,
+                        visual: ZoneVisual::FlamePillar,
+                    });
+                }
+                if bounces_left > 0 {
+                    let bounce_r = 5.8;
+                    let enemies = self.query_enemies_in_radius(hit_pos, bounce_r, owner_team);
+                    // Prefer nearest other enemy champion, then other enemy unit, then Pyra herself (1v1 bounce!)
+                    let mut next_target: Option<UnitId> = enemies
+                        .iter()
+                        .copied()
+                        .filter(|&eid| {
+                            eid != target
+                                && self.units.get(eid).is_some_and(|e| e.kind.is_champion())
+                        })
+                        .min_by(|&a, &b| {
+                            self.units[a]
+                                .pos
+                                .distance_squared(hit_pos)
+                                .total_cmp(&self.units[b].pos.distance_squared(hit_pos))
+                        });
+                    if next_target.is_none() {
+                        next_target = enemies
+                            .iter()
+                            .copied()
+                            .filter(|&eid| eid != target)
+                            .min_by(|&a, &b| {
+                                self.units[a]
+                                    .pos
+                                    .distance_squared(hit_pos)
+                                    .total_cmp(&self.units[b].pos.distance_squared(hit_pos))
+                            });
+                    }
+                    if next_target.is_none()
+                        && target != owner
+                        && self
+                            .units
+                            .get(owner)
+                            .is_some_and(|c| c.alive && c.pos.distance(hit_pos) <= bounce_r)
+                    {
+                        next_target = Some(owner);
+                    }
+                    if let Some(nt) = next_target {
+                        self.spawn_homing_projectile(
+                            owner,
+                            nt,
+                            hit_pos,
+                            19.0,
+                            ProjectileVisual::Pyroclasm,
+                            ProjectileEffect::PyraPyroclasm {
+                                damage,
+                                bounces_left: bounces_left - 1,
+                            },
+                        );
+                    }
+                }
+            }
             ProjectileEffect::GenericSpell { damage, dmg_type } => {
                 self.queue_damage(DamageRequest {
                     source: owner,
@@ -880,6 +982,36 @@ impl World {
                         pos,
                         radius,
                         visual: ZoneVisual::SmokeCloud,
+                    });
+                }
+                ZoneEffect::PyraCinderPillar {
+                    owner,
+                    team,
+                    damage,
+                } => {
+                    let victims = self.query_enemies_in_radius(pos, radius, team);
+                    for vid in victims {
+                        let was_burning = crate::champions::pyra::apply_ember_and_check_combo(
+                            self, owner, vid,
+                        );
+                        let final_dmg = if was_burning { damage * 1.25 } else { damage };
+                        self.queue_damage(DamageRequest {
+                            source: owner,
+                            target: vid,
+                            raw_amount: final_dmg,
+                            dmg_type: DamageType::Magic,
+                            is_basic_attack: false,
+                            is_crit: false,
+                        });
+                        if was_burning && self.units.get(vid).is_some_and(|e| !e.kind.is_structure())
+                        {
+                            self.apply_cc_or_buff(vid, BuffKind::Slow, Some(owner), 2.0, 1, 1, 0.30);
+                        }
+                    }
+                    self.events.push(SimEvent::ImpactBurst {
+                        pos,
+                        radius,
+                        visual: ZoneVisual::FlamePillar,
                     });
                 }
                 ZoneEffect::VisualOnly => {}

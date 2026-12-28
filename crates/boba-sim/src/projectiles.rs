@@ -63,6 +63,14 @@ pub enum ProjectileEffect {
         cone_range: f32,
         dir: Vec2,
     },
+    PyraIgnitionBolt {
+        damage: f32,
+        stun_duration: f32,
+    },
+    PyraPyroclasm {
+        damage: f32,
+        bounces_left: u8,
+    },
     GenericSpell {
         damage: f32,
         dmg_type: DamageType,

@@ -365,14 +365,30 @@ pub static ES: Locale = Locale {
         },
         // 5: Pyra
         ChampionLocale {
-            title: "Hechicera de la Brasa",
+            title: "Demonia de la Brasa",
             passive_name: "Brasa Viva",
-            passive_desc: "Campeón en vista previa - kit completo Q/W/E/R en Etapa 5.",
+            passive_desc: "Las habilidades aplican Encendido (4s). A 3 cargas detona en área (95 + 55% AP); el orden del combo desbloquea efectos bonus.",
             spells: [
-                SpellLocale { name: "Bola de Fuego", short_desc: "Proyectil de vista previa.", detail_desc: "70 + 50% AD daño mágico (vista previa)." },
-                SpellLocale { name: "Anillo Ígneo", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
-                SpellLocale { name: "Paso Ardiente", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
-                SpellLocale { name: "Meteoro", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
+                SpellLocale {
+                    name: "Lanza Ígnea",
+                    short_desc: "Bola de fuego en línea. Si el objetivo ya está Encendido, lo Aturde.",
+                    detail_desc: "11.5m línea. 75 + 65% AP daño mágico. Si está Encendido, Aturde 1.35s.",
+                },
+                SpellLocale {
+                    name: "Pilar de Ceniza",
+                    short_desc: "Columna de fuego con retardo. Enemigos Encendidos reciben +25% daño y Slow.",
+                    detail_desc: "Radio 2.8m. 90 + 75% AP daño mágico (+25% daño y 30% Slow si está Encendido).",
+                },
+                SpellLocale {
+                    name: "Avivar",
+                    short_desc: "Enciende a un campeón enemigo y propaga el fuego (radio doble de 5.0m si ya arde).",
+                    detail_desc: "65 + 55% AP daño mágico y propaga Encendido en 2.6m (5.0m si ya está Encendido).",
+                },
+                SpellLocale {
+                    name: "Esfera Incandescente",
+                    short_desc: "Esfera de fuego que rebota hasta 5 veces entre enemigos (o contra Pyra en 1v1).",
+                    detail_desc: "145 + 55% AP daño mágico por golpe y aplica Encendido hasta 5 rebotes.",
+                },
             ],
         },
         // 6: Rick

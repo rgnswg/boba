@@ -66,6 +66,10 @@ impl ProjectileMeshes {
             ProjectileVisual::RustHook => (self.rust_hook, [1.0, 1.0, 1.0, 1.0], false, 0.0, 0.0, Vec3::splat(1.0)),
             ProjectileVisual::PowderShell => (self.bullet, [1.0, 0.58, 0.18, 1.0], true, 0.0, 0.0, Vec3::new(1.75, 1.45, 1.45)),
             ProjectileVisual::HeavyShell => (self.bullet, [1.0, 0.42, 0.14, 1.0], true, 0.0, 0.0, Vec3::new(2.55, 2.25, 2.25)),
+            ProjectileVisual::Pyroclasm => {
+                let pulse = 1.0 + (time * 16.0).sin() * 0.10;
+                (self.orb, [1.0, 0.36, 0.12, 1.0], true, 0.0, time * 11.0, Vec3::new(1.85 * pulse, 1.55, 1.55))
+            }
         };
 
         shader.set_pass_mode(if emissive { PASS_FLAME } else { PASS_NORMAL });
@@ -743,6 +747,7 @@ impl CombatVfx {
                 ZoneVisual::StaticBurst => Color::rgba(232, 186, 82, alpha),
                 ZoneVisual::PowderBlast => Color::rgba(248, 142, 48, alpha),
                 ZoneVisual::SmokeCloud => Color::rgba(148, 138, 126, alpha),
+                ZoneVisual::FlamePillar => Color::rgba(255, 108, 34, alpha),
             };
             draw_ground_ring(b.pos, 0.08, (r - 0.35).max(0.05), r, col);
             draw_ground_disc(b.pos, 0.07, r, Color::rgba(col.r, col.g, col.b, alpha / 4));
@@ -869,6 +874,7 @@ pub fn draw_ground_zone(pos: Vec2, radius: f32, progress: f32, visual: ZoneVisua
         ZoneVisual::StaticBurst => Color::rgba(232, 178, 74, 175),
         ZoneVisual::PowderBlast => Color::rgba(248, 134, 42, 185),
         ZoneVisual::SmokeCloud => Color::rgba(136, 126, 114, 175),
+        ZoneVisual::FlamePillar => Color::rgba(255, 98, 28, 195),
     };
     draw_ground_ring(pos, 0.06, radius - 0.14, radius, base_col);
     draw_ground_disc(

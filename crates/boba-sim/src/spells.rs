@@ -184,4 +184,9 @@ pub enum ZoneEffect {
         slow: f32,
         silence_dur: f32,
     },
+    PyraCinderPillar {
+        owner: UnitId,
+        team: Team,
+        damage: f32,
+    },
 }

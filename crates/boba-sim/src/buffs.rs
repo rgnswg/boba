@@ -167,6 +167,9 @@ pub enum BuffKind {
     // Berso
     BersoCylinder,       // Passive stacks (0..5); 6th shot is a guaranteed Crit + bonus physical damage
     BersoGrit,           // E: Stacking +18 Armor / +12 MR per stack (up to 3)
+
+    // Pyra
+    PyraBurn,            // Passive: Living Ember (stacks 1..3; at 3 stacks detonates AoE burst!)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -377,6 +380,7 @@ impl BuffContainer {
                     mods.flat_armor += b.value * s;
                     mods.flat_mr += (b.value * 0.67) * s;
                 }
+                BuffKind::PyraBurn => {}
             }
         }
 

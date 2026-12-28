@@ -1,32 +1,34 @@
 # BOBA Champion Roster (`docs/champions/ROSTER.md`)
 
 Mapa general de los 10 campeones presentes en `crates/boba-sim/src/champions/mod.rs` y `crates/boba-client/src/rig.rs`.
-Copia `_TEMPLATE.md` para crear campeones nuevos o edita directamente cualquiera de las fichas `04` a `10` para disenar sus kits.
+BOBA abraza un tono **meta / satirico (sin cringe)** que combina la silueta OSRS-HD con arquetipos clasicos de MOBA reinterpretados con personalidad propia.
+
+> Nota de migracion: los archivos `02`..`10` mantienen temporalmente sus nombres de archivo originales hasta que se renombren los identificadores `ChampionId` en Rust.
 
 ---
 
 ## Matriz del Roster
 
-| # | Archivo | Campeon | Titulo (ES / EN) | Rol | Estilo / Arma | Recurso | Estado |
+| # | Archivo | Nombre (Nuevo / ID actual) | Concepto / Fantasia | Rol | Arma / Rango | Recurso | Estado |
 |---|---|---|---|---|---|---|---|
-| 01 | `01-mongo.md` | **Mongo** | Monje del Puente / Monk of the Bridge | Fighter | Melee (`1.15m`) / `MonkStaff` | Energia (`200`) | Implementado (`P+QWER`) |
-| 02 | `02-valkor.md` | **Valkor** | Bastion Acorazado / Ironclad Bastion | Tank | Melee (`1.10m`) / `WarhammerShield` | Mana (`340`) | Implementado (`P+QWER`) |
-| 03 | `03-sylva.md` | **Sylva** | Guardabosques Glacial / Frostwood Ranger | Marksman | Ranged (`8.60m`) / `FrostBow` | Mana (`320`) | Implementado (`P+QWER`) |
-| 04 | `04-krag.md` | **Krag** | El Ganchero / The Butcher Hook | Catcher | Melee (`1.25m`) / `CleaverHook` | Mana (`320`) | Esqueleto (Rig + Stats) |
-| 05 | `05-flint.md` | **Flint** | Artillero de Polvora / Powder Gunner | Marksman | Ranged (`7.80m`) / `TwinPistols` | Mana (`340`) | Esqueleto (Rig + Stats) |
-| 06 | `06-pyra.md` | **Pyra** | Hija de la Brasa / Ember Daughter | BurstMage | Ranged (`8.20m`) / `FlameOrb` | Mana (`440`) | Esqueleto (Rig + Stats) |
-| 07 | `07-zephyr.md` | **Zephyr** | Arcanista de Tormenta / Storm Arcanist | ControlMage | Ranged (`8.20m`) / `StormStaff` | Mana (`460`) | Esqueleto (Rig + Stats) |
-| 08 | `08-nyx.md` | **Nyx** | Sombra Carmesi / Crimson Shade | Assassin | Melee (`1.00m`) / `TwinDaggers` | Energia (`200`) | Esqueleto (Rig + Stats) |
-| 09 | `09-solara.md` | **Solara** | Cleriga Solar / Sun Cleric | Support | Ranged (`8.00m`) / `SunScepter` | Mana (`450`) | Esqueleto (Rig + Stats) |
-| 10 | `10-vexar.md` | **Vexar** | Senor de la Cripta / Crypt Lord | Juggernaut | Melee (`1.40m`) / `CryptMace` | Sin Mana (`0`) | Esqueleto (Rig + Stats) |
+| 01 | `01-mongo.md` | **Mongo** (`Mongo`) | Monje del Puente | Fighter | Melee (`1.15m`) / `MonkStaff` | Energia (`200`) | Implementado (`P+QWER`) |
+| 02 | `02-valkor.md` | **Walldo** (`Valkor`) | Guerrero grandote musculoso / rey del bodyblock (`W`) | Tank | Melee (`1.10m`) / `WarhammerShield` | Mana (`340`) | Implementado (Rework visual + W pendiente) |
+| 03 | `03-sylva.md` | **Kitena** (`Sylva`) | Arquera clasica de fantasia sensual, especialista en kiteo | Marksman | Ranged (`8.60m`) / `FrostBow` | Mana (`320`) | Implementado (Rework visual + nombre pendiente) |
+| 04 | `04-krag.md` | **Catch-o** (`Krag`) | Automaton/robotico rustico de gancho + cebo taunt | Catcher | Melee (`1.25m`) / `CleaverHook` | Mana (`320`) | En Diseno (Rig + Stats) |
+| 05 | `05-flint.md` | **Berso** (`Flint`) | Cowboy estilo Clint Eastwood con revolver, rango medio tipo Graves | Marksman | Ranged (`7.00-7.80m`) / Revolver | Mana (`340`) | En Diseno (Rig + Stats) |
+| 06 | `06-pyra.md` | **Pyra** (`Pyra`) | Hechicera sexy de fuego con combos por orden (vuelta original sobre Brand) | BurstMage | Ranged (`8.20m`) / `FlameOrb` | Mana (`440`) | En Diseno (Rig + Stats) |
+| 07 | `07-zephyr.md` | **Rick** (`Zephyr`) | Mago clasico Merlín/Gandalf, escalado infinito (sombrero crece!) + ulti con confetis | ControlMage | Ranged (`8.20m`) / Cetro Azul | Mana (`460`) | En Diseno (Rig + Stats) |
+| 08 | `08-nyx.md` | **Jester** (`Nyx`) | Arlequin asesino tipo Shaco con mecanica de *bait* en vez de cajas | Assassin | Melee (`1.00m`) / `TwinDaggers` | Energia (`200`) | En Diseno (Rig + Stats) |
+| 09 | `09-solara.md` | **Sorora** (`Solara`) | Support enchanter kemonomimi gatuno tipo Soraka (curas + silencio/root) | Support | Ranged (`8.00m`) / Cetro | Mana (`450`) | En Diseno (Rig + Stats) |
+| 10 | `10-vexar.md` | **Pat'hovic** (`Vexar`) | Coloso musculoso con casco de verdugo (chase + W gap-closer CC + E -AS + R aguante) | Juggernaut / Tank | Melee (`1.40m`) / `CryptMace` | Sin Mana (`0`) | En Diseno (Rig + Stats) |
 
 ---
 
 ## Triangulo de Sinergias Actual (3v3 ARAM)
 
-1. **Valkor + Mongo (Dive / Ancla)**: Valkor entra con `R (Salto Sismico)` y absorbe el foco con `W` + escudo pasivo; Mongo salta gratis sobre Valkor con `W (Salvaguarda)` dando escudo a ambos y asegura `Q1` / `R (Wall-Slam)` a quemarropa.
-2. **Valkor + Sylva (Front-to-Back / Wombo)**: El cuerpo ancho de Valkor (`0.74m`) bloquea proyectiles por Sylva; `Valkor R (1.0s Airborne)` encadena con `Sylva R (hasta 2.4s Stun)` y `W (Escarcha)` para activar el `+15%` de dano pasivo.
-3. **Mongo + Sylva (Pick / Peel Mutuo)**: `Sylva R` o `E (Root)` desde lejos regala `Mongo Q1` garantizado; en defensa, Mongo puede usar `W` hacia Sylva para darle escudo y patear con `R` al diver que se le tire encima.
+1. **Walldo + Mongo (Dive / Ancla)**: Walldo entra con `R (Salto Sismico)` y bloquea el paso con su espalda y `W`; Mongo salta gratis sobre Walldo con `W (Salvaguarda)` dando escudo a ambos y asegura `Q1` / `R (Wall-Slam)` a quemarropa.
+2. **Walldo + Kitena (Front-to-Back / Wombo)**: La espalda ancha de Walldo (`0.74m+` con `W`) bloquea proyectiles por Kitena; `Walldo R (1.0s Airborne)` encadena con `Kitena R (hasta 2.4s Stun)` y `W (Escarcha)` para activar el `+15%` de dano pasivo.
+3. **Mongo + Kitena (Pick / Peel Mutuo)**: `Kitena R` o `E (Root)` desde lejos regala `Mongo Q1` garantizado; en defensa, Mongo puede usar `W` hacia Kitena para darle escudo y patear con `R` al diver que se le tire encima.
 
 ---
 
@@ -36,4 +38,4 @@ Copia `_TEMPLATE.md` para crear campeones nuevos o edita directamente cualquiera
 2. Implementa `crates/boba-sim/src/champions/<nombre>.rs` (`SPELLS`, `cast`, pasiva y arribos de `ForcedMove` / `ProjectileEffect` si aplica).
 3. Registra textos localizados EN/ES en `crates/boba-client/src/i18n/en.rs` y `es.rs`.
 4. Ajusta su `VoiceProfile` y SFX en `crates/boba-client/src/audio.rs`.
-5. Agrega tests deterministas en `crates/boba-sim/src/world.rs` verificando combos, recasts, CC y reglas de colision.
+5. Agrega tests deterministas en `crates/boba-sim/src/world/tests.rs` verificando combos, recasts, CC y reglas de colision.

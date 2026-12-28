@@ -1,17 +1,17 @@
-# Sylva -- Frostwood Ranger / Guardabosques Glacial
+# Kitena (ex-Sylva) -- Frostwood Ranger / Reina del Kiteo
 
-- **ID / Estado**: `ChampionId::Sylva` (`3`) | `Implementado (Kit Completo)`
-- **Rol Principal / Secundario**: `Marksman` / `Utility Carry`
+- **ID / Estado**: `ChampionId::Sylva` -> renombrar a `Kitena` (`3`) | `Implementado (Kit Completo; rework visual/nombre pendiente)`
+- **Rol Principal / Secundario**: `Marksman` / `Kiting Carry`
 - **Recurso**: `Mana` (`320` max)
 - **Estilo de Ataque**: `Ranged` (`8.60m`, proyectil `FrostArrow` vel `26.0`) -- Arma: `FrostBow`
 - **Dificultad**: `Media - Alta`
 
 ---
 
-## 1. Fantasia, Tono OSRS y Silueta Visual
-- **Fantasia en 1 frase**: Arquera de precision que controla el ritmo del puente ralentizando a toda la vanguardia enemiga y cazando objetivos desde media pantalla con una flecha cristalina gigante.
-- **Guino / Parodia OSRS**: Ranger veterana con arco magico imbueado y capa azul que farmeo demasiados gigantes de hielo antes de bajar al puente.
-- **Silueta y Paleta**: `height_scale: 0.98`, `body_width: 0.90`, azul glacial (`[64, 152, 212]`) con acentos hielo (`[215, 240, 255]`) y arco curvo.
+## 1. Fantasia, Tono Meta/OSRS y Silueta Visual
+- **Fantasia en 1 frase**: Clasica arquera femenina sensual de la fantasia cuya razon de existir es kitearte eternamente hacia atras mientras nunca logras tocarla.
+- **Guino / Tono Meta**: Nombre en honor al verbo *kitear* — arquetipo clasico de heroina estilizada de RPG/MOBA con arco, llevada al estilo low-poly OSRS-HD con silueta femenina marcada.
+- **Silueta y Paleta**: `height_scale: 0.98`, `body_width: 0.86` (silueta femenina estilizada y atletica), azul glacial (`[64, 152, 212]`) con acentos claros (`[215, 240, 255]`) y arco curvo elegante.
 - **Voz Generativa (Murmullo)**: Registro alto, corto y aireado (`F0 = 238 Hz`, `"hm"`, `"hya!"`).
 
 ---

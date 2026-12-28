@@ -46,31 +46,35 @@ impl ProjectileMeshes {
         shader: &WorldShader,
         mat: Material,
     ) {
-        let (mesh, tint, emissive, spin, scale) = match visual {
-            ProjectileVisual::Arrow => (self.arrow, [1.0, 1.0, 1.0, 1.0], false, 0.0, 1.0),
-            ProjectileVisual::FrostArrow => (self.frost_arrow, [1.0, 1.0, 1.0, 1.0], true, 0.0, 1.0),
-            ProjectileVisual::CrystalArrow => (self.crystal_arrow, [0.95, 1.0, 1.1, 1.0], true, 0.0, 1.0),
-            ProjectileVisual::MongoWave => (self.mongo_wave, [1.0, 0.92, 0.62, 1.0], true, time * 14.0, 1.0),
-            ProjectileVisual::SylvaNet => (self.sylva_net, [0.85, 0.95, 1.0, 1.0], false, 0.0, 1.0),
-            ProjectileVisual::FireBolt => (self.orb, [1.0, 0.56, 0.20, 1.0], true, time * 6.0, 1.0),
-            ProjectileVisual::StormOrb => (self.orb, [0.52, 0.84, 1.0, 1.0], true, time * 8.0, 1.0),
-            ProjectileVisual::SunBolt => (self.orb, [1.0, 0.92, 0.48, 1.0], true, time * 6.0, 1.0),
-            ProjectileVisual::Bullet => (self.bullet, [1.0, 0.88, 0.42, 1.0], true, 0.0, 1.0),
-            ProjectileVisual::TurretShot => (self.orb, [1.0, 0.42, 0.18, 1.0], true, time * 10.0, 1.85),
-            ProjectileVisual::MinionBolt => (self.orb, [0.85, 0.92, 1.0, 1.0], true, time * 8.0, 0.62),
+        let (mesh, tint, emissive, yaw_spin, roll_spin, scale) = match visual {
+            ProjectileVisual::Arrow => (self.arrow, [1.0, 1.0, 1.0, 1.0], false, 0.0, 0.0, Vec3::splat(1.0)),
+            ProjectileVisual::FrostArrow => (self.frost_arrow, [1.0, 1.0, 1.0, 1.0], true, 0.0, 0.0, Vec3::splat(1.0)),
+            ProjectileVisual::CrystalArrow => (self.crystal_arrow, [0.95, 1.0, 1.1, 1.0], true, 0.0, 0.0, Vec3::splat(1.0)),
+            ProjectileVisual::MongoWave => (self.mongo_wave, [1.0, 0.92, 0.62, 1.0], true, time * 14.0, 0.0, Vec3::splat(1.0)),
+            ProjectileVisual::SylvaNet => (self.sylva_net, [0.85, 0.95, 1.0, 1.0], false, 0.0, 0.0, Vec3::splat(1.0)),
+            ProjectileVisual::FireBolt => (self.orb, [1.0, 0.56, 0.20, 1.0], true, 0.0, time * 7.0, Vec3::new(1.15, 0.92, 0.92)),
+            ProjectileVisual::StormOrb => (self.orb, [0.52, 0.84, 1.0, 1.0], true, 0.0, time * 9.0, Vec3::new(1.15, 0.92, 0.92)),
+            ProjectileVisual::SunBolt => (self.orb, [1.0, 0.92, 0.48, 1.0], true, 0.0, time * 6.0, Vec3::new(1.10, 0.90, 0.90)),
+            ProjectileVisual::Bullet => (self.bullet, [1.0, 0.88, 0.42, 1.0], true, 0.0, 0.0, Vec3::splat(1.0)),
+            ProjectileVisual::TurretShot => {
+                let pulse = 1.0 + (time * 15.0 + pos.x).sin() * 0.07;
+                (self.orb, [1.0, 0.48, 0.20, 1.0], true, 0.0, time * 8.5, Vec3::new(1.65 * pulse, 1.22, 1.22))
+            }
+            ProjectileVisual::MinionBolt => (self.orb, [0.86, 0.93, 1.0, 1.0], true, 0.0, time * 6.0, Vec3::new(0.74, 0.54, 0.54)),
         };
 
         shader.set_pass_mode(if emissive { PASS_FLAME } else { PASS_NORMAL });
         shader.set_tint(tint);
 
         let y = if visual == ProjectileVisual::TurretShot {
-            ground_y + 2.6
+            ground_y + 2.4
         } else {
             ground_y + 1.15
         };
         let m = Mat4::from_translation(Vec3::new(pos.x, y, pos.y))
-            * Mat4::from_rotation_y(-facing + spin)
-            * Mat4::from_scale(Vec3::splat(scale));
+            * Mat4::from_rotation_y(-facing + yaw_spin)
+            * Mat4::from_rotation_x(roll_spin)
+            * Mat4::from_scale(scale);
         unsafe {
             DrawMesh(mesh, mat, Matrix::from_glam(m));
         }
@@ -184,17 +188,27 @@ fn build_net_mesh() -> Mesh {
     b.upload()
 }
 
+/// Organic, elongated teardrop/comet magic bolt oriented along +X (flight direction).
+/// Bright core at the nose tapering smoothly into a warm magical tail.
 fn build_orb_mesh() -> Mesh {
-    let mut b = MeshBuilder::with_capacity(28);
-    b.push_faceted_cluster(
-        Vec3::ZERO,
-        0.26,
-        0.26,
-        17,
-        Color::WHITE,
-        Color::rgb(235, 235, 235),
-        Color::rgb(195, 195, 195),
+    let mut b = MeshBuilder::with_capacity(48);
+    let m = Mat4::from_rotation_z(-std::f32::consts::FRAC_PI_2);
+    b.push_loft_solid_transformed(
+        m,
+        &[
+            LoftRing { center: Vec3::new(0.0, -0.58, 0.0), rx: 0.015, rz: 0.015, color: Color::rgb(172, 158, 148) },
+            LoftRing { center: Vec3::new(0.0, -0.32, 0.0), rx: 0.095, rz: 0.095, color: Color::rgb(212, 198, 186) },
+            LoftRing { center: Vec3::new(0.0, -0.08, 0.0), rx: 0.195, rz: 0.195, color: Color::rgb(242, 236, 224) },
+            LoftRing { center: Vec3::new(0.0, 0.14, 0.0), rx: 0.235, rz: 0.235, color: Color::WHITE },
+            LoftRing { center: Vec3::new(0.0, 0.34, 0.0), rx: 0.165, rz: 0.165, color: Color::WHITE },
+            LoftRing { center: Vec3::new(0.0, 0.44, 0.0), rx: 0.035, rz: 0.035, color: Color::WHITE },
+        ],
+        7,
+        0.0,
+        false,
+        true,
     );
+    b.compute_osrs_normals(65.0);
     b.upload()
 }
 
@@ -585,7 +599,7 @@ pub fn draw_ground_zone(pos: Vec2, radius: f32, progress: f32, visual: ZoneVisua
     );
 }
 
-/// Draws a dramatic LoL-style Turret targeting laser that intensifies with Warming Up heat (0..=3).
+/// Draws a sleek, razor-thin LoL-style Turret targeting guide thread that intensifies with Warming Up heat (0..=3).
 pub fn draw_turret_laser(
     turret_pos: Vec2,
     target_pos: Vec2,
@@ -597,24 +611,24 @@ pub fn draw_turret_laser(
     let to = Vec3::new(target_pos.x, 1.15, target_pos.y);
     let dir = (to - from).normalize_or_zero();
     let side = dir.cross(Vec3::Y).normalize_or_zero();
-    let pulse = 1.0 + (time * (16.0 + heat as f32 * 4.0)).sin() * 0.25;
-    let heat_w = 1.0 + (heat.min(3) as f32) * 0.26;
+    let pulse = 1.0 + (time * (14.0 + heat as f32 * 4.0)).sin() * 0.15;
+    let heat_w = 1.0 + (heat.min(3) as f32) * 0.16;
     let w = if targeting_me {
-        0.13 * heat_w * pulse
+        0.044 * heat_w * pulse
     } else {
-        0.075 * heat_w
+        0.024 * heat_w
     };
     let col = if targeting_me || heat >= 2 {
         match heat {
-            0 => Color::rgba(255, 118, 56, 225),
-            1 => Color::rgba(255, 78, 42, 235),
-            2 => Color::rgba(255, 42, 34, 245),
-            _ => Color::rgba(255, 22, 28, 255),
+            0 => Color::rgba(255, 118, 56, 205),
+            1 => Color::rgba(255, 78, 42, 220),
+            2 => Color::rgba(255, 42, 34, 232),
+            _ => Color::rgba(255, 22, 28, 245),
         }
     } else if heat == 1 {
-        Color::rgba(255, 124, 52, 200)
+        Color::rgba(255, 124, 52, 165)
     } else {
-        Color::rgba(245, 168, 72, 175)
+        Color::rgba(245, 168, 72, 138)
     };
 
     let f0 = from - side * w;

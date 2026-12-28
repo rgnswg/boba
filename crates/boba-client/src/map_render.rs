@@ -277,10 +277,10 @@ impl MapRenderData {
         mat: Material,
     ) {
         let (mesh, flame_y, mut flame_scale, mut flame_col) = match (kind, team) {
-            (UnitKind::Turret { .. }, Team::Blue) => (self.turret_blue, 4.92, 1.45, [0.55, 0.86, 1.0, 1.0]),
-            (UnitKind::Turret { .. }, _) => (self.turret_red, 4.92, 1.45, [1.0, 0.52, 0.26, 1.0]),
-            (UnitKind::Inhibitor, Team::Blue) => (self.inhib_blue, 1.15, 1.25, [0.46, 0.82, 1.0, 1.0]),
-            (UnitKind::Inhibitor, _) => (self.inhib_red, 1.15, 1.25, [1.0, 0.42, 0.28, 1.0]),
+            (UnitKind::Turret { .. }, Team::Blue) => (self.turret_blue, 4.78, 1.38, [0.55, 0.86, 1.0, 1.0]),
+            (UnitKind::Turret { .. }, _) => (self.turret_red, 4.78, 1.38, [1.0, 0.52, 0.26, 1.0]),
+            (UnitKind::Inhibitor, Team::Blue) => (self.inhib_blue, 2.55, 1.15, [0.46, 0.82, 1.0, 1.0]),
+            (UnitKind::Inhibitor, _) => (self.inhib_red, 2.55, 1.15, [1.0, 0.42, 0.28, 1.0]),
             (UnitKind::Nexus, Team::Blue) => (self.nexus_blue, 5.45, 1.55, [0.52, 0.88, 1.0, 1.0]),
             (UnitKind::Nexus, _) => (self.nexus_red, 5.45, 1.55, [1.0, 0.42, 0.24, 1.0]),
             _ => return,
@@ -295,7 +295,18 @@ impl MapRenderData {
             };
         }
 
-        let m = Matrix::from_glam(Mat4::from_translation(Vec3::new(pos.x, 0.0, pos.y)));
+        // Orient Guardian Statue Turrets to face down the bridge toward the opposing team!
+        let yaw = if matches!(kind, UnitKind::Turret { .. }) {
+            match team {
+                Team::Blue => -std::f32::consts::FRAC_PI_4,
+                _ => 3.0 * std::f32::consts::FRAC_PI_4,
+            }
+        } else {
+            0.0
+        };
+        let m = Matrix::from_glam(
+            Mat4::from_translation(Vec3::new(pos.x, 0.0, pos.y)) * Mat4::from_rotation_y(yaw),
+        );
 
         let outline_ref = if outline.is_some() {
             Some(begin_outline_mask_write())
@@ -843,7 +854,9 @@ fn build_base_plaza(
     }
 }
 
-/// Medieval Varrock / Castle Wars guard tower with battlements, heraldic banners & rooftop fire brazier.
+/// OSRS-meets-LoL Guardian Statue Turret (facing +X in local space):
+/// - Blue: stoic hooded stone guardian holding an arcane focus aloft
+/// - Red: horned dark-stone guardian with angular pauldrons & crimson focus
 fn build_medieval_turret(
     b: &mut MeshBuilder,
     pos: Vec2,
@@ -853,96 +866,170 @@ fn build_medieval_turret(
     flames: &mut Vec<FlameEmitter>,
     torch_lights: &mut Vec<Vec3>,
 ) {
-    let (stone_hi, stone_lo, wood, banner_col, flame_tint) = match team {
-        Team::Blue => (
-            Color::rgb(176, 174, 164),
-            Color::rgb(112, 110, 102),
-            Color::rgb(104, 74, 46),
-            Color::rgb(46, 106, 198),
+    let is_blue = team == Team::Blue;
+    let (stone_hi, stone_mid, stone_lo, accent, trim, flame_tint) = if is_blue {
+        (
+            Color::rgb(178, 176, 166),
+            Color::rgb(142, 140, 132),
+            Color::rgb(96, 94, 88),
+            Color::rgb(46, 108, 198),
+            Color::rgb(198, 168, 76),
             [0.65, 0.88, 1.0, 1.0],
-        ),
-        _ => (
+        )
+    } else {
+        (
             Color::rgb(122, 112, 110),
-            Color::rgb(72, 64, 64),
-            Color::rgb(76, 52, 42),
-            Color::rgb(176, 42, 36),
+            Color::rgb(92, 82, 82),
+            Color::rgb(58, 52, 52),
+            Color::rgb(178, 42, 36),
+            Color::rgb(168, 104, 48),
             [1.0, 0.56, 0.32, 1.0],
-        ),
+        )
     };
 
-    // Sloped masonry plinth + octagonal watchtower shaft + timber hoarding collar
-    b.push_loft(
+    // 1. Stepped octagonal stone pedestal with faction trim band
+    b.push_loft_solid(
         &[
-            LoftRing { center: Vec3::new(pos.x, 0.0, pos.y), rx: radius * 1.15, rz: radius * 1.15, color: stone_lo },
-            LoftRing { center: Vec3::new(pos.x, 0.9, pos.y), rx: radius * 0.90, rz: radius * 0.90, color: stone_hi },
-            LoftRing { center: Vec3::new(pos.x, 3.6, pos.y), rx: radius * 0.76, rz: radius * 0.76, color: stone_hi },
-            LoftRing { center: Vec3::new(pos.x, 3.85, pos.y), rx: radius * 0.98, rz: radius * 0.98, color: wood },
-            LoftRing { center: Vec3::new(pos.x, 4.45, pos.y), rx: radius * 1.02, rz: radius * 1.02, color: stone_hi },
+            LoftRing { center: Vec3::new(pos.x, 0.0, pos.y), rx: radius * 1.16, rz: radius * 1.16, color: stone_lo },
+            LoftRing { center: Vec3::new(pos.x, 0.45, pos.y), rx: radius * 1.02, rz: radius * 1.02, color: stone_mid },
+            LoftRing { center: Vec3::new(pos.x, 0.92, pos.y), rx: radius * 0.88, rz: radius * 0.88, color: accent },
+            LoftRing { center: Vec3::new(pos.x, 1.12, pos.y), rx: radius * 0.84, rz: radius * 0.84, color: stone_hi },
         ],
         8,
         std::f32::consts::FRAC_PI_8,
         false,
         true,
-        false,
     );
 
-    // 6 stone crenellations crowning the battlement
-    for k in 0..6 {
-        let ang = k as f32 * std::f32::consts::TAU / 6.0;
-        let mx = pos.x + ang.cos() * radius * 0.86;
-        let mz = pos.y + ang.sin() * radius * 0.86;
-        let m = Mat4::from_translation(Vec3::new(mx, 4.72, mz)) * Mat4::from_rotation_y(-ang);
-        b.push_oriented_box(
-            m,
-            Vec3::new(0.24, 0.32, 0.34),
-            Vec3::new(0.22, 0.32, 0.30),
-            shade_rgb([stone_hi.r, stone_hi.g, stone_hi.b], 1.1),
-            stone_hi,
-            stone_lo,
-        );
-    }
-
-    // 2 swallow-tail heraldic banners draped down the tower sides
-    let banner_shape = [
-        Vec2::new(-0.34, 0.85),
-        Vec2::new(0.34, 0.85),
-        Vec2::new(0.30, -0.75),
-        Vec2::new(0.0, -0.45),
-        Vec2::new(-0.30, -0.75),
-    ];
-    for side in [0.78_f32, 3.92] {
-        let bx = pos.x + side.cos() * (radius * 0.88);
-        let bz = pos.y + side.sin() * (radius * 0.88);
-        let m = Mat4::from_translation(Vec3::new(bx, 2.45, bz))
-            * Mat4::from_rotation_y(-side + std::f32::consts::FRAC_PI_2);
-        b.push_beveled_plate(
-            m,
-            &banner_shape,
-            Vec2::new(0.0, 0.15),
-            0.05,
-            0.02,
-            banner_col,
-            shade_rgb([banner_col.r, banner_col.g, banner_col.b], 0.72),
-        );
-    }
-
-    // Iron cauldron brazier atop the watchtower
-    b.push_loft(
+    // 2. Sculpted robed guardian torso (wide robe base -> tapered waist -> heroic stone chest)
+    b.push_loft_solid(
         &[
-            LoftRing { center: Vec3::new(pos.x, 4.45, pos.y), rx: 0.42, rz: 0.42, color: Color::rgb(44, 44, 48) },
-            LoftRing { center: Vec3::new(pos.x, 4.95, pos.y), rx: 0.65, rz: 0.65, color: Color::rgb(68, 66, 70) },
+            LoftRing { center: Vec3::new(pos.x, 1.12, pos.y), rx: 0.72, rz: 0.86, color: stone_mid },
+            LoftRing { center: Vec3::new(pos.x, 2.05, pos.y), rx: 0.58, rz: 0.72, color: stone_hi },
+            LoftRing { center: Vec3::new(pos.x, 2.35, pos.y), rx: 0.52, rz: 0.64, color: trim },
+            LoftRing { center: Vec3::new(pos.x, 2.52, pos.y), rx: 0.60, rz: 0.78, color: stone_hi },
+            LoftRing { center: Vec3::new(pos.x, 3.28, pos.y), rx: 0.66, rz: 0.92, color: stone_hi },
+            LoftRing { center: Vec3::new(pos.x, 3.42, pos.y), rx: 0.42, rz: 0.52, color: stone_mid },
         ],
         6,
         0.0,
         false,
         true,
-        false,
     );
 
-    let fpos = Vec3::new(pos.x, 4.92, pos.y);
+    // 3. Front heraldic stone tabard/stole facing down the bridge (+X)
+    let stole = [
+        Vec2::new(-0.24, 0.95),
+        Vec2::new(0.24, 0.95),
+        Vec2::new(0.20, -0.82),
+        Vec2::new(0.0, -1.02),
+        Vec2::new(-0.20, -0.82),
+    ];
+    let stole_m = Mat4::from_translation(Vec3::new(pos.x + 0.66, 2.22, pos.y))
+        * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    b.push_beveled_plate(
+        stole_m,
+        &stole,
+        Vec2::new(0.0, 0.10),
+        0.06,
+        0.02,
+        accent,
+        shade_rgb([accent.r, accent.g, accent.b], 0.72),
+    );
+
+    // 4. Sculpted stone pauldrons (clean beveled blocks for Blue; sharp angled spikes for Red)
+    for sign in [-1.0_f32, 1.0] {
+        let pm = Mat4::from_translation(Vec3::new(pos.x + 0.02, 3.16, pos.y + sign * 0.92))
+            * Mat4::from_rotation_x(sign * if is_blue { 0.22 } else { -0.35 });
+        let (hb, ht) = if is_blue {
+            (Vec3::new(0.42, 0.26, 0.34), Vec3::new(0.32, 0.26, 0.24))
+        } else {
+            (Vec3::new(0.46, 0.28, 0.38), Vec3::new(0.18, 0.34, 0.14))
+        };
+        b.push_oriented_box(pm, hb, ht, stone_hi, stone_mid, stone_lo);
+    }
+
+    // 5. Hooded guardian head (shadowed visage + pointed OSRS hood; Red adds twin geometric horns!)
+    let face_m = Mat4::from_translation(Vec3::new(pos.x + 0.14, 3.74, pos.y));
+    b.push_oriented_box_solid(
+        face_m,
+        Vec3::new(0.26, 0.28, 0.24),
+        Vec3::new(0.24, 0.28, 0.22),
+        Color::rgb(34, 34, 38), // Deep shadowed hood interior
+    );
+    // Hood cowl wrapping back & crown
+    b.push_loft_solid(
+        &[
+            LoftRing { center: Vec3::new(pos.x - 0.04, 3.42, pos.y), rx: 0.48, rz: 0.46, color: stone_mid },
+            LoftRing { center: Vec3::new(pos.x - 0.06, 3.96, pos.y), rx: 0.50, rz: 0.44, color: stone_hi },
+            LoftRing { center: Vec3::new(pos.x - 0.18, 4.38, pos.y), rx: 0.14, rz: 0.12, color: stone_hi },
+        ],
+        6,
+        0.0,
+        false,
+        true,
+    );
+    if !is_blue {
+        // Twin angular horns crowning the Red guardian
+        for sign in [-1.0_f32, 1.0] {
+            let hm = Mat4::from_translation(Vec3::new(pos.x + 0.06, 4.26, pos.y + sign * 0.36))
+                * Mat4::from_rotation_x(sign * -0.45)
+                * Mat4::from_rotation_z(-0.22);
+            b.push_oriented_box(
+                hm,
+                Vec3::new(0.12, 0.36, 0.12),
+                Vec3::new(0.03, 0.36, 0.03),
+                stone_hi,
+                stone_mid,
+                stone_lo,
+            );
+        }
+    }
+
+    // 6. Raised stone arms cradling the overhead arcane focus brazier at y ~ 4.65
+    for sign in [-1.0_f32, 1.0] {
+        // Upper arm extending outward & up
+        let ua = Mat4::from_translation(Vec3::new(pos.x + 0.22, 3.68, pos.y + sign * 0.86))
+            * Mat4::from_rotation_x(sign * 0.34)
+            * Mat4::from_rotation_z(-0.28);
+        b.push_oriented_box(
+            ua,
+            Vec3::new(0.20, 0.52, 0.20),
+            Vec3::new(0.18, 0.52, 0.18),
+            stone_hi,
+            stone_mid,
+            stone_lo,
+        );
+        // Forearm curving inward toward the central focus cradle
+        let fa = Mat4::from_translation(Vec3::new(pos.x + 0.16, 4.34, pos.y + sign * 0.52))
+            * Mat4::from_rotation_x(sign * -0.68)
+            * Mat4::from_rotation_z(0.18);
+        b.push_oriented_box(
+            fa,
+            Vec3::new(0.17, 0.42, 0.17),
+            Vec3::new(0.14, 0.42, 0.14),
+            stone_hi,
+            stone_mid,
+            stone_lo,
+        );
+    }
+
+    // Central stone/iron focus bowl held aloft between the statue's hands
+    b.push_loft_solid(
+        &[
+            LoftRing { center: Vec3::new(pos.x, 4.46, pos.y), rx: 0.26, rz: 0.26, color: Color::rgb(48, 48, 52) },
+            LoftRing { center: Vec3::new(pos.x, 4.78, pos.y), rx: 0.48, rz: 0.48, color: trim },
+        ],
+        6,
+        0.0,
+        false,
+        true,
+    );
+
+    let fpos = Vec3::new(pos.x, 4.78, pos.y);
     flames.push(FlameEmitter {
         pos: fpos,
-        scale: 1.45,
+        scale: 1.38,
         phase: idx as f32 * 1.9,
         color: flame_tint,
     });
@@ -951,7 +1038,7 @@ fn build_medieval_turret(
     }
 }
 
-/// OSRS Runecrafting-inspired standing-stone altar for Inhibitors.
+/// OSRS Runecrafting-inspired standing-stone altar with a floating carved runic crystal.
 fn build_runic_inhibitor(
     b: &mut MeshBuilder,
     pos: Vec2,
@@ -959,15 +1046,19 @@ fn build_runic_inhibitor(
     team: Team,
     flames: &mut Vec<FlameEmitter>,
 ) {
-    let (stone_hi, stone_lo, rune_col) = match team {
+    let (stone_hi, stone_lo, crystal_hi, crystal_lo, rune_col) = match team {
         Team::Blue => (
             Color::rgb(154, 156, 150),
             Color::rgb(96, 98, 94),
+            Color::rgb(112, 206, 255),
+            Color::rgb(42, 114, 208),
             [0.42, 0.78, 1.0, 1.0],
         ),
         _ => (
             Color::rgb(112, 102, 100),
             Color::rgb(68, 60, 60),
+            Color::rgb(255, 112, 76),
+            Color::rgb(176, 36, 32),
             [1.0, 0.42, 0.32, 1.0],
         ),
     };
@@ -1004,9 +1095,22 @@ fn build_runic_inhibitor(
         );
     }
 
+    // Floating carved octahedral runic crystal in the center of the menhir ring
+    b.push_loft_solid(
+        &[
+            LoftRing { center: Vec3::new(pos.x, 1.18, pos.y), rx: 0.04, rz: 0.04, color: crystal_lo },
+            LoftRing { center: Vec3::new(pos.x, 1.88, pos.y), rx: 0.56, rz: 0.56, color: crystal_hi },
+            LoftRing { center: Vec3::new(pos.x, 2.58, pos.y), rx: 0.04, rz: 0.04, color: crystal_hi },
+        ],
+        4,
+        std::f32::consts::FRAC_PI_4,
+        false,
+        false,
+    );
+
     flames.push(FlameEmitter {
-        pos: Vec3::new(pos.x, 1.1, pos.y),
-        scale: 1.2,
+        pos: Vec3::new(pos.x, 2.55, pos.y),
+        scale: 1.15,
         phase: pos.x * 0.1,
         color: rune_col,
     });
@@ -1062,7 +1166,7 @@ fn build_nexus_citadel(
         false,
     );
 
-    // 4 corner stone pillars with warm fire braziers
+    // 4 corner stone pillars with warm fire braziers + inward flying buttress arches
     for k in 0..4 {
         let ang = k as f32 * std::f32::consts::FRAC_PI_2;
         let px = pos.x + ang.cos() * radius * 0.95;
@@ -1077,6 +1181,20 @@ fn build_nexus_citadel(
             std::f32::consts::FRAC_PI_4,
             false,
             true,
+        );
+        // Sweeping stone buttress arch linking corner pillar inward to the central obelisk
+        let ax = pos.x + ang.cos() * radius * 0.58;
+        let az = pos.y + ang.sin() * radius * 0.58;
+        let arch_m = Mat4::from_translation(Vec3::new(ax, 3.15, az))
+            * Mat4::from_rotation_y(-ang)
+            * Mat4::from_rotation_z(0.62);
+        b.push_oriented_box(
+            arch_m,
+            Vec3::new(0.18, 0.92, 0.22),
+            Vec3::new(0.14, 0.92, 0.16),
+            stone_hi,
+            stone_hi,
+            stone_lo,
         );
         let fpos = Vec3::new(px, 2.95, pz);
         flames.push(FlameEmitter {

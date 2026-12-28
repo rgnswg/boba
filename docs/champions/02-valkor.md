@@ -1,18 +1,18 @@
-# Valkor -- Ironclad Bastion / Bastion Acorazado
+# Walldo (ex-Valkor) -- The Walking Wall / La Muralla Andante
 
-- **ID / Estado**: `ChampionId::Valkor` (`1`) | `Implementado (Kit Completo)`
-- **Rol Principal / Secundario**: `Tank` / `Vanguard Initiator`
+- **ID / Estado**: `ChampionId::Valkor` -> renombrar a `Walldo` (`1`) | `Implementado (Rework visual + W bodyblock planificados)`
+- **Rol Principal / Secundario**: `Tank` / `Vanguard Bodyblocker`
 - **Recurso**: `Mana` (`340` max)
-- **Estilo de Ataque**: `Melee` (`1.10m`) -- Arma: `WarhammerShield`
+- **Estilo de Ataque**: `Melee` (`1.10m`) -- Arma: `WarhammerShield` (evolucionable a arma pesada de guerrero)
 - **Dificultad**: `Baja - Media`
 
 ---
 
-## 1. Fantasia, Tono OSRS y Silueta Visual
-- **Fantasia en 1 frase**: Muralla acorazada imparable que absorbe el primer choque de la pelea, castiga con espinas a los tiradores y cae como un meteorito sobre la retaguardia enemiga.
-- **Guino / Parodia OSRS**: Paladin obsesionado con su armadura full-plate de Runita que se niega a ceder un solo tile del puente.
-- **Silueta y Paleta**: `height_scale: 1.08`, `body_width: 1.08`, acero azulado (`[82, 118, 168]`) con rebordes dorados (`[224, 194, 94]`), martillo de guerra y escudo torre.
-- **Voz Generativa (Murmullo)**: Bajo cavernoso (`F0 = 92 Hz`) con resonador metalico de yelmo cerrado (`"hrrrm"`, `"HRAAH!"`).
+## 1. Fantasia, Tono Meta/OSRS y Silueta Visual
+- **Fantasia en 1 frase**: Guerrero colosal de espalda gigantesca que se planta en medio del puente para bloquear fisicamente el paso y los proyectiles enemigos con su propio cuerpo.
+- **Direccion Visual (Rework)**: Abandonar el look de caballero enlatado full-plate para pasar a un **guerrero grandote y muy musculoso** con espalda enorme y armadura parcial (hombreras pesadas, cinturon, brazales) que deje ver claramente los musculos y el ancho de hombros.
+- **Silueta y Paleta**: `height_scale: 1.08`, `body_width: 1.16` (espalda notablemente mas ancha), acero azulado (`[82, 118, 168]`) con piel/musculatura visible y rebordes dorados (`[224, 194, 94]`).
+- **Voz Generativa (Murmullo)**: Bajo potente y seco (`F0 = 92 Hz`, `"hrrrm"`, `"HRAAH!"`).
 
 ---
 
@@ -51,11 +51,14 @@
 | `30` | `6.0s` | `0.00s` | `Auto` | `Free` | `None` | `false` |
 - **Efecto**: Reinicia instantaneamente el temporizador de ataque basico (`reset_attack_timer`) y potencia el proximo golpe dentro de `4.0s` para infligir `+55 + 35% AD` (`Physical`) y aturdir (`Stun`) `0.75s`.
 
-### [W] -- Muralla de Hierro / Iron Wall
+### [W] -- Espalda de Muralla / Bodyblock Stance (Rework sobre Iron Wall)
 | Costo | CD Base | Cast Windup | Rango | Regla de Target | Indicador | Movimiento |
 |---|---|---|---|---|---|---|
 | `40` | `11.0s` | `0.00s` | `Self` | `Free` | `SelfCircle (1.80m)` | `false` |
-- **Efecto**: Durante `3.5s` gana `+35 Armor`, `+35 MR` y Espinas Reactivas que devuelven dano magico a cualquier atacante que lo golpee con basicos.
+- **Efecto actual**: Durante `3.5s` gana `+35 Armor`, `+35 MR` y Espinas Reactivas.
+- **Rework planificado (Bodyblock)**: Al activar `W`, Walldo se planta / ensancha su postura convirtiendose en una **habilidad dedicada de bodyblock**:
+  - Aumenta temporalmente su **radio de colision / pathing** (ej. `0.74m -> 1.15m`) para tapar pasillos, encerrar rivales contra la baranda y comerse skillshots destinados a sus carries.
+  - Mantiene las resistencias defensivas (`+Armor / +MR`) y reduccion de desplazamientos/empuje mientras dura la postura.
 
 ### [E] -- Carga Implacable / Relentless Charge
 | Costo | CD Base | Cast Windup | Rango | Regla de Target | Indicador | Movimiento |

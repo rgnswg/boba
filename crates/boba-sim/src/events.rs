@@ -87,6 +87,7 @@ pub enum ProjectileVisual {
     PowderShell = 13,
     Pyroclasm = 14,
     RickUlt = 15,
+    WhiteBolt = 16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

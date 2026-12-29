@@ -74,6 +74,9 @@ impl ProjectileMeshes {
                 let pulse = 1.0 + (time * 18.0).sin() * 0.12;
                 (self.orb, [0.46, 0.72, 1.0, 1.0], true, 0.0, time * 14.0, Vec3::new(2.25 * pulse, 1.95, 1.95))
             }
+            ProjectileVisual::WhiteBolt => {
+                (self.orb, [0.95, 0.97, 1.0, 1.0], true, 0.0, 0.0, Vec3::new(0.82, 0.62, 0.62))
+            }
         };
 
         shader.set_pass_mode(if emissive { PASS_FLAME } else { PASS_NORMAL });

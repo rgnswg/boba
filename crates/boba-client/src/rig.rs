@@ -1461,7 +1461,7 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
         }
     }
 
-    // Rounded OSRS dome pauldrons draped cleanly over the upper shoulders (sleeker & fitted for MiniSkirt heroes)
+    // Rounded OSRS dome pauldrons OR sculpted natural shoulder caps/deltoids so EVERY hero's arm-to-torso seam looks seamless!
     if let Some(p_col) = st.pauldron {
         let ps = if st.skirt == SkirtStyle::MiniSkirt { 0.76 } else { 1.0 };
         for sign in [-1.0_f32, 1.0] {
@@ -1473,6 +1473,32 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
                     LoftRing { center: Vec3::new(0.0, -0.14 * hs * ps, 0.0), rx: 0.155 * bw * ps, rz: 0.145 * bw * ps, color: p_col },
                     LoftRing { center: Vec3::new(0.0, 0.02 * hs * ps, 0.0), rx: 0.145 * bw * ps, rz: 0.135 * bw * ps, color: p_col },
                     LoftRing { center: Vec3::new(0.0, 0.11 * hs * ps, 0.0), rx: 0.075 * bw * ps, rz: 0.075 * bw * ps, color: p_col },
+                ],
+                6,
+                0.0,
+                true,
+                true,
+            );
+        }
+    } else {
+        // Subtle rounded deltoid / sleeve shoulder cap wrapping cleanly OUTSIDE the arm top (zero z-fighting!)
+        let ps = if champ == ChampionId::Pyra { 0.70 } else { 0.76 };
+        for sign in [-1.0_f32, 1.0] {
+            let cap_col = if champ == ChampionId::Mongo {
+                if sign > 0.0 { st.skin } else { st.body }
+            } else if champ == ChampionId::Berso {
+                st.body
+            } else {
+                st.sleeve
+            };
+            let pm = Mat4::from_translation(Vec3::new(0.005 * bw, 0.548 * hs, sign * 0.270 * bw))
+                * Mat4::from_rotation_x(sign * -0.42);
+            tb.push_loft_solid_transformed(
+                pm,
+                &[
+                    LoftRing { center: Vec3::new(0.0, -0.105 * hs * ps, 0.0), rx: 0.156 * bw * ps, rz: 0.150 * bw * ps, color: cap_col },
+                    LoftRing { center: Vec3::new(0.0, 0.02 * hs * ps, 0.0), rx: 0.152 * bw * ps, rz: 0.145 * bw * ps, color: cap_col },
+                    LoftRing { center: Vec3::new(0.0, 0.10 * hs * ps, 0.0), rx: 0.078 * bw * ps, rz: 0.078 * bw * ps, color: cap_col },
                 ],
                 6,
                 0.0,

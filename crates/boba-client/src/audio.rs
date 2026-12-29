@@ -778,6 +778,9 @@ impl AudioEngine {
                 ProjectileVisual::StormOrb | ProjectileVisual::SunBolt => {
                     self.play_world(SfxId::SpellWhoosh, pos, cam_center, 0.48, 1.15);
                 }
+                ProjectileVisual::WhiteBolt => {
+                    self.play_world(SfxId::SpellWhoosh, pos, cam_center, 0.34, 1.28);
+                }
                 ProjectileVisual::Pyroclasm => {
                     self.play_world(SfxId::SpellFlameBurst, pos, cam_center, 0.80, 1.14);
                 }

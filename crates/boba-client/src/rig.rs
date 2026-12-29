@@ -1255,23 +1255,6 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
             false,
             true,
         );
-        // Subtle natural bust contour integrated smoothly into the bodice
-        for sign in [-1.0_f32, 1.0] {
-            let bm = Mat4::from_translation(Vec3::new(0.145 * bw, 0.375 * hs, sign * 0.088 * bw))
-                * Mat4::from_rotation_z(-0.22);
-            tb.push_loft_solid_transformed(
-                bm,
-                &[
-                    LoftRing { center: Vec3::new(-0.04 * bw, 0.0, 0.0), rx: 0.072 * bw, rz: 0.078 * bw, color: st.body },
-                    LoftRing { center: Vec3::new(0.032 * bw, 0.0, 0.0), rx: 0.052 * bw, rz: 0.058 * bw, color: st.body },
-                    LoftRing { center: Vec3::new(0.068 * bw, -0.006 * hs, 0.0), rx: 0.022 * bw, rz: 0.026 * bw, color: st.body },
-                ],
-                6,
-                0.0,
-                false,
-                true,
-            );
-        }
     } else if champ == ChampionId::Berso {
         // Dedicated Clint Eastwood Spaghetti Western Poncho torso (single clean loft -> zero neck z-fighting!)
         // Lower shirt/waist below the poncho

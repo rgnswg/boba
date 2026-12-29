@@ -344,7 +344,8 @@ fn main() {
             let team = if i < 5 { Team::Blue } else { Team::Red };
             let id = world.spawn_champion(*champ, team, pos);
             if let Some(u) = world.units.get_mut(id) {
-                u.facing = std::f32::consts::PI - 0.55;
+                // Face straight toward the showcase camera (-X) with a slight turn so right-hand weapons stay clear!
+                u.facing = std::f32::consts::PI + 0.14;
             }
             if first_id.is_none() {
                 first_id = Some(id);
@@ -459,9 +460,9 @@ fn main() {
 
     let mut camera = MobaCamera::new(Vec2::new(-12.0, -12.0));
     if cli.showcase {
-        camera.target = Vec2::new(0.0, 0.35);
-        camera.distance = 12.0;
-        camera.pitch_deg = 17.5;
+        camera.target = Vec2::ZERO;
+        camera.distance = 13.5;
+        camera.pitch_deg = 28.0;
         camera.locked = false;
     }
 

@@ -1409,3 +1409,77 @@
         }
         assert!(world.units[ally].hp > ally_hp_before_r + 220.0);
     }
+
+    #[test]
+    fn pathovic_full_combo_q_cleaver_w_stun_e_as_slow_r_cleanse_dr() {
+        let mut world = World::new(GameMap::aram_bridge());
+        let pat = world.spawn_champion(ChampionId::Pathovic, Team::Blue, Vec2::new(-3.0, 0.0));
+        let enemy = world.spawn_champion(ChampionId::Kitena, Team::Red, Vec2::new(2.0, 0.0));
+        let enemy_base_as = world.units[enemy].stats.attack_speed;
+
+        // Passive (Unstoppable Grit): rapid missing-HP regen when wounded
+        world.units[pat].hp = world.units[pat].max_hp() * 0.30;
+        let hp_before_regen = world.units[pat].hp;
+        for _ in 0..60 {
+            world.step(FIXED_DT);
+        }
+        assert!(
+            world.units[pat].hp > hp_before_regen + 12.0,
+            "Pat'hovic passive should rapidly regen missing HP"
+        );
+
+        // Q Executioner's Cleaver: % current HP magic damage + 40% Slow
+        let enemy_hp_before_q = world.units[enemy].hp;
+        assert!(world.order_cast_spell(pat, SpellSlot::Q, world.units[enemy].pos, None));
+        for _ in 0..25 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[enemy].hp < enemy_hp_before_q - 60.0);
+        assert!(world.units[enemy].status.contains(StatusFlags::SLOWED));
+
+        // W Brutal Lunge: gap-closer leap that Stuns enemy on landing
+        assert!(world.order_cast_spell(pat, SpellSlot::W, world.units[enemy].pos, None));
+        for _ in 0..35 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[enemy].status.contains(StatusFlags::STUNNED));
+
+        // E Iron Tremor: AoE damage + self shield + -35% Attack Speed Slow on enemy
+        assert!(world.order_cast_spell(pat, SpellSlot::E, world.units[pat].pos, None));
+        for _ in 0..10 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[pat].shields.total() > 80.0);
+        assert!(
+            world.units[enemy].stats.attack_speed < enemy_base_as * 0.72,
+            "Pat'hovic E should reduce enemy Attack Speed by 35%"
+        );
+
+        // R Unbreakable Will: usable WHILE Stunned to Cleanse CC & reduce incoming damage by 55%!
+        world.apply_cc_or_buff(pat, BuffKind::Stun, Some(enemy), 2.0, 1, 1, 0.0);
+        world.units[pat].recompute_stats();
+        assert!(world.units[pat].status.contains(StatusFlags::STUNNED));
+        assert!(
+            world.order_cast_spell(pat, SpellSlot::R, world.units[pat].pos, None),
+            "Pat'hovic R must be castable while Stunned to Cleanse CC"
+        );
+        assert!(!world.units[pat].status.contains(StatusFlags::STUNNED));
+        assert!(world.units[pat].buffs.has(BuffKind::PathovicUnbreakable));
+
+        world.units[pat].shields.clear();
+        let hp_before_hit = world.units[pat].hp;
+        world.queue_damage(DamageRequest {
+            source: enemy,
+            target: pat,
+            raw_amount: 200.0,
+            dmg_type: DamageType::Physical,
+            is_basic_attack: false,
+            is_crit: false,
+        });
+        world.step(FIXED_DT);
+        let dmg_taken = hp_before_hit - world.units[pat].hp;
+        assert!(
+            dmg_taken < 70.0,
+            "Pat'hovic R 55% DR + Armor should heavily mitigate 200 raw physical damage (took {dmg_taken})"
+        );
+    }

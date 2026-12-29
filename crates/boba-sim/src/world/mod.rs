@@ -266,9 +266,11 @@ impl Unit {
             if c.meta().ghosted_passive {
                 status.insert(StatusFlags::GHOSTED);
             }
-            // Walldo W (Bodyblock Stance) dynamically widens his physical wall footprint!
+            // Walldo W (Bodyblock Stance) & Pat'hovic R (Unbreakable Will) dynamically widen footprint!
             let size_mult = if self.buffs.has(BuffKind::WalldoIronWall) {
                 1.55
+            } else if self.buffs.has(BuffKind::PathovicUnbreakable) {
+                1.14
             } else {
                 1.0
             };
@@ -1084,8 +1086,10 @@ impl World {
         let cd_almost_ready = !is_recast && slot_state.cooldown <= INPUT_BUFFER_WINDOW;
         let mana_ok = is_recast || cur_mana >= spec.mana_cost;
         let is_movement = spec.is_movement || (champ == ChampionId::Mongo && slot == SpellSlot::Q && is_recast);
+        let can_cleanse_cc = champ == ChampionId::Pathovic && slot == SpellSlot::R;
 
-        let can_cast_now = cd_ready && mana_ok && !busy && status.can_cast_spell(is_movement);
+        let can_cast_now =
+            cd_ready && mana_ok && !busy && (can_cleanse_cc || status.can_cast_spell(is_movement));
 
         if !can_cast_now {
             // Buffer the cast if busy or just shy of cooldown
@@ -1655,6 +1659,13 @@ impl World {
                     } else {
                         u.spells.passive_stacks = u8::from(u.buffs.has(BuffKind::SororaRejuv));
                     }
+                }
+                UnitKind::Champion(ChampionId::Pathovic) => {
+                    // Pat'hovic Passive (Unstoppable Grit): scales HP regen with missing HP (Dr. Mundo style!)
+                    let missing_frac = ((u.stats.max_hp - u.hp) / u.stats.max_hp.max(1.0)).clamp(0.0, 1.0);
+                    let bonus_regen = missing_frac * u.stats.max_hp * 0.024;
+                    u.hp = (u.hp + bonus_regen * dt).min(u.stats.max_hp);
+                    u.spells.passive_stacks = (missing_frac * 100.0).round() as u8;
                 }
                 UnitKind::Dummy => {
                     // Practice dummies regenerate back to 100% after 3s out of combat

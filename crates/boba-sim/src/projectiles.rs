@@ -81,6 +81,11 @@ pub enum ProjectileEffect {
         base_damage: f32,
         slow: f32,
     },
+    PathovicCleaver {
+        base_damage: f32,
+        current_hp_pct: f32,
+        slow: f32,
+    },
     GenericSpell {
         damage: f32,
         dmg_type: DamageType,

@@ -75,6 +75,30 @@ impl ChampionMeshLibrary {
         }
     }
 
+    /// Returns `(target_y, cam_dist, fovy)` calibrated to each champion's actual rig height,
+    /// width, hover offset, and headgear so every 96x96 portrait frames face & shoulders cleanly!
+    pub fn portrait_camera_params(&self, champ: ChampionId) -> (f32, f32, f32) {
+        let st = style_for(champ);
+        let hs = st.hs;
+        let bw = st.bw;
+        let float_offset = if champ == ChampionId::Pyra { 0.34 } else { 0.0 };
+        let (head_bias, extra_dist, fovy) = match champ {
+            ChampionId::Mongo => (1.76, 0.02, 29.0),
+            ChampionId::Walldo => (1.76, 0.14, 30.0),
+            ChampionId::Catcho => (1.74, 0.10, 30.0),
+            ChampionId::Kitena => (1.78, 0.02, 29.0),
+            ChampionId::Berso => (1.82, 0.22, 30.0),
+            ChampionId::Pyra => (1.78, 0.08, 30.0),
+            ChampionId::Rick => (1.88, 0.36, 31.0),
+            ChampionId::Jester => (1.88, 0.28, 31.0),
+            ChampionId::Sorora => (1.82, 0.12, 30.0),
+            ChampionId::Pathovic => (1.78, 0.18, 30.0),
+        };
+        let target_y = head_bias * hs + float_offset;
+        let base_dist = 1.50 * hs.max(bw * 0.90);
+        (target_y, base_dist + extra_dist, fovy)
+    }
+
     fn minion_mesh(&self, kind: UnitKind, team: Team) -> Mesh {
         let idx = match kind {
             UnitKind::MinionMelee => 0,
@@ -854,20 +878,18 @@ struct HeroStyle {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SkirtStyle {
-    None,       // Platelegs / trousers
-    LongRobe,   // Wizard / Ahrim / Cleric flared long robe
-    MonkRobe,   // Loose Buddhist monk robe ending below knees (exposing bare ankles + sandals)
-    MiniSkirt,  // Short flared fantasy battle-skirt exposing thighs & high boots
-    BarrowsSkirt, // Guthan's chainskirt with diamond scales
+    None,      // Platelegs / trousers
+    LongRobe,  // Wizard / Ahrim / Cleric flared long robe
+    MonkRobe,  // Loose Buddhist monk robe ending below knees (exposing bare ankles + sandals)
+    MiniSkirt, // Short flared fantasy battle-skirt exposing thighs & high boots
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChestDetail {
     None,
     DragonScales, // Green/Blue d'hide diamond patches
-    GuthanStuds,  // 4 chest studs
     GoldTrimV,    // Rune (g) / Monk sash
-    CrossStraps,  // Rogue / Dwarf bandolier
+    CrossStraps,  // Rogue / Executioner bandolier
 }
 
 fn style_for(champ: ChampionId) -> HeroStyle {
@@ -1049,24 +1071,24 @@ fn style_for(champ: ChampionId) -> HeroStyle {
             idle_l_arm: -0.04,
         },
         ChampionId::Pathovic => HeroStyle {
-            hs: 1.12,
-            bw: 1.12,
-            // Authentic Guthan's Barrows Armour (from ref_guthan!)
-            body: Color::rgb(68, 82, 68),
-            body_dark: Color::rgb(46, 56, 46),
-            trim: Color::rgb(204, 196, 144),     // Bone studs & greave trim
-            sleeve: Color::rgb(198, 162, 128),   // Bare arms + dark vambraces like Guthan!
-            cuff: Color::rgb(62, 74, 62),
-            leg: Color::rgb(62, 76, 62),
-            knee: Some(Color::rgb(192, 184, 132)),
-            boot: Color::rgb(96, 68, 44),
-            boot_cuff: Color::rgb(74, 52, 34),
-            skin: Color::rgb(198, 162, 128),
-            pauldron: None,
-            skirt: SkirtStyle::BarrowsSkirt,
-            chest_detail: ChestDetail::GuthanStuds,
-            idle_r_arm: 0.24, // Tall Guthan's Warspear held vertically!
-            idle_l_arm: -0.05,
+            hs: 1.14,
+            bw: 1.24,
+            // Massive muscular Executioner Colossus: bare scarred chest/arms + dark iron-leather harness + crimson trim!
+            body: Color::rgb(178, 146, 126),     // Huge weathered muscular bare torso
+            body_dark: Color::rgb(52, 48, 52),   // Heavy charcoal-iron executioner belt
+            trim: Color::rgb(58, 54, 58),        // Dark iron-leather chest cross-strap
+            sleeve: Color::rgb(178, 146, 126),   // Massive bare muscular arms
+            cuff: Color::rgb(64, 68, 74),        // Riveted dark-iron executioner gauntlets
+            leg: Color::rgb(48, 46, 52),         // Heavy charcoal executioner trousers
+            knee: Some(Color::rgb(164, 46, 44)), // Crimson-iron executioner kneeguards
+            boot: Color::rgb(44, 38, 38),        // Heavy iron-shod boots
+            boot_cuff: Color::rgb(78, 82, 88),   // Steel boot collars
+            skin: Color::rgb(178, 146, 126),
+            pauldron: Some(Color::rgb(62, 66, 72)), // Brutal dark-iron shoulder plates
+            skirt: SkirtStyle::None,
+            chest_detail: ChestDetail::CrossStraps,
+            idle_r_arm: 0.24, // Massive Executioner's Cleaver Greataxe held ready!
+            idle_l_arm: -0.08,
         },
     }
 }
@@ -1168,29 +1190,6 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
                 true,
                 true,
             );
-        }
-        SkirtStyle::BarrowsSkirt => {
-            // Guthan's chainskirt (ends above knees, jagged dark/olive chainmail diamond pattern!)
-            tb.push_loft_solid(
-                &[
-                    LoftRing { center: Vec3::new(0.0, -0.44 * hs, 0.0), rx: 0.24 * bw, rz: 0.29 * bw, color: st.body_dark },
-                    LoftRing { center: Vec3::new(0.0, -0.22 * hs, 0.0), rx: 0.21 * bw, rz: 0.26 * bw, color: st.body },
-                    LoftRing { center: Vec3::new(0.0, 0.02 * hs, 0.0), rx: 0.16 * bw, rz: 0.22 * bw, color: st.body },
-                ],
-                8,
-                0.0,
-                true,
-                true,
-            );
-            // Chainmail scale diamonds around skirt hem (iconic Guthan look!)
-            for k in 0..8 {
-                let ang = k as f32 * std::f32::consts::TAU / 8.0;
-                let px = ang.cos() * 0.235 * bw;
-                let pz = ang.sin() * 0.285 * bw;
-                let m = Mat4::from_translation(Vec3::new(px, -0.32 * hs, pz))
-                    * Mat4::from_rotation_y(-ang + std::f32::consts::FRAC_PI_2);
-                push_diamond_patch(&mut tb, m, 0.06 * bw, 0.075 * hs, Color::rgb(96, 108, 92));
-            }
         }
         SkirtStyle::None => {}
     }
@@ -1481,14 +1480,6 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
                 push_diamond_patch(&mut tb, m, 0.048 * bw, 0.068 * hs, st.trim);
             }
         }
-        ChestDetail::GuthanStuds => {
-            // Guthan's 4 horizontal chest bone studs (ref_guthan!)
-            for dz in [-0.12_f32, -0.04, 0.04, 0.12] {
-                let m = Mat4::from_translation(Vec3::new(0.195 * bw, 0.43 * hs, dz * bw))
-                    * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
-                push_diamond_patch(&mut tb, m, 0.022 * bw, 0.032 * hs, st.trim);
-            }
-        }
         ChestDetail::GoldTrimV => {
             // Rune (g) / Cleric / Monk golden V-trim & belt buckle
             for sign in [-1.0_f32, 1.0] {
@@ -1500,9 +1491,10 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
             tb.push_oriented_box_solid(bm, Vec3::new(0.022, 0.04 * hs, 0.055 * bw), Vec3::new(0.022, 0.04 * hs, 0.055 * bw), st.trim);
         }
         ChestDetail::CrossStraps => {
-            let m = Mat4::from_translation(Vec3::new(0.185 * bw, 0.36 * hs, 0.0))
+            // Raised cleanly outside chest loft (rx=0.185*bw) so it NEVER z-fights with bare skin!
+            let m = Mat4::from_translation(Vec3::new(0.206 * bw, 0.36 * hs, 0.0))
                 * Mat4::from_rotation_x(0.55);
-            tb.push_oriented_box_solid(m, Vec3::new(0.024, 0.28 * hs, 0.035 * bw), Vec3::new(0.024, 0.28 * hs, 0.035 * bw), st.trim);
+            tb.push_oriented_box_solid(m, Vec3::new(0.016, 0.27 * hs, 0.036 * bw), Vec3::new(0.016, 0.27 * hs, 0.036 * bw), st.trim);
         }
     }
 
@@ -1679,38 +1671,59 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
             );
         }
         ChampionId::Pathovic => {
-            // AUTHENTIC GUTHAN'S HORNED HELM (ref_guthan.png): dark bucket helm + horizontal eye slit + twin bone horns!
+            // Classic Medieval Executioner's Cloth Hood: dark charcoal burlap/cloth hood with draped
+            // pointed tail sweeping back, subtle crimson stitch seam, and dark eye-holes!
+            let hood = Color::rgb(42, 38, 44);
+            let hood_dark = Color::rgb(26, 22, 28);
+            let hood_hi = Color::rgb(58, 52, 62);
+            let stitch = Color::rgb(156, 44, 42);
+            // Fitted cloth hood draping over head & neck (cleanly outside skull, zero z-fighting!)
             hb.push_loft_solid(
                 &[
-                    LoftRing { center: Vec3::new(0.01 * bw, 0.06 * hs, 0.0), rx: 0.155 * bw, rz: 0.150 * bw, color: st.body },
-                    LoftRing { center: Vec3::new(0.015 * bw, 0.24 * hs, 0.0), rx: 0.165 * bw, rz: 0.158 * bw, color: st.body },
-                    LoftRing { center: Vec3::new(0.01 * bw, 0.41 * hs, 0.0), rx: 0.150 * bw, rz: 0.148 * bw, color: st.body },
-                    LoftRing { center: Vec3::new(0.0, 0.45 * hs, 0.0), rx: 0.105 * bw, rz: 0.105 * bw, color: st.body },
+                    LoftRing { center: Vec3::new(0.004 * bw, -0.02 * hs, 0.0), rx: 0.172 * bw, rz: 0.176 * bw, color: hood_dark },
+                    LoftRing { center: Vec3::new(0.012 * bw, 0.12 * hs, 0.0), rx: 0.164 * bw, rz: 0.162 * bw, color: hood },
+                    LoftRing { center: Vec3::new(0.015 * bw, 0.28 * hs, 0.0), rx: 0.168 * bw, rz: 0.164 * bw, color: hood },
+                    LoftRing { center: Vec3::new(0.004 * bw, 0.42 * hs, 0.0), rx: 0.146 * bw, rz: 0.142 * bw, color: hood_hi },
+                    LoftRing { center: Vec3::new(-0.045 * bw, 0.50 * hs, 0.0), rx: 0.105 * bw, rz: 0.102 * bw, color: hood },
                 ],
-                7,
+                8,
                 0.0,
                 true,
                 true,
             );
-            // Horizontal dark visor slit
-            let vm = Mat4::from_translation(Vec3::new(0.168 * bw, 0.27 * hs, 0.0));
-            hb.push_oriented_box_solid(vm, Vec3::new(0.016, 0.026 * hs, 0.105 * bw), Vec3::new(0.016, 0.026 * hs, 0.105 * bw), Color::rgb(12, 14, 12));
-            // Twin long curved bone horns protruding sideways & slightly forward (iconic Guthan silhouette!)
+            // Iconic drooping pointed cloth executioner tail hanging down the back of his head!
+            hb.push_loft_solid(
+                &[
+                    LoftRing { center: Vec3::new(-0.045 * bw, 0.49 * hs, 0.0), rx: 0.098 * bw, rz: 0.096 * bw, color: hood },
+                    LoftRing { center: Vec3::new(-0.165 * bw, 0.47 * hs, 0.0), rx: 0.072 * bw, rz: 0.074 * bw, color: hood_hi },
+                    LoftRing { center: Vec3::new(-0.245 * bw, 0.35 * hs, 0.0), rx: 0.044 * bw, rz: 0.046 * bw, color: hood },
+                    LoftRing { center: Vec3::new(-0.265 * bw, 0.21 * hs, 0.0), rx: 0.016 * bw, rz: 0.018 * bw, color: hood_dark },
+                ],
+                6,
+                0.0,
+                false,
+                true,
+            );
+            // Subtle crimson cloth collar trim at the bottom hem of the hood
+            hb.push_loft_solid(
+                &[
+                    LoftRing { center: Vec3::new(0.004 * bw, -0.025 * hs, 0.0), rx: 0.178 * bw, rz: 0.182 * bw, color: stitch },
+                    LoftRing { center: Vec3::new(0.004 * bw, 0.015 * hs, 0.0), rx: 0.176 * bw, rz: 0.180 * bw, color: stitch },
+                ],
+                8,
+                0.0,
+                false,
+                false,
+            );
+            // Twin dark cut-out eye holes on the front of the cloth hood
             for sign in [-1.0_f32, 1.0] {
-                let hm = Mat4::from_translation(Vec3::new(0.05 * bw, 0.35 * hs, sign * 0.135 * bw))
-                    * Mat4::from_rotation_x(sign * -1.25)
-                    * Mat4::from_rotation_z(-0.28);
-                hb.push_loft_solid_transformed(
-                    hm,
-                    &[
-                        LoftRing { center: Vec3::ZERO, rx: 0.056, rz: 0.056, color: st.trim },
-                        LoftRing { center: Vec3::new(0.05, 0.22, 0.0), rx: 0.036, rz: 0.036, color: st.trim },
-                        LoftRing { center: Vec3::new(0.12, 0.44, 0.0), rx: 0.008, rz: 0.008, color: st.trim },
-                    ],
-                    6,
-                    0.0,
-                    false,
-                    false,
+                let em = Mat4::from_translation(Vec3::new(0.168 * bw, 0.262 * hs, sign * 0.052 * bw))
+                    * Mat4::from_rotation_y(sign * -0.22);
+                hb.push_oriented_box_solid(
+                    em,
+                    Vec3::new(0.014, 0.024 * hs, 0.032 * bw),
+                    Vec3::new(0.014, 0.020 * hs, 0.028 * bw),
+                    Color::rgb(10, 8, 10),
                 );
             }
         }
@@ -2319,8 +2332,8 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
             }
         }
         ChampionId::Pathovic => {
-            // Authentic GUTHAN'S WARSPEAR held vertically touching ground (ref_guthan.png!)
-            add_guthan_warspear(&mut rab, right_hand);
+            // Massive Executioner's Cleaver Greataxe held ready!
+            add_executioner_axe(&mut rab, right_hand);
         }
         ChampionId::Pyra => {
             // Cute floating fiery ember wisp hovering above her right hand!
@@ -2503,19 +2516,49 @@ fn add_osrs_kiteshield(b: &mut MeshBuilder, center: Vec3, panel_col: Color, trim
     b.push_oriented_box_solid(spine, Vec3::new(0.042, 0.43, 0.024), Vec3::new(0.042, 0.43, 0.024), trim_col);
 }
 
-/// Iconic Guthan's Warspear held vertically beside the right side down to the ground (ref_guthan.png!).
-fn add_guthan_warspear(b: &mut MeshBuilder, hand: Vec3) {
-    let m = Mat4::from_translation(hand + Vec3::new(0.08, 0.20, 0.08))
-        * Mat4::from_rotation_z(-0.20);
-    b.push_oriented_box_solid(m, Vec3::new(0.032, 1.08, 0.032), Vec3::new(0.032, 1.08, 0.032), Color::rgb(46, 46, 38));
-    let tip = [
-        Vec2::new(-0.055, 1.05),
-        Vec2::new(0.055, 1.05),
-        Vec2::new(0.11, 1.34),
-        Vec2::new(0.02, 1.76),
-        Vec2::new(-0.085, 1.40),
+/// Massive dark-iron Executioner's Cleaver Greataxe with crimson-forged edge for Pat'hovic!
+fn add_executioner_axe(b: &mut MeshBuilder, hand: Vec3) {
+    let m = Mat4::from_translation(hand + Vec3::new(0.10, 0.18, 0.08))
+        * Mat4::from_rotation_z(-0.24);
+    // Heavy iron-bound oak haft
+    b.push_oriented_box_solid(
+        m,
+        Vec3::new(0.038, 0.96, 0.038),
+        Vec3::new(0.034, 0.96, 0.034),
+        Color::rgb(52, 42, 36),
+    );
+    // Massive broad curved executioner cleaver blade
+    let blade = [
+        Vec2::new(0.02, 0.42),
+        Vec2::new(0.38, 0.30),
+        Vec2::new(0.46, 0.72),
+        Vec2::new(0.36, 1.08),
+        Vec2::new(0.02, 0.96),
     ];
-    b.push_beveled_plate(m, &tip, Vec2::new(0.0, 1.34), 0.030, 0.007, Color::rgb(118, 122, 112), Color::rgb(74, 78, 70));
+    b.push_beveled_plate(
+        m,
+        &blade,
+        Vec2::new(0.24, 0.70),
+        0.036,
+        0.008,
+        Color::rgb(78, 82, 88),
+        Color::rgb(172, 44, 42),
+    );
+    // Rear iron counter-spike
+    let spike = [
+        Vec2::new(-0.02, 0.62),
+        Vec2::new(-0.22, 0.74),
+        Vec2::new(-0.02, 0.84),
+    ];
+    b.push_beveled_plate(
+        m,
+        &spike,
+        Vec2::new(-0.09, 0.73),
+        0.026,
+        0.006,
+        Color::rgb(58, 62, 68),
+        Color::rgb(96, 102, 110),
+    );
 }
 
 /// Tall upright OSRS Mage Staff (Battlestaff with orb or Ahrim gnarled branches).

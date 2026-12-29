@@ -65,7 +65,7 @@ BOBA is split into 5 small, focused Rust crates:
 
 | Crate | Responsibility |
 |---|---|
-| `boba-sim` | Pure 2D 60 Hz deterministic simulation (`glam` + `slotmap`), flat L1 `SpatialHash`, A* pathing, Fog of War, Riot-style minion/turret AI, champion kits (`Mongo`, `Valkor`, `Sylva`, with 7 more in [`docs/champions/ROSTER.md`](docs/champions/ROSTER.md)). Zero rendering or network dependencies. |
+| `boba-sim` | Pure 2D 60 Hz deterministic simulation (`glam` + `slotmap`), flat L1 `SpatialHash`, A* pathing, Fog of War, Riot-style minion/turret AI, and all 10 full champion kits (`Mongo`, `Walldo`, `Catch-o`, `Kitena`, `Berso`, `Pyra`, `Rick`, `Jester`, `Sorora`, `Pat'hovic` — see [`docs/champions/ROSTER.md`](docs/champions/ROSTER.md)). Zero rendering or network dependencies. |
 | `boba-protocol` | Compact binary wire protocol (`serde` + `postcard`) keeping team-filtered 60 Hz snapshots under 1,200 bytes (single UDP MTU) with anti-maphack visibility filtering. |
 | `boba-net` | Thin zero-copy Rust FFI wrapper over `libenet`. |
 | `boba-server` | Authoritative 60 Hz headless & embeddable server with hybrid spin-sleep pacing and UDP `7778` LAN discovery. |

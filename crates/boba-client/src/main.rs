@@ -227,6 +227,7 @@ struct CliArgs {
     connect: Option<(String, u16)>,
     screenshot: Option<String>,
     showcase: bool,
+    no_hud: bool,
     sandbox: bool,
     open_settings: bool,
     open_controls: bool,
@@ -242,6 +243,7 @@ fn parse_cli_args() -> CliArgs {
         connect: None,
         screenshot: None,
         showcase: false,
+        no_hud: false,
         sandbox: false,
         open_settings: false,
         open_controls: false,
@@ -265,6 +267,9 @@ fn parse_cli_args() -> CliArgs {
             }
             "--showcase" => {
                 out.showcase = true;
+            }
+            "--no-hud" => {
+                out.no_hud = true;
             }
             "--sandbox" | "--offline" => {
                 out.sandbox = true;
@@ -454,9 +459,9 @@ fn main() {
 
     let mut camera = MobaCamera::new(Vec2::new(-12.0, -12.0));
     if cli.showcase {
-        camera.target = Vec2::ZERO;
-        camera.distance = 13.5;
-        camera.pitch_deg = 28.0;
+        camera.target = Vec2::new(0.0, 0.35);
+        camera.distance = 12.0;
+        camera.pitch_deg = 17.5;
         camera.locked = false;
     }
 
@@ -2290,6 +2295,7 @@ fn main() {
 
                 unsafe { EndMode3D() };
 
+                if !cli.no_hud {
                 for lbl in &scene.labels {
                     hud_state.draw_unit_healthbar(lbl, rl_cam, &fonts, loc, dt, ui_scale);
                 }
@@ -2377,6 +2383,7 @@ fn main() {
                     ui_scale,
                     mm_reserved,
                 );
+                }
 
                 // Team surrender vote panel (online)
                 if let GameMode::Online { net, .. } = mode

@@ -230,6 +230,40 @@ impl World {
                     visual: ZoneVisual::WalldoSlam,
                 });
             }
+            ForcedMoveArrival::PathovicWSlam {
+                radius,
+                damage,
+                stun_duration,
+            } => {
+                let team = self.units.get(mover).map_or(Team::Neutral, |u| u.team);
+                let victims = self.query_enemies_in_radius(pos, radius, team);
+                for vid in victims {
+                    if self.units.get(vid).is_some_and(|e| e.alive && !e.kind.is_structure()) {
+                        self.queue_damage(DamageRequest {
+                            source: mover,
+                            target: vid,
+                            raw_amount: damage,
+                            dmg_type: DamageType::Physical,
+                            is_basic_attack: false,
+                            is_crit: false,
+                        });
+                        self.apply_cc_or_buff(
+                            vid,
+                            BuffKind::Stun,
+                            Some(mover),
+                            stun_duration,
+                            1,
+                            1,
+                            0.0,
+                        );
+                    }
+                }
+                self.events.push(SimEvent::ImpactBurst {
+                    pos,
+                    radius,
+                    visual: ZoneVisual::ExecutionerSlam,
+                });
+            }
         }
     }
 

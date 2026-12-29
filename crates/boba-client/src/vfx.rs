@@ -80,6 +80,9 @@ impl ProjectileMeshes {
             ProjectileVisual::JesterDagger => {
                 (self.arrow, [0.95, 0.26, 0.44, 1.0], true, 0.0, time * 18.0, Vec3::new(0.95, 1.25, 1.25))
             }
+            ProjectileVisual::ExecutionerAxe => {
+                (self.rust_hook, [0.86, 0.30, 0.28, 1.0], false, time * 20.0, 0.0, Vec3::new(1.35, 1.35, 1.35))
+            }
         };
 
         shader.set_pass_mode(if emissive { PASS_FLAME } else { PASS_NORMAL });
@@ -1006,6 +1009,8 @@ impl CombatVfx {
                 ZoneVisual::JesterDecoy => Color::rgba(196, 52, 118, alpha),
                 ZoneVisual::StarCall => Color::rgba(255, 224, 104, alpha),
                 ZoneVisual::EquinoxSilence => Color::rgba(182, 114, 248, alpha),
+                ZoneVisual::ExecutionerSlam => Color::rgba(196, 62, 54, alpha),
+                ZoneVisual::UnbreakableRoar => Color::rgba(242, 112, 68, alpha),
             };
             draw_ground_ring(b.pos, 0.08, (r - 0.35).max(0.05), r, col);
             draw_ground_disc(b.pos, 0.07, r, Color::rgba(col.r, col.g, col.b, alpha / 4));
@@ -1141,6 +1146,8 @@ pub fn draw_ground_zone(pos: Vec2, radius: f32, progress: f32, visual: ZoneVisua
         ZoneVisual::JesterDecoy => Color::rgba(192, 48, 112, 125),
         ZoneVisual::StarCall => Color::rgba(255, 222, 98, 200),
         ZoneVisual::EquinoxSilence => Color::rgba(186, 118, 252, 210),
+        ZoneVisual::ExecutionerSlam => Color::rgba(196, 62, 54, 195),
+        ZoneVisual::UnbreakableRoar => Color::rgba(242, 112, 68, 205),
     };
     if visual == ZoneVisual::EquinoxSilence {
         // High-clarity Silence + impending Root telegraph: crisp violet-gold outer ring + filling root ring!

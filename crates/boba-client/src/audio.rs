@@ -566,6 +566,10 @@ impl AudioEngine {
             (ChampionId::Sorora, SpellSlot::W) => (Some(SfxId::Heal), 1.08),
             (ChampionId::Sorora, SpellSlot::E) => (Some(SfxId::SpellWhoosh), 0.92),
             (ChampionId::Sorora, SpellSlot::R) => (Some(SfxId::Heal), 0.88),
+            (ChampionId::Pathovic, SpellSlot::Q) => (None, 1.0),
+            (ChampionId::Pathovic, SpellSlot::W) => (Some(SfxId::SpellDash), 0.72),
+            (ChampionId::Pathovic, SpellSlot::E) => (Some(SfxId::SpellSeismicSlam), 0.85),
+            (ChampionId::Pathovic, SpellSlot::R) => (Some(SfxId::SpellIronWall), 0.68),
             (_, SpellSlot::R) => (Some(SfxId::SpellSeismicSlam), 1.0),
             _ => (Some(SfxId::SpellWhoosh), 1.0),
         };
@@ -680,6 +684,8 @@ impl AudioEngine {
                         ZoneVisual::JesterDecoy => SfxId::SpellTempest,
                         ZoneVisual::StarCall => SfxId::SpellCrystalArrow,
                         ZoneVisual::EquinoxSilence => SfxId::CcRoot,
+                        ZoneVisual::ExecutionerSlam => SfxId::SpellSeismicSlam,
+                        ZoneVisual::UnbreakableRoar => SfxId::SpellIronWall,
                     };
                     self.play_world(id, pos, cam_center, 0.66, 1.0);
                 }
@@ -792,6 +798,9 @@ impl AudioEngine {
                 }
                 ProjectileVisual::JesterDagger => {
                     self.play_world(SfxId::HitMeleeWood, pos, cam_center, 0.56, 1.42);
+                }
+                ProjectileVisual::ExecutionerAxe => {
+                    self.play_world(SfxId::HitMeleeHeavy, pos, cam_center, 0.68, 0.78);
                 }
                 ProjectileVisual::Pyroclasm => {
                     self.play_world(SfxId::SpellFlameBurst, pos, cam_center, 0.80, 1.14);

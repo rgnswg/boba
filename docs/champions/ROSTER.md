@@ -20,7 +20,7 @@ BOBA abraza un tono **meta / satirico (sin cringe)** que combina la silueta OSRS
 | 07 | `07-rick.md` | **Rick** (`Rick`) | Mago clasico Merlin/Gandalf glass cannon, escalado infinito (+0.5/+1 AP), portal hipnotico y confetis/espantasuegras en R | ControlMage | Ranged (`8.20m`) / Cetro Azul | Mana (`460`) | Implementado (`P+QWER`) |
 | 08 | `08-jester.md` | **Jester** (`Jester`) | Arlequin asesino tipo Shaco con Reliquia de Vida truchada (bait ARAM), sigilo y backstab | Assassin | Melee (`1.00m`) / `TwinDaggers` | Energia (`200`) | Implementado (`P+QWER`) |
 | 09 | `09-sorora.md` | **Sorora** (`Sorora`) | Support enchanter kemonomimi gatuno tipo Soraka (curas interactivas Q->W + silencio/root + wish global) | Support | Ranged (`8.00m`) / Cetro | Mana (`450`) | Implementado (`P+QWER`) |
-| 10 | `10-pathovic.md` | **Pat'hovic** (`Vexar`) | Coloso musculoso con casco de verdugo (chase + W gap-closer CC + E -AS + R aguante) | Juggernaut / Tank | Melee (`1.40m`) / `CryptMace` | Sin Mana (`0`) | En Diseno (Rig + Stats) |
+| 10 | `10-pathovic.md` | **Pat'hovic** (`Pathovic`) | Coloso musculoso con casco de verdugo (Q hacha %HP + W salto Stun + E -AS + R cleanse 55% DR) | Juggernaut / Tank | Melee (`1.40m`) / `ExecutionerAxe` | Sin Mana (`0`) | Implementado (`P+QWER`) |
 
 ---
 

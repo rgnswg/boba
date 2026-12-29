@@ -55,15 +55,13 @@ impl PortraitLibrary {
         let mut champs: Vec<RenderTexture2D> = Vec::with_capacity(ChampionId::ALL.len());
         for champ in ChampionId::ALL {
             let meta = champ.meta();
-            let hs = meta.height_scale;
-            // Tight 3/4 bust portrait framing face, helm, and upper shoulders cleanly (accounts for Pyra's hover!)
-            let float_offset = if champ == ChampionId::Pyra { 0.34 } else { 0.0 };
-            let target_y = 1.62 * hs + float_offset;
+            // Calibrated 3/4 bust portrait using each champion's actual rig height, width & headgear!
+            let (target_y, dist, fovy) = champ_meshes.portrait_camera_params(champ);
             let cam = Camera3D {
-                position: Vector3::new(1.58, target_y + 0.08, 0.56),
+                position: Vector3::new(dist, target_y + 0.06, dist * 0.35),
                 target: Vector3::new(0.0, target_y, 0.0),
                 up: Vector3::new(0.0, 1.0, 0.0),
-                fovy: 29.0,
+                fovy,
                 projection: CAMERA_PERSPECTIVE,
             };
             let bg = Color::rgb(

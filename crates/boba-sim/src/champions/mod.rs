@@ -3,6 +3,7 @@ pub mod catcho;
 pub mod jester;
 pub mod kitena;
 pub mod mongo;
+pub mod pathovic;
 pub mod pyra;
 pub mod rick;
 pub mod sorora;
@@ -63,7 +64,7 @@ impl ChampionId {
             ChampionId::Rick => &rick::SPELLS,
             ChampionId::Jester => &jester::SPELLS,
             ChampionId::Sorora => &sorora::SPELLS,
-            _ => &PLACEHOLDER_SPELLS,
+            ChampionId::Pathovic => &pathovic::SPELLS,
         }
     }
 
@@ -78,23 +79,13 @@ impl ChampionId {
             ChampionId::Rick => "Sabiduría Sin Límites",
             ChampionId::Jester => "Puñalada Trapera",
             ChampionId::Sorora => "Instinto Felino",
-            _ => "Pasiva (Etapa 5)",
+            ChampionId::Pathovic => "Piel de Verdugo",
         }
     }
 
     pub fn has_full_kit(self) -> bool {
-        matches!(
-            self,
-            ChampionId::Mongo
-                | ChampionId::Walldo
-                | ChampionId::Catcho
-                | ChampionId::Kitena
-                | ChampionId::Berso
-                | ChampionId::Pyra
-                | ChampionId::Rick
-                | ChampionId::Jester
-                | ChampionId::Sorora
-        )
+        let _ = self;
+        true
     }
 }
 
@@ -189,30 +180,7 @@ pub fn execute_spell(
         ChampionId::Rick => rick::cast(world, caster, slot, target_pos, target_unit),
         ChampionId::Jester => jester::cast(world, caster, slot, target_pos, target_unit),
         ChampionId::Sorora => sorora::cast(world, caster, slot, target_pos, target_unit),
-        _ => {
-            // Simple energy bolt fallback for Stage 5 champions so every key feels responsive
-            if slot == SpellSlot::Q {
-                let Some(u) = world.units.get(caster) else { return };
-                let dir = (target_pos - u.pos).normalize_or_zero();
-                let dir = if dir.length_squared() > 0.0 { dir } else { Vec2::from_angle(u.facing) };
-                world.spawn_linear_projectile(
-                    caster,
-                    u.pos + dir * 0.5,
-                    dir,
-                    22.0,
-                    9.5,
-                    0.5,
-                    crate::projectiles::ProjectileHitFilter::Enemies,
-                    ProjectileVisual::StormOrb,
-                    crate::projectiles::ProjectileEffect::GenericSpell {
-                        damage: 70.0 + u.stats.ad * 0.5,
-                        dmg_type: crate::events::DamageType::Magic,
-                    },
-                    0,
-                    0,
-                );
-            }
-        }
+        ChampionId::Pathovic => pathovic::cast(world, caster, slot, target_pos, target_unit),
     }
 }
 
@@ -481,18 +449,18 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
     ChampionMeta {
         id: ChampionId::Pathovic,
         name: "Pat'hovic",
-        title: "Señor de la Cripta",
+        title: "El Verdugo Imparable",
         role: ChampionRole::Juggernaut,
         weapon: WeaponStyle::CryptMace,
         base_stats: BaseStats {
-            max_hp: 710.0,
-            hp_regen: 1.9,
+            max_hp: 760.0,
+            hp_regen: 2.8,
             max_mana: 0.0,
             mana_regen: 0.0,
             ad: 70.0,
             ap: 20.0,
-            armor: 40.0,
-            mr: 34.0,
+            armor: 42.0,
+            mr: 36.0,
             attack_speed: 0.72,
             attack_windup: 0.26,
             attack_range: 1.40,
@@ -502,9 +470,9 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
         attack_projectile: None,
         radius: 0.74,
         ghosted_passive: false,
-        height_scale: 1.12,
-        body_width: 1.12,
-        primary_rgb: [46, 118, 98],
-        accent_rgb: [96, 244, 192],
+        height_scale: 1.14,
+        body_width: 1.20,
+        primary_rgb: [64, 68, 74],
+        accent_rgb: [176, 54, 48],
     },
 ];

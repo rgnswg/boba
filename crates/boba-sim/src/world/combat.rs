@@ -962,6 +962,29 @@ impl World {
                 });
                 self.apply_cc_or_buff(target, BuffKind::Slow, Some(owner), 2.2, 1, 1, slow);
             }
+            ProjectileEffect::PathovicCleaver {
+                base_damage,
+                current_hp_pct,
+                slow,
+            } => {
+                let dmg = self.units.get(target).map_or(base_damage, |t| {
+                    let raw = (base_damage + t.hp * current_hp_pct).max(75.0);
+                    if t.kind.is_minion() {
+                        raw.min(240.0)
+                    } else {
+                        raw
+                    }
+                });
+                self.queue_damage(DamageRequest {
+                    source: owner,
+                    target,
+                    raw_amount: dmg,
+                    dmg_type: DamageType::Magic,
+                    is_basic_attack: false,
+                    is_crit: false,
+                });
+                self.apply_cc_or_buff(target, BuffKind::Slow, Some(owner), 2.0, 1, 1, slow);
+            }
             ProjectileEffect::GenericSpell { damage, dmg_type } => {
                 self.queue_damage(DamageRequest {
                     source: owner,
@@ -1469,6 +1492,15 @@ impl World {
                 if !has_enemy_minion {
                     mult *= 1.0 / 3.0;
                 }
+            }
+
+            // Pat'hovic R (Unbreakable Will): 55% flat damage reduction vs Physical & Magic damage!
+            if req.dmg_type != DamageType::True && target.buffs.has(BuffKind::PathovicUnbreakable) {
+                let dr = target
+                    .buffs
+                    .value(BuffKind::PathovicUnbreakable)
+                    .clamp(0.0, 0.75);
+                mult *= 1.0 - dr;
             }
 
             let mitigated = (req.raw_amount * mult).max(0.0);

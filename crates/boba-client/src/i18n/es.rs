@@ -479,12 +479,28 @@ pub static ES: Locale = Locale {
         ChampionLocale {
             title: "El Verdugo Imparable",
             passive_name: "Piel de Verdugo",
-            passive_desc: "Campeón en vista previa - kit completo Q/W/E/R en Etapa 5.",
+            passive_desc: "Sin Maná. Regenera vida adicional acelerada según la vida faltante.",
             spells: [
-                SpellLocale { name: "Estocada", short_desc: "Proyectil de vista previa.", detail_desc: "70 + 50% AD daño mágico (vista previa)." },
-                SpellLocale { name: "Drenar Alma", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
-                SpellLocale { name: "Barrido", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
-                SpellLocale { name: "Juramento", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
+                SpellLocale {
+                    name: "Hacha de Verdugo",
+                    short_desc: "Arroja un hacha giratoria pesada que inflige daño % de vida actual y ralentiza un 40%.",
+                    detail_desc: "Línea 10.5m. 55 + 16% vida actual daño mágico (mín 75) + 40% Slow por 2.0s.",
+                },
+                SpellLocale {
+                    name: "Salto del Verdugo",
+                    short_desc: "Salta hasta 6.2m e impacta con fuerza al caer, dañando y Aturdiendo enemigos cercanos.",
+                    detail_desc: "Radio 2.3m. Inflige 80 + 55% AD daño físico y Aturde durante 0.85s.",
+                },
+                SpellLocale {
+                    name: "Golpe Sísmico",
+                    short_desc: "Golpea el suelo ganando Escudo y Armadura, y reduce un 35% la Velocidad de Ataque enemiga.",
+                    detail_desc: "Radio 4.0m. 75 + 45% AD + 35% Armadura daño físico, -35% AS enemiga (3.0s), escudo 85 + 8% HP Máx y +25 Armadura.",
+                },
+                SpellLocale {
+                    name: "Voluntad Inquebrantable",
+                    short_desc: "¡Usable bajo CC! Limpia todo CC activo al instante y reduce un 55% el daño recibido por 6.0s.",
+                    detail_desc: "Limpia Stun/Root/Silence/Slow/Taunt, otorga 55% reducción de daño, +15 AD y +10% MS por 6.0s.",
+                },
             ],
         },
     ],

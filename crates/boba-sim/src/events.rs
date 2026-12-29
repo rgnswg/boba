@@ -89,6 +89,7 @@ pub enum ProjectileVisual {
     RickUlt = 15,
     WhiteBolt = 16,
     JesterDagger = 17,
+    ExecutionerAxe = 18,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +111,8 @@ pub enum ZoneVisual {
     JesterDecoy = 13,
     StarCall = 14,
     EquinoxSilence = 15,
+    ExecutionerSlam = 16,
+    UnbreakableRoar = 17,
 }
 
 /// Simulation events emitted during a tick for VFX, floating combat text, hit-flashes & network.

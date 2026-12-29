@@ -178,6 +178,11 @@ pub enum BuffKind {
     // Sorora
     SororaRejuv,         // Q hit on champion: +15% MS & empowers next W Astral Heal
     SororaSprint,        // Passive: +25% MS when an allied champion is below 45% HP
+
+    // Pat'hovic
+    AttackSpeedSlow,     // E (Iron Tremor): reduces enemy Attack Speed (-35% AS for 3.0s)
+    PathovicArmor,       // E: +25 temporary Armor
+    PathovicUnbreakable, // R: 55% damage reduction + +15 AD + +10% MS (Alistar-style)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -399,6 +404,16 @@ impl BuffContainer {
                 }
                 BuffKind::SororaSprint => {
                     mods.pct_move_speed += b.value;
+                }
+                BuffKind::AttackSpeedSlow => {
+                    mods.bonus_as_pct -= b.value;
+                }
+                BuffKind::PathovicArmor => {
+                    mods.flat_armor += b.value;
+                }
+                BuffKind::PathovicUnbreakable => {
+                    mods.flat_ad += 15.0;
+                    mods.pct_move_speed += 0.10;
                 }
             }
         }

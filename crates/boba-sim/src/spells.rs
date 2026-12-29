@@ -151,6 +151,7 @@ pub enum ForcedMoveArrival {
     WalldoECharge { hit_radius: f32, damage: f32 },
     WalldoRSlam { radius: f32, damage: f32 },
     MongoRKickTarget { kicker: UnitId, wall_stun: f32, splash_damage: f32 },
+    PathovicWSlam { radius: f32, damage: f32, stun_duration: f32 },
 }
 
 /// Ground AoE zone with telegraph delay (e.g. Walldo R landing indicator, future Ziggs/Rick zones).

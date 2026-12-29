@@ -479,12 +479,28 @@ pub static EN: Locale = Locale {
         ChampionLocale {
             title: "Masked Executioner",
             passive_name: "Unstoppable Grit",
-            passive_desc: "Preview champion - full Q/W/E/R kit coming in Stage 5.",
+            passive_desc: "No Mana. Rapidly regenerates extra Health scaling with missing HP.",
             spells: [
-                SpellLocale { name: "Spear Thrust", short_desc: "Preview energy bolt.", detail_desc: "70 + 50% AD magic damage (preview)." },
-                SpellLocale { name: "Soul Drain", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
-                SpellLocale { name: "Crypt Sweep", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
-                SpellLocale { name: "Barrows Oath", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
+                SpellLocale {
+                    name: "Executioner's Cleaver",
+                    short_desc: "Hurl a heavy spinning cleaver dealing % current HP magic damage and Slowing by 40%.",
+                    detail_desc: "10.5m line. 55 + 16% current HP magic damage (min 75) + 40% Slow for 2.0s.",
+                },
+                SpellLocale {
+                    name: "Brutal Lunge",
+                    short_desc: "Leap forward up to 6.2m, slamming the ground on landing to damage and Stun nearby foes.",
+                    detail_desc: "2.3m impact radius. Deals 80 + 55% AD physical damage and Stuns for 0.85s.",
+                },
+                SpellLocale {
+                    name: "Iron Tremor",
+                    short_desc: "Slam the ground, gaining a Shield & Armor while reducing nearby enemies' Attack Speed by 35%.",
+                    detail_desc: "4.0m radius. 75 + 45% AD + 35% Armor physical damage, -35% enemy AS (3.0s), +85 + 8% Max HP shield & +25 Armor.",
+                },
+                SpellLocale {
+                    name: "Unbreakable Will",
+                    short_desc: "Castable while CC'd! Instantly Cleanse all CC and reduce incoming damage by 55% for 6.0s.",
+                    detail_desc: "Cleanses Stun/Root/Silence/Slow/Taunt, grants 55% damage reduction, +15 AD, and +10% MS for 6.0s.",
+                },
             ],
         },
     ],

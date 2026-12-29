@@ -174,6 +174,10 @@ pub enum BuffKind {
     // Jester
     JesterStealth,       // Q/R: Short stealth + bonus move speed (breaks on attack/spell)
     JesterAmbush,        // Q/R: Next basic attack deals bonus physical ambush damage
+
+    // Sorora
+    SororaRejuv,         // Q hit on champion: +15% MS & empowers next W Astral Heal
+    SororaSprint,        // Passive: +25% MS when an allied champion is below 45% HP
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -390,6 +394,12 @@ impl BuffContainer {
                     mods.pct_move_speed += b.value;
                 }
                 BuffKind::JesterAmbush => {}
+                BuffKind::SororaRejuv => {
+                    mods.pct_move_speed += b.value;
+                }
+                BuffKind::SororaSprint => {
+                    mods.pct_move_speed += b.value;
+                }
             }
         }
 

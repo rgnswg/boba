@@ -450,13 +450,29 @@ pub static EN: Locale = Locale {
         // 8: Sorora
         ChampionLocale {
             title: "Astral Cat Cleric",
-            passive_name: "Feline Sprint",
-            passive_desc: "Preview champion - full Q/W/E/R kit coming in Stage 5.",
+            passive_name: "Feline Instinct",
+            passive_desc: "Gains +25% Move Speed whenever an allied champion is below 45% HP.",
             spells: [
-                SpellLocale { name: "Sun Bolt", short_desc: "Preview energy bolt.", detail_desc: "70 + 50% AD magic damage (preview)." },
-                SpellLocale { name: "Blessing", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
-                SpellLocale { name: "Sanctuary", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
-                SpellLocale { name: "Solar Flare", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
+                SpellLocale {
+                    name: "Starcall",
+                    short_desc: "Call down a star that damages and Slows foes. Hitting a champion heals Sorora and empowers W.",
+                    detail_desc: "2.3m radius (0.42s). 75 + 50% AP magic damage + 30% Slow. Champion hit heals 60 + 35% AP & grants Rejuvenation (+15% MS).",
+                },
+                SpellLocale {
+                    name: "Astral Heal",
+                    short_desc: "Sacrifice 10% Max HP (5% with Rejuvenation) to heal a targeted ally champion (or shield self).",
+                    detail_desc: "6.0m targeted. Heals ally 125 + 65% AP (+45 + 25% AP with Rejuv). Self-cast grants a 55 + 30% AP shield.",
+                },
+                SpellLocale {
+                    name: "Equinox Snare",
+                    short_desc: "Create a 1.5s zone that Silences all enemies inside, then Roots anyone still standing in it.",
+                    detail_desc: "2.8m radius. 60 + 40% AP magic + continuous Silence; at 1.5s deals 70 + 45% AP magic + 1.35s Root.",
+                },
+                SpellLocale {
+                    name: "Global Wish",
+                    short_desc: "Instantly heal every living allied champion on the map (+50% stronger below 40% HP).",
+                    detail_desc: "Global heal: 160 + 60% AP (+50% below 40% HP) and cleanses Slows and Silences.",
+                },
             ],
         },
         // 9: Pat'hovic

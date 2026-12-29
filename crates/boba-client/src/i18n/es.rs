@@ -451,12 +451,28 @@ pub static ES: Locale = Locale {
         ChampionLocale {
             title: "Enchanter Gatuna",
             passive_name: "Instinto Felino",
-            passive_desc: "Campeón en vista previa - kit completo Q/W/E/R en Etapa 5.",
+            passive_desc: "Gana +25% Velocidad de Movimiento cuando un campeón aliado está por debajo del 45% de vida.",
             spells: [
-                SpellLocale { name: "Rayo Solar", short_desc: "Proyectil de vista previa.", detail_desc: "70 + 50% AD daño mágico (vista previa)." },
-                SpellLocale { name: "Bendición", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
-                SpellLocale { name: "Santuario", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
-                SpellLocale { name: "Destello Solar", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
+                SpellLocale {
+                    name: "Lluvia Estelar",
+                    short_desc: "Invoca una estrella que daña y ralentiza. Al golpear campeones, cura a Sorora y potencia la W.",
+                    detail_desc: "Radio 2.3m (0.42s). 75 + 50% AP daño mágico + 30% Slow. Golpear campeón cura 60 + 35% AP y da Rejuvenecimiento (+15% MS).",
+                },
+                SpellLocale {
+                    name: "Infusión Astral",
+                    short_desc: "Sacrifica 10% de Vida Máx (5% con Rejuvenecimiento) para curar fuerte a un aliado (o escudo propio).",
+                    detail_desc: "6.0m dirigido. Cura 125 + 65% AP (+45 + 25% AP con Rejuv). Sobre sí misma otorga escudo de 55 + 30% AP.",
+                },
+                SpellLocale {
+                    name: "Zona de Silencio",
+                    short_desc: "Zona de 1.5s que Silencia a todos los enemigos adentro y luego Inmoviliza (Root) a los que sigan ahí.",
+                    detail_desc: "Radio 2.8m. 60 + 40% AP mágico + Silencio continuo; a los 1.5s inflige 70 + 45% AP + 1.35s Root.",
+                },
+                SpellLocale {
+                    name: "Bendición Global",
+                    short_desc: "Cura al instante a todos los campeones aliados del mapa (+50% más fuerte bajo 40% HP).",
+                    detail_desc: "Curación global: 160 + 60% AP (+50% bajo 40% HP) y limpia Ralentizaciones y Silencios.",
+                },
             ],
         },
         // 9: Pat'hovic

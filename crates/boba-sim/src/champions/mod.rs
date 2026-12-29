@@ -5,6 +5,7 @@ pub mod kitena;
 pub mod mongo;
 pub mod pyra;
 pub mod rick;
+pub mod sorora;
 pub mod walldo;
 
 use crate::events::ProjectileVisual;
@@ -61,6 +62,7 @@ impl ChampionId {
             ChampionId::Pyra => &pyra::SPELLS,
             ChampionId::Rick => &rick::SPELLS,
             ChampionId::Jester => &jester::SPELLS,
+            ChampionId::Sorora => &sorora::SPELLS,
             _ => &PLACEHOLDER_SPELLS,
         }
     }
@@ -75,6 +77,7 @@ impl ChampionId {
             ChampionId::Pyra => "Brasa Viva",
             ChampionId::Rick => "Sabiduría Sin Límites",
             ChampionId::Jester => "Puñalada Trapera",
+            ChampionId::Sorora => "Instinto Felino",
             _ => "Pasiva (Etapa 5)",
         }
     }
@@ -90,6 +93,7 @@ impl ChampionId {
                 | ChampionId::Pyra
                 | ChampionId::Rick
                 | ChampionId::Jester
+                | ChampionId::Sorora
         )
     }
 }
@@ -184,6 +188,7 @@ pub fn execute_spell(
         ChampionId::Pyra => pyra::cast(world, caster, slot, target_pos, target_unit),
         ChampionId::Rick => rick::cast(world, caster, slot, target_pos, target_unit),
         ChampionId::Jester => jester::cast(world, caster, slot, target_pos, target_unit),
+        ChampionId::Sorora => sorora::cast(world, caster, slot, target_pos, target_unit),
         _ => {
             // Simple energy bolt fallback for Stage 5 champions so every key feels responsive
             if slot == SpellSlot::Q {

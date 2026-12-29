@@ -562,6 +562,10 @@ impl AudioEngine {
             (ChampionId::Kitena, SpellSlot::W) => (Some(SfxId::SpellFrostVolley), 1.0),
             (ChampionId::Kitena, SpellSlot::E) => (None, 1.0),
             (ChampionId::Kitena, SpellSlot::R) => (None, 1.0),
+            (ChampionId::Sorora, SpellSlot::Q) => (Some(SfxId::SpellCrystalArrow), 1.32),
+            (ChampionId::Sorora, SpellSlot::W) => (Some(SfxId::Heal), 1.08),
+            (ChampionId::Sorora, SpellSlot::E) => (Some(SfxId::SpellWhoosh), 0.92),
+            (ChampionId::Sorora, SpellSlot::R) => (Some(SfxId::Heal), 0.88),
             (_, SpellSlot::R) => (Some(SfxId::SpellSeismicSlam), 1.0),
             _ => (Some(SfxId::SpellWhoosh), 1.0),
         };
@@ -674,6 +678,8 @@ impl AudioEngine {
                         ZoneVisual::JesterToy => SfxId::SpellTempest,
                         ZoneVisual::JesterSmoke => SfxId::SpellTempest,
                         ZoneVisual::JesterDecoy => SfxId::SpellTempest,
+                        ZoneVisual::StarCall => SfxId::SpellCrystalArrow,
+                        ZoneVisual::EquinoxSilence => SfxId::CcRoot,
                     };
                     self.play_world(id, pos, cam_center, 0.66, 1.0);
                 }
@@ -1214,9 +1220,101 @@ fn voice_profile_for(champ: ChampionId) -> VoiceProfile {
     }
 }
 
+/// Synthesizes a cute, warm, organic cat "meow" for Sorora using a pitch contour +
+/// gliding vowel formants (`m -> ee -> aa -> oo/w`) via two state-variable bandpass filters.
+fn synthesize_cat_meow(intent: MumbleIntent) -> Vec<i16> {
+    let dur = match intent {
+        MumbleIntent::Move => 0.24,
+        MumbleIntent::Cast => 0.20,
+        MumbleIntent::Ult => 0.36,
+        MumbleIntent::Death => 0.38,
+    };
+    let n = (dur * SR_F) as usize;
+    let mut buf = vec![0.0f32; n];
+    let mut rng = Rng::new(0xC47_0E01 ^ (intent as u32).wrapping_mul(31337));
+    let mut phase = 0.0f32;
+
+    // Two smoothly-sweeping SVF vocal-tract formants (F1 jaw/mouth, F2 tongue)
+    let mut f1_low = 0.0f32;
+    let mut f1_band = 0.0f32;
+    let mut f2_low = 0.0f32;
+    let mut f2_band = 0.0f32;
+    let mut lp_warm = Biquad::lowpass(2750.0, 0.72);
+
+    for i in 0..n {
+        let t = i as f32 / SR_F;
+        let u = i as f32 / n as f32;
+
+        // Expressive feline pitch contour per intent
+        let (f0, vib_amp) = match intent {
+            MumbleIntent::Move => {
+                // Soft curious "mrrw?" (rises quickly, gentle warm dip)
+                let rise = (u * std::f32::consts::PI).sin();
+                (470.0 + 175.0 * rise - 45.0 * u * u, 4.0)
+            }
+            MumbleIntent::Cast => {
+                // Quick bright "mya!"
+                let peak = ((u * 1.15).min(1.0) * std::f32::consts::PI).sin();
+                (520.0 + 210.0 * peak, 5.0)
+            }
+            MumbleIntent::Ult => {
+                // Melodic joyful "meeeow~"
+                let arc = (u.powf(0.75) * std::f32::consts::PI).sin();
+                (460.0 + 275.0 * arc - 35.0 * u, 9.0)
+            }
+            MumbleIntent::Death => {
+                // Sad descending "mrooow..."
+                (550.0 - 220.0 * u.powf(0.85), 7.0)
+            }
+        };
+        let f_inst = f0 + (TAU * 6.5 * t).sin() * vib_amp;
+        phase += TAU * f_inst / SR_F;
+
+        // Soft organic glottal voice (harmonic-rich but rounded, zero harsh buzz)
+        let glottal = phase.sin() * 0.56
+            + (2.0 * phase).sin() * 0.30
+            + (3.0 * phase).sin() * 0.14
+            + (4.0 * phase).sin() * 0.06
+            + rng.bipolar() * 0.045;
+
+        // Vowel formant glide: nasal 'm' -> bright 'ee/aa' -> closed 'oo/w'
+        let (fc1, fc2) = if u < 0.16 {
+            let k = u / 0.16;
+            (320.0 + 380.0 * k, 1150.0 + 950.0 * k)
+        } else if u < 0.58 {
+            let k = (u - 0.16) / 0.42;
+            (700.0 + 180.0 * k, 2100.0 - 650.0 * k)
+        } else {
+            let k = (u - 0.58) / 0.42;
+            (880.0 - 460.0 * k, 1450.0 - 620.0 * k)
+        };
+
+        // Update SVF Formant 1 (Q ~ 3.2)
+        let c1 = (2.0 * (std::f32::consts::PI * fc1 / SR_F).sin()).clamp(0.01, 0.85);
+        let h1 = glottal - f1_low - 0.31 * f1_band;
+        f1_band += c1 * h1;
+        f1_low += c1 * f1_band;
+
+        // Update SVF Formant 2 (Q ~ 4.0)
+        let c2 = (2.0 * (std::f32::consts::PI * fc2 / SR_F).sin()).clamp(0.01, 0.85);
+        let h2 = glottal - f2_low - 0.25 * f2_band;
+        f2_band += c2 * h2;
+        f2_low += c2 * f2_band;
+
+        // Smooth feline envelope (soft 'm' swell -> open vowel -> gentle taper)
+        let env = smooth_env(u, 0.18, 0.42);
+        let voice = (f1_band * 0.72 + f2_band * 0.42 + glottal * 0.16) * env;
+        buf[i] = lp_warm.process(voice);
+    }
+    finalize_pcm(&buf, 0.48)
+}
+
 /// Synthesizes a grounded, low-key vocal murmur (subtle dry hum / breathy exertion,
 /// never cartoonish or piercing) tailored to each champion's VoiceProfile.
 fn synthesize_mumble(champ: ChampionId, intent: MumbleIntent) -> Vec<i16> {
+    if champ == ChampionId::Sorora {
+        return synthesize_cat_meow(intent);
+    }
     let vp = voice_profile_for(champ);
     let dur = match intent {
         MumbleIntent::Move => 0.16,

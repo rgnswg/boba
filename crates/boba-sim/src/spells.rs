@@ -215,4 +215,17 @@ pub enum ZoneEffect {
         damage: f32,
         stun_duration: f32,
     },
+    SororaStarcall {
+        owner: UnitId,
+        team: Team,
+        damage: f32,
+        slow: f32,
+        self_heal: f32,
+    },
+    SororaEquinox {
+        owner: UnitId,
+        team: Team,
+        root_damage: f32,
+        root_duration: f32,
+    },
 }

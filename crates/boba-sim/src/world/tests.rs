@@ -1324,3 +1324,88 @@
         }
         assert!(world.units[enemy].hp < hp_before_r - 100.0);
     }
+
+    #[test]
+    fn sorora_full_combo_q_rejuv_w_heal_e_silence_root_r_global_wish() {
+        let mut world = World::new(GameMap::aram_bridge());
+        let sorora = world.spawn_champion(ChampionId::Sorora, Team::Blue, Vec2::new(-3.0, 0.0));
+        let ally = world.spawn_champion(ChampionId::Walldo, Team::Blue, Vec2::new(-1.0, 0.0));
+        let enemy = world.spawn_champion(ChampionId::Kitena, Team::Red, Vec2::new(2.0, 0.0));
+        let base_ms = world.units[sorora].stats.move_speed;
+
+        // Passive (Feline Instinct): +25% MS when an allied champion is below 45% HP
+        world.units[ally].hp = world.units[ally].max_hp() * 0.30;
+        world.step(FIXED_DT);
+        assert!(world.units[sorora].buffs.has(BuffKind::SororaSprint));
+        assert!(world.units[sorora].stats.move_speed > base_ms * 1.20);
+
+        // Q Starcall: damages & slows enemy, heals Sorora, and grants Rejuvenation
+        world.units[sorora].hp = world.units[sorora].max_hp() * 0.70;
+        let sorora_hp_before_q = world.units[sorora].hp;
+        let enemy_hp_before_q = world.units[enemy].hp;
+        assert!(world.order_cast_spell(sorora, SpellSlot::Q, world.units[enemy].pos, None));
+        for _ in 0..40 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[enemy].hp < enemy_hp_before_q - 40.0);
+        assert!(world.units[enemy].status.contains(StatusFlags::SLOWED));
+        assert!(world.units[sorora].hp > sorora_hp_before_q + 20.0);
+        assert!(world.units[sorora].buffs.has(BuffKind::SororaRejuv));
+
+        // W Astral Heal: heals ally with Rejuv bonus and consumes Rejuv
+        let ally_hp_before_w = world.units[ally].hp;
+        assert!(world.order_cast_spell(sorora, SpellSlot::W, world.units[ally].pos, Some(ally)));
+        for _ in 0..15 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[ally].hp > ally_hp_before_w + 150.0);
+        assert!(!world.units[sorora].buffs.has(BuffKind::SororaRejuv));
+
+        // E Equinox Silence: silences immediately (popup emitted ONCE, never spammed!) and roots at 1.5s
+        let mut silence_popups = 0usize;
+        assert!(world.order_cast_spell(sorora, SpellSlot::E, world.units[enemy].pos, None));
+        for _ in 0..12 {
+            world.step(FIXED_DT);
+            silence_popups += world
+                .events
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        SimEvent::StatusApplied {
+                            kind: StatusPopupKind::Silence,
+                            ..
+                        }
+                    )
+                })
+                .count();
+        }
+        assert!(world.units[enemy].status.contains(StatusFlags::SILENCED));
+        for _ in 0..95 {
+            world.step(FIXED_DT);
+            silence_popups += world
+                .events
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        SimEvent::StatusApplied {
+                            kind: StatusPopupKind::Silence,
+                            ..
+                        }
+                    )
+                })
+                .count();
+        }
+        assert_eq!(silence_popups, 1, "Equinox Silence must only emit SILENCED popup once!");
+        assert!(world.units[enemy].status.contains(StatusFlags::ROOTED));
+
+        // R Global Wish: heals all living allied champions globally (+50% bonus below 40% HP)
+        world.units[ally].hp = world.units[ally].max_hp() * 0.25;
+        let ally_hp_before_r = world.units[ally].hp;
+        assert!(world.order_cast_spell(sorora, SpellSlot::R, world.units[sorora].pos, None));
+        for _ in 0..15 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[ally].hp > ally_hp_before_r + 220.0);
+    }

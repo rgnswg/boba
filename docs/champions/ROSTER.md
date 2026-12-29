@@ -19,7 +19,7 @@ BOBA abraza un tono **meta / satirico (sin cringe)** que combina la silueta OSRS
 | 06 | `06-pyra.md` | **Pyra** (`Pyra`) | Nina demonio petisa y flotante con alitas, cuernitos, flequillo y mochilita de conejo; combos de fuego | BurstMage | Ranged (`8.20m`) / `FlameOrb` | Mana (`440`) | Implementado (`P+QWER`) |
 | 07 | `07-rick.md` | **Rick** (`Rick`) | Mago clasico Merlin/Gandalf glass cannon, escalado infinito (+0.5/+1 AP), portal hipnotico y confetis/espantasuegras en R | ControlMage | Ranged (`8.20m`) / Cetro Azul | Mana (`460`) | Implementado (`P+QWER`) |
 | 08 | `08-jester.md` | **Jester** (`Jester`) | Arlequin asesino tipo Shaco con Reliquia de Vida truchada (bait ARAM), sigilo y backstab | Assassin | Melee (`1.00m`) / `TwinDaggers` | Energia (`200`) | Implementado (`P+QWER`) |
-| 09 | `09-sorora.md` | **Sorora** (`Solara`) | Support enchanter kemonomimi gatuno tipo Soraka (curas + silencio/root) | Support | Ranged (`8.00m`) / Cetro | Mana (`450`) | En Diseno (Rig + Stats) |
+| 09 | `09-sorora.md` | **Sorora** (`Sorora`) | Support enchanter kemonomimi gatuno tipo Soraka (curas interactivas Q->W + silencio/root + wish global) | Support | Ranged (`8.00m`) / Cetro | Mana (`450`) | Implementado (`P+QWER`) |
 | 10 | `10-pathovic.md` | **Pat'hovic** (`Vexar`) | Coloso musculoso con casco de verdugo (chase + W gap-closer CC + E -AS + R aguante) | Juggernaut / Tank | Melee (`1.40m`) / `CryptMace` | Sin Mana (`0`) | En Diseno (Rig + Stats) |
 
 ---

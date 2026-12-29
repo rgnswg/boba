@@ -978,6 +978,7 @@ impl World {
     pub(super) fn step_zones(&mut self, dt: f32) {
         let mut finished: Vec<(Vec2, f32, ZoneEffect)> = Vec::new();
         let mut active_portals: Vec<(Vec2, f32, UnitId, Team, f32)> = Vec::new();
+        let mut active_equinox: Vec<(Vec2, f32, UnitId, Team)> = Vec::new();
         let mut armed_toys: Vec<(crate::world::ZoneId, Vec2, f32, UnitId, Team, f32, f32, f32)> = Vec::new();
         self.zones.retain(|zid, z| {
             z.elapsed += dt;
@@ -985,6 +986,11 @@ impl World {
                 ZoneEffect::RickHypnoPortal { owner, team, slow } => {
                     if z.elapsed < z.duration {
                         active_portals.push((z.pos, z.radius, owner, team, slow));
+                    }
+                }
+                ZoneEffect::SororaEquinox { owner, team, .. } => {
+                    if z.elapsed < z.duration {
+                        active_equinox.push((z.pos, z.radius, owner, team));
                     }
                 }
                 ZoneEffect::JesterWindupToy {
@@ -1068,6 +1074,15 @@ impl World {
             for eid in victims {
                 if self.units.get(eid).is_some_and(|e| e.alive && !e.kind.is_structure()) {
                     self.apply_cc_or_buff(eid, BuffKind::Slow, Some(owner), 0.35, 1, 1, slow);
+                }
+            }
+        }
+
+        for (pos, radius, owner, team) in active_equinox {
+            let victims = self.query_enemies_in_radius(pos, radius, team);
+            for eid in victims {
+                if self.units.get(eid).is_some_and(|e| e.alive && !e.kind.is_structure()) {
+                    self.apply_cc_or_buff(eid, BuffKind::Silence, Some(owner), 0.25, 1, 1, 0.0);
                 }
             }
         }
@@ -1277,6 +1292,90 @@ impl World {
                         pos,
                         radius,
                         visual: ZoneVisual::JesterSmoke,
+                    });
+                }
+                ZoneEffect::SororaStarcall {
+                    owner,
+                    team,
+                    damage,
+                    slow,
+                    self_heal,
+                } => {
+                    let victims = self.query_enemies_in_radius(pos, radius, team);
+                    let mut hit_champ = false;
+                    for vid in victims {
+                        if let Some(e) = self.units.get(vid) {
+                            if !e.alive || e.kind.is_structure() {
+                                continue;
+                            }
+                            if e.kind.is_champion() || e.kind == UnitKind::Dummy {
+                                hit_champ = true;
+                            }
+                        }
+                        self.queue_damage(DamageRequest {
+                            source: owner,
+                            target: vid,
+                            raw_amount: damage,
+                            dmg_type: DamageType::Magic,
+                            is_basic_attack: false,
+                            is_crit: false,
+                        });
+                        self.apply_cc_or_buff(vid, BuffKind::Slow, Some(owner), 1.8, 1, 1, slow);
+                    }
+                    if hit_champ && self.units.get(owner).is_some_and(|o| o.alive) {
+                        self.queue_heal(HealRequest {
+                            source: owner,
+                            target: owner,
+                            raw_amount: self_heal,
+                        });
+                        self.apply_cc_or_buff(
+                            owner,
+                            BuffKind::SororaRejuv,
+                            Some(owner),
+                            3.5,
+                            1,
+                            1,
+                            0.15,
+                        );
+                    }
+                    self.events.push(SimEvent::ImpactBurst {
+                        pos,
+                        radius,
+                        visual: ZoneVisual::StarCall,
+                    });
+                }
+                ZoneEffect::SororaEquinox {
+                    owner,
+                    team,
+                    root_damage,
+                    root_duration,
+                } => {
+                    let victims = self.query_enemies_in_radius(pos, radius, team);
+                    for vid in victims {
+                        if self.units.get(vid).is_some_and(|e| e.alive && !e.kind.is_structure()) {
+                            self.queue_damage(DamageRequest {
+                                source: owner,
+                                target: vid,
+                                raw_amount: root_damage,
+                                dmg_type: DamageType::Magic,
+                                is_basic_attack: false,
+                                is_crit: false,
+                            });
+                            self.apply_cc_or_buff(
+                                vid,
+                                BuffKind::Root,
+                                Some(owner),
+                                root_duration,
+                                1,
+                                1,
+                                0.0,
+                            );
+                        }
+                    }
+                    self.events.push(SimEvent::ImpactBurst {
+                        pos,
+                        radius,
+                        visual: ZoneVisual::EquinoxSilence,
                     });
                 }
                 ZoneEffect::RickHypnoPortal { .. } | ZoneEffect::VisualOnly => {}

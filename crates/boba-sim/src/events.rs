@@ -108,6 +108,8 @@ pub enum ZoneVisual {
     JesterToy = 11,
     JesterSmoke = 12,
     JesterDecoy = 13,
+    StarCall = 14,
+    EquinoxSilence = 15,
 }
 
 /// Simulation events emitted during a tick for VFX, floating combat text, hit-flashes & network.

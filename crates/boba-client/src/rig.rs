@@ -455,6 +455,14 @@ impl ChampionMeshLibrary {
             head_m
                 * Mat4::from_translation(Vec3::new(0.0, 0.34 * rig.hip_y, 0.0))
                 * Mat4::from_scale(Vec3::new(1.0, hat_scale, 1.0))
+        } else if champ == ChampionId::Sorora {
+            // Sorora's playful kemonomimi cat tail swishes smoothly side-to-side from her lower back!
+            let swish_y = (anim_time * 3.8).sin() * 0.42;
+            let swish_z = (anim_time * 7.6).cos() * 0.08;
+            torso_m
+                * Mat4::from_translation(Vec3::new(-0.15, 0.06, 0.0))
+                * Mat4::from_rotation_y(swish_y)
+                * Mat4::from_rotation_z(swish_z)
         } else {
             torso_m
                 * Mat4::from_translation(Vec3::new(rig.cape_x, rig.cape_y - rig.hip_y, 0.0))
@@ -1021,22 +1029,22 @@ fn style_for(champ: ChampionId) -> HeroStyle {
             idle_l_arm: 0.20,
         },
         ChampionId::Sorora => HeroStyle {
-            hs: 1.00,
-            bw: 0.90,
-            // Saradomin / Monk Robes (warm cream + gold trim)
-            body: Color::rgb(212, 202, 178),
-            body_dark: Color::rgb(172, 162, 138),
-            trim: Color::rgb(214, 174, 58),
-            sleeve: Color::rgb(206, 196, 172),
-            cuff: Color::rgb(214, 174, 58),
-            leg: Color::rgb(178, 168, 144),
+            hs: 0.96,
+            bw: 0.84,
+            // Feminine Kemonomimi Enchanter: pearl-cream & soft lavender dress + warm chestnut-brown hair!
+            body: Color::rgb(236, 226, 240),
+            body_dark: Color::rgb(138, 98, 178),
+            trim: Color::rgb(232, 192, 86),
+            sleeve: Color::rgb(224, 188, 158),   // Graceful bare arms
+            cuff: Color::rgb(148, 110, 188),     // Cute lavender-gold wristlets
+            leg: Color::rgb(224, 188, 158),      // Exposed thighs above tall boots
             knee: None,
-            boot: Color::rgb(112, 82, 48),
-            boot_cuff: Color::rgb(186, 152, 58),
-            skin: Color::rgb(218, 182, 148),
-            pauldron: None,
-            skirt: SkirtStyle::LongRobe,
-            chest_detail: ChestDetail::GoldTrimV,
+            boot: Color::rgb(108, 74, 52),       // Warm chestnut leather boots
+            boot_cuff: Color::rgb(236, 226, 240), // Soft cream folded boot cuffs
+            skin: Color::rgb(224, 188, 158),
+            pauldron: Some(Color::rgb(138, 98, 178)), // Soft violet puffed dress-shoulder sleeves
+            skirt: SkirtStyle::MiniSkirt,
+            chest_detail: ChestDetail::None,
             idle_r_arm: 0.22,
             idle_l_arm: -0.04,
         },
@@ -1147,13 +1155,13 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
             );
         }
         SkirtStyle::MiniSkirt => {
-            // Short flared fantasy battle-skirt accentuating feminine hips & exposing thighs + tall boots
+            // Short flared fantasy battle-skirt with generous hip clearance so upper thighs never clip through!
             tb.push_loft_solid(
                 &[
-                    LoftRing { center: Vec3::new(0.0, -0.27 * hs, 0.0), rx: 0.245 * bw, rz: 0.31 * bw, color: st.trim },
-                    LoftRing { center: Vec3::new(0.0, -0.23 * hs, 0.0), rx: 0.24 * bw, rz: 0.305 * bw, color: st.body_dark },
-                    LoftRing { center: Vec3::new(0.0, -0.09 * hs, 0.0), rx: 0.205 * bw, rz: 0.275 * bw, color: st.body },
-                    LoftRing { center: Vec3::new(0.0, 0.05 * hs, 0.0), rx: 0.125 * bw, rz: 0.180 * bw, color: st.body },
+                    LoftRing { center: Vec3::new(0.0, -0.27 * hs, 0.0), rx: 0.275 * bw, rz: 0.335 * bw, color: st.trim },
+                    LoftRing { center: Vec3::new(0.0, -0.23 * hs, 0.0), rx: 0.270 * bw, rz: 0.330 * bw, color: st.body_dark },
+                    LoftRing { center: Vec3::new(0.0, -0.09 * hs, 0.0), rx: 0.235 * bw, rz: 0.295 * bw, color: st.body },
+                    LoftRing { center: Vec3::new(0.0, 0.05 * hs, 0.0), rx: 0.165 * bw, rz: 0.225 * bw, color: st.body },
                 ],
                 8,
                 0.0,
@@ -1368,6 +1376,41 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
                 0.0,
                 false,
                 true,
+            );
+        }
+    } else if champ == ChampionId::Sorora {
+        // Feminine fitted enchanter bodice: cinched lavender waist sash + pearl-cream dress + bare collarbone!
+        tb.push_loft_solid(
+            &[
+                LoftRing { center: Vec3::new(0.01 * bw, 0.08 * hs, 0.0), rx: 0.118 * bw, rz: 0.165 * bw, color: st.body_dark },
+                LoftRing { center: Vec3::new(0.015 * bw, 0.17 * hs, 0.0), rx: 0.116 * bw, rz: 0.162 * bw, color: st.body_dark },
+                LoftRing { center: Vec3::new(0.022 * bw, 0.22 * hs, 0.0), rx: 0.128 * bw, rz: 0.184 * bw, color: st.body },
+                LoftRing { center: Vec3::new(0.048 * bw, 0.37 * hs, 0.0), rx: 0.162 * bw, rz: 0.226 * bw, color: st.body },
+                LoftRing { center: Vec3::new(0.024 * bw, 0.48 * hs, 0.0), rx: 0.140 * bw, rz: 0.224 * bw, color: st.body },
+                LoftRing { center: Vec3::new(0.012 * bw, 0.55 * hs, 0.0), rx: 0.128 * bw, rz: 0.205 * bw, color: st.skin },
+                LoftRing { center: Vec3::new(0.005 * bw, 0.63 * hs, 0.0), rx: 0.090 * bw, rz: 0.146 * bw, color: st.skin },
+            ],
+            8,
+            0.0,
+            false,
+            true,
+        );
+        // Cute small golden celestial clasp at neckline + lavender ribbon bow at the back of her waist
+        tb.push_oriented_box_solid(
+            Mat4::from_translation(Vec3::new(0.155 * bw, 0.465 * hs, 0.0)),
+            Vec3::new(0.016, 0.028 * hs, 0.028 * bw),
+            Vec3::new(0.012, 0.022 * hs, 0.022 * bw),
+            st.trim,
+        );
+        for sign in [-1.0_f32, 1.0] {
+            let bow = Mat4::from_translation(Vec3::new(-0.135 * bw, 0.13 * hs, sign * 0.055 * bw))
+                * Mat4::from_rotation_y(sign * 0.35)
+                * Mat4::from_rotation_x(sign * 0.25);
+            tb.push_oriented_box_solid(
+                bow,
+                Vec3::new(0.022, 0.044 * hs, 0.056 * bw),
+                Vec3::new(0.018, 0.034 * hs, 0.046 * bw),
+                st.body_dark,
             );
         }
     } else {
@@ -1889,30 +1932,122 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
             }
         }
         ChampionId::Sorora => {
-            // Blonde OSRS hair + golden Saradomin circlet
-            let hair = Color::rgb(228, 194, 78);
+            // Kemonomimi Cat-Girl Cleric: soft, smoothly blended layered chestnut-brown hair + cute cat ears!
+            let hair = Color::rgb(138, 86, 52);
+            let hair_dark = Color::rgb(108, 64, 38);
+            let hair_hi = Color::rgb(156, 102, 64);
+            let ear_pink = Color::rgb(242, 162, 182);
+            // Smooth continuous hair crown & upper back volume (eliminates hard seams between layers)
             hb.push_loft_solid(
                 &[
-                    LoftRing { center: Vec3::new(-0.03, 0.14 * hs, 0.0), rx: 0.135 * bw, rz: 0.145 * bw, color: hair },
-                    LoftRing { center: Vec3::new(-0.02, 0.34 * hs, 0.0), rx: 0.148 * bw, rz: 0.145 * bw, color: hair },
-                    LoftRing { center: Vec3::new(-0.01, 0.43 * hs, 0.0), rx: 0.10 * bw, rz: 0.10 * bw, color: hair },
+                    LoftRing { center: Vec3::new(-0.052 * bw, 0.06 * hs, 0.0), rx: 0.136 * bw, rz: 0.156 * bw, color: hair_dark },
+                    LoftRing { center: Vec3::new(-0.034 * bw, 0.21 * hs, 0.0), rx: 0.150 * bw, rz: 0.160 * bw, color: hair },
+                    LoftRing { center: Vec3::new(-0.018 * bw, 0.34 * hs, 0.0), rx: 0.156 * bw, rz: 0.154 * bw, color: hair },
+                    LoftRing { center: Vec3::new(-0.008 * bw, 0.435 * hs, 0.0), rx: 0.114 * bw, rz: 0.114 * bw, color: hair_hi },
                 ],
-                7,
+                8,
                 0.0,
                 true,
                 true,
             );
-            // Golden circlet band
-            hb.push_loft_solid(
-                &[
-                    LoftRing { center: Vec3::new(0.015, 0.31 * hs, 0.0), rx: 0.152 * bw, rz: 0.148 * bw, color: st.trim },
-                    LoftRing { center: Vec3::new(0.015, 0.35 * hs, 0.0), rx: 0.152 * bw, rz: 0.148 * bw, color: st.trim },
-                ],
-                7,
-                0.0,
-                false,
-                false,
-            );
+            // Soft wispy asymmetric front bangs blending smoothly out of the crown
+            let bangs = [
+                (-0.058_f32, 0.315_f32, 0.20_f32, 0.095_f32, hair),
+                (0.006_f32, 0.330_f32, -0.10_f32, 0.082_f32, hair_hi),
+                (0.062_f32, 0.310_f32, -0.24_f32, 0.098_f32, hair),
+            ];
+            for (bz, by, tilt_x, len, col) in bangs {
+                let bm = Mat4::from_translation(Vec3::new(0.116 * bw, by * hs, bz * bw))
+                    * Mat4::from_rotation_x(tilt_x)
+                    * Mat4::from_rotation_z(-0.18);
+                hb.push_loft_solid_transformed(
+                    bm,
+                    &[
+                        LoftRing { center: Vec3::new(0.0, 0.055 * hs, 0.0), rx: 0.036 * bw, rz: 0.050 * bw, color: hair },
+                        LoftRing { center: Vec3::new(0.010 * bw, -len * 0.45 * hs, 0.0), rx: 0.024 * bw, rz: 0.036 * bw, color: col },
+                        LoftRing { center: Vec3::new(0.012 * bw, -len * hs, 0.0), rx: 0.008 * bw, rz: 0.012 * bw, color: hair_dark },
+                    ],
+                    6,
+                    0.0,
+                    false,
+                    true,
+                );
+            }
+            // Cheek-framing side locks nestled smoothly into the temples
+            for sign in [-1.0_f32, 1.0] {
+                let len = if sign < 0.0 { 0.26 } else { 0.23 };
+                let sm = Mat4::from_translation(Vec3::new(0.012 * bw, 0.29 * hs, sign * 0.126 * bw))
+                    * Mat4::from_rotation_x(sign * 0.10)
+                    * Mat4::from_rotation_z(0.08);
+                hb.push_loft_solid_transformed(
+                    sm,
+                    &[
+                        LoftRing { center: Vec3::new(0.0, 0.06 * hs, 0.0), rx: 0.052 * bw, rz: 0.044 * bw, color: hair },
+                        LoftRing { center: Vec3::new(0.010 * bw, -len * 0.50 * hs, sign * 0.012 * bw), rx: 0.040 * bw, rz: 0.034 * bw, color: hair_hi },
+                        LoftRing { center: Vec3::new(0.016 * bw, -len * hs, sign * 0.018 * bw), rx: 0.014 * bw, rz: 0.012 * bw, color: hair_dark },
+                    ],
+                    6,
+                    0.0,
+                    false,
+                    true,
+                );
+            }
+            // Softly feathered back hair locks flowing smoothly from the back of her crown
+            let back_tufts = [
+                (-0.088_f32, -0.16_f32, 0.20_f32, 0.30_f32, hair),
+                (-0.030_f32, -0.06_f32, 0.12_f32, 0.35_f32, hair),
+                (0.030_f32, 0.06_f32, 0.15_f32, 0.33_f32, hair_hi),
+                (0.088_f32, 0.18_f32, 0.21_f32, 0.29_f32, hair),
+            ];
+            for (tz, tilt_x, tilt_z, len, col) in back_tufts {
+                let tm = Mat4::from_translation(Vec3::new(-0.105 * bw, 0.27 * hs, tz * bw))
+                    * Mat4::from_rotation_x(tilt_x)
+                    * Mat4::from_rotation_z(-tilt_z);
+                hb.push_loft_solid_transformed(
+                    tm,
+                    &[
+                        LoftRing { center: Vec3::new(0.0, 0.07 * hs, 0.0), rx: 0.064 * bw, rz: 0.068 * bw, color: hair },
+                        LoftRing { center: Vec3::new(-0.014 * bw, -len * 0.52 * hs, 0.0), rx: 0.050 * bw, rz: 0.056 * bw, color: col },
+                        LoftRing { center: Vec3::new(-0.028 * bw, -len * hs, 0.0), rx: 0.016 * bw, rz: 0.020 * bw, color: hair_dark },
+                    ],
+                    6,
+                    0.0,
+                    false,
+                    true,
+                );
+            }
+            // Twin cute chestnut-brown kemonomimi cat ears perched cleanly on top of her head!
+            for sign in [-1.0_f32, 1.0] {
+                let ear_m = Mat4::from_translation(Vec3::new(0.008 * bw, 0.405 * hs, sign * 0.090 * bw))
+                    * Mat4::from_rotation_x(sign * 0.30)
+                    * Mat4::from_rotation_z(-0.08);
+                hb.push_loft_solid_transformed(
+                    ear_m,
+                    &[
+                        LoftRing { center: Vec3::ZERO, rx: 0.044 * bw, rz: 0.058 * bw, color: hair },
+                        LoftRing { center: Vec3::new(0.0, 0.11 * hs, 0.0), rx: 0.030 * bw, rz: 0.040 * bw, color: hair_hi },
+                        LoftRing { center: Vec3::new(0.0, 0.205 * hs, 0.0), rx: 0.008 * bw, rz: 0.010 * bw, color: hair_dark },
+                    ],
+                    5,
+                    0.0,
+                    false,
+                    true,
+                );
+                // Soft pastel-pink inner ear cleanly forward of outer ear
+                let inner_m = ear_m * Mat4::from_translation(Vec3::new(0.022 * bw, 0.025 * hs, 0.0));
+                hb.push_loft_solid_transformed(
+                    inner_m,
+                    &[
+                        LoftRing { center: Vec3::ZERO, rx: 0.018 * bw, rz: 0.034 * bw, color: ear_pink },
+                        LoftRing { center: Vec3::new(0.0, 0.095 * hs, 0.0), rx: 0.010 * bw, rz: 0.020 * bw, color: ear_pink },
+                        LoftRing { center: Vec3::new(0.0, 0.145 * hs, 0.0), rx: 0.004 * bw, rz: 0.006 * bw, color: ear_pink },
+                    ],
+                    4,
+                    0.0,
+                    false,
+                    true,
+                );
+            }
         }
         ChampionId::Mongo => {
             // Pure clean bald Buddhist monk head (uses the base sculpted OSRS skull with zero hair)
@@ -1922,9 +2057,30 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
     hb.compute_osrs_normals(62.0);
 
     // =========================================================================
-    // 3. BACK ACCESSORY BONE (Bone 2: animated demon wings for Pyra, infinite-growing wizard hat for Rick!)
+    // 3. BACK ACCESSORY BONE (Bone 2: Pyra wings, Rick growing wizard hat, Sorora swishing cat tail!)
     // =========================================================================
-    let mut cb = MeshBuilder::with_capacity(if matches!(champ, ChampionId::Pyra | ChampionId::Rick) { 64 } else { 0 });
+    let mut cb = MeshBuilder::with_capacity(if matches!(champ, ChampionId::Pyra | ChampionId::Rick | ChampionId::Sorora) { 64 } else { 0 });
+    if champ == ChampionId::Sorora {
+        // Graceful S-curved chestnut-brown cat tail with soft warm cream tip, animated on Bone 2!
+        let tail_col = Color::rgb(138, 86, 52);
+        let tail_mid = Color::rgb(108, 64, 38);
+        let tail_tip = Color::rgb(242, 230, 212);
+        cb.push_loft_solid(
+            &[
+                LoftRing { center: Vec3::new(0.0, 0.0, 0.0), rx: 0.042 * bw, rz: 0.042 * bw, color: tail_mid },
+                LoftRing { center: Vec3::new(-0.18 * bw, -0.05 * hs, 0.0), rx: 0.044 * bw, rz: 0.044 * bw, color: tail_col },
+                LoftRing { center: Vec3::new(-0.36 * bw, 0.02 * hs, 0.0), rx: 0.046 * bw, rz: 0.046 * bw, color: tail_col },
+                LoftRing { center: Vec3::new(-0.48 * bw, 0.20 * hs, 0.0), rx: 0.048 * bw, rz: 0.048 * bw, color: tail_col },
+                LoftRing { center: Vec3::new(-0.50 * bw, 0.38 * hs, 0.0), rx: 0.046 * bw, rz: 0.046 * bw, color: tail_tip },
+                LoftRing { center: Vec3::new(-0.44 * bw, 0.48 * hs, 0.0), rx: 0.022 * bw, rz: 0.022 * bw, color: tail_tip },
+            ],
+            6,
+            0.0,
+            true,
+            true,
+        );
+        cb.compute_osrs_normals(55.0);
+    }
     if champ == ChampionId::Rick {
         // Classic Merlin tall pointed blue wizard hat (parented to head_m, Y-scales with infinite AP stacks!)
         cb.push_loft_solid(
@@ -2003,13 +2159,19 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
         );
         // Iconic OSRS diamond-shaped greave/shin + thigh (narrow ankle -> wide calf/knee -> hip!)
         let leg_start = if tall_boot { 0.47 } else { 0.24 };
+        let (thigh_r, hip_r, hip_top_y) = if tall_boot {
+            // Taper upper thigh slightly inside MiniSkirt so legs never poke through the skirt while running!
+            (0.086 * bw, 0.078 * bw, -0.04 * hs)
+        } else {
+            (0.115 * bw, 0.110 * bw, 0.0)
+        };
         lb.push_loft_solid(
             &[
                 LoftRing { center: Vec3::new(0.0, -hip_y + leg_start * hs, 0.0), rx: if tall_boot { 0.086 * bw } else { 0.064 * bw }, rz: if tall_boot { 0.082 * bw } else { 0.060 * bw }, color: st.leg },
-                LoftRing { center: Vec3::new(0.01, -hip_y + 0.54 * hs, 0.0), rx: 0.098 * bw, rz: 0.092 * bw, color: st.leg },
-                LoftRing { center: Vec3::new(0.01, -hip_y + 0.64 * hs, 0.0), rx: 0.098 * bw, rz: 0.094 * bw, color: st.leg },
-                LoftRing { center: Vec3::new(0.0, -hip_y + 0.94 * hs, 0.0), rx: 0.115 * bw, rz: 0.112 * bw, color: st.leg },
-                LoftRing { center: Vec3::new(0.0, 0.0, 0.0), rx: 0.110 * bw, rz: 0.108 * bw, color: st.leg },
+                LoftRing { center: Vec3::new(0.01, -hip_y + 0.54 * hs, 0.0), rx: 0.096 * bw, rz: 0.090 * bw, color: st.leg },
+                LoftRing { center: Vec3::new(0.01, -hip_y + 0.64 * hs, 0.0), rx: 0.094 * bw, rz: 0.090 * bw, color: st.leg },
+                LoftRing { center: Vec3::new(0.0, -hip_y + 0.90 * hs, 0.0), rx: thigh_r, rz: thigh_r * 0.96, color: st.leg },
+                LoftRing { center: Vec3::new(0.0, hip_top_y, 0.0), rx: hip_r, rz: hip_r * 0.96, color: st.leg },
             ],
             6,
             0.0,

@@ -1004,6 +1004,8 @@ impl CombatVfx {
                 ZoneVisual::JesterToy => Color::rgba(216, 58, 128, alpha),
                 ZoneVisual::JesterSmoke => Color::rgba(196, 52, 118, alpha),
                 ZoneVisual::JesterDecoy => Color::rgba(196, 52, 118, alpha),
+                ZoneVisual::StarCall => Color::rgba(255, 224, 104, alpha),
+                ZoneVisual::EquinoxSilence => Color::rgba(182, 114, 248, alpha),
             };
             draw_ground_ring(b.pos, 0.08, (r - 0.35).max(0.05), r, col);
             draw_ground_disc(b.pos, 0.07, r, Color::rgba(col.r, col.g, col.b, alpha / 4));
@@ -1137,7 +1139,17 @@ pub fn draw_ground_zone(pos: Vec2, radius: f32, progress: f32, visual: ZoneVisua
         ZoneVisual::JesterToy => Color::rgba(216, 62, 132, 135),
         ZoneVisual::JesterSmoke => Color::rgba(192, 48, 112, 195),
         ZoneVisual::JesterDecoy => Color::rgba(192, 48, 112, 125),
+        ZoneVisual::StarCall => Color::rgba(255, 222, 98, 200),
+        ZoneVisual::EquinoxSilence => Color::rgba(186, 118, 252, 210),
     };
+    if visual == ZoneVisual::EquinoxSilence {
+        // High-clarity Silence + impending Root telegraph: crisp violet-gold outer ring + filling root ring!
+        draw_ground_disc(pos, 0.052, radius, Color::rgba(92, 44, 156, 95));
+        draw_ground_ring(pos, 0.062, radius - 0.16, radius, Color::rgba(228, 186, 92, 225));
+        let fill_r = (radius * progress.clamp(0.06, 1.0)).max(0.18);
+        draw_ground_ring(pos, 0.060, (fill_r - 0.14).max(0.04), fill_r, Color::rgba(192, 118, 255, 215));
+        return;
+    }
     if visual == ZoneVisual::RuneCage {
         // Swirling hypnotic violet portal: deep portal disc + 4 inward-pulsing concentric rings!
         draw_ground_disc(pos, 0.052, radius, Color::rgba(62, 24, 128, 115));

@@ -1207,6 +1207,7 @@ impl World {
         let tenacity = u.stats.tenacity;
         let pos = u.pos;
         let net_id = u.net_id;
+        let already_had = u.buffs.has(kind);
         u.buffs
             .apply(kind, source, duration, stacks, max_stacks, value, tenacity);
 
@@ -1218,10 +1219,11 @@ impl World {
             u.windup_remaining = 0.0;
             u.windup_target = None;
         }
-        if matches!(
-            kind,
-            BuffKind::Stun | BuffKind::Airborne | BuffKind::Root | BuffKind::Silence | BuffKind::Taunt
-        )
+        if !already_had
+            && matches!(
+                kind,
+                BuffKind::Stun | BuffKind::Airborne | BuffKind::Root | BuffKind::Silence | BuffKind::Taunt
+            )
             && u.kind.is_champion()
         {
             let eff_dur = if matches!(kind, BuffKind::Airborne) {
@@ -1243,12 +1245,14 @@ impl World {
             BuffKind::MongoQMark => Some(StatusPopupKind::Marked),
             _ => None,
         };
-        if let Some(pk) = popup {
-            self.events.push(SimEvent::StatusApplied {
-                target_net_id: net_id,
-                pos,
-                kind: pk,
-            });
+        if !already_had {
+            if let Some(pk) = popup {
+                self.events.push(SimEvent::StatusApplied {
+                    target_net_id: net_id,
+                    pos,
+                    kind: pk,
+                });
+            }
         }
     }
 
@@ -1531,6 +1535,19 @@ impl World {
     }
 
     fn step_units_timers_and_stats(&mut self, dt: f32) {
+        // Pre-count low-HP living champions (< 45% HP) per team for Sorora's Feline Instinct passive (0 heap allocs!)
+        let mut low_hp_champs = [0u8; 3];
+        for (_, u) in &self.units {
+            if u.alive && u.kind.is_champion() && u.hp < u.stats.max_hp * 0.45 {
+                let ti = match u.team {
+                    Team::Blue => 0,
+                    Team::Red => 1,
+                    Team::Neutral => 2,
+                };
+                low_hp_champs[ti] = low_hp_champs[ti].saturating_add(1);
+            }
+        }
+
         self.unit_ids_scratch.clear();
         self.unit_ids_scratch.extend(self.units.keys());
         for i in 0..self.unit_ids_scratch.len() {
@@ -1620,6 +1637,23 @@ impl World {
                         u.shields.add(ShieldKind::All, sh, 4.5);
                         u.spells.passive_cd = 10.0;
                         u.spells.passive_max_cd = 10.0;
+                    }
+                }
+                UnitKind::Champion(ChampionId::Sorora) => {
+                    // Sorora Passive (Feline Instinct): +25% Move Speed whenever an allied champion is below 45% HP!
+                    let ti = match u.team {
+                        Team::Blue => 0,
+                        Team::Red => 1,
+                        Team::Neutral => 2,
+                    };
+                    let self_low = u.hp < u.stats.max_hp * 0.45;
+                    let ally_low = low_hp_champs[ti] > u8::from(self_low);
+                    if ally_low {
+                        u.buffs.apply(BuffKind::SororaSprint, Some(id), 0.30, 1, 1, 0.25, 0.0);
+                        u.recompute_stats();
+                        u.spells.passive_stacks = 1;
+                    } else {
+                        u.spells.passive_stacks = u8::from(u.buffs.has(BuffKind::SororaRejuv));
                     }
                 }
                 UnitKind::Dummy => {

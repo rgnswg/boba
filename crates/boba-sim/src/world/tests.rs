@@ -1282,3 +1282,45 @@
         assert_eq!(world.units[rick].rick_r_executes, 1);
         assert!(saw_confetti, "Rick R kill must trigger ConfettiExplosion!");
     }
+
+    #[test]
+    fn jester_full_combo_backstab_q_stealth_w_fake_relic_e_execute_r_decoy() {
+        let mut world = World::new(GameMap::aram_bridge());
+        let jester = world.spawn_champion(ChampionId::Jester, Team::Blue, Vec2::new(-3.0, 0.0));
+        let enemy = world.spawn_champion(ChampionId::Kitena, Team::Red, Vec2::new(2.0, 0.0));
+
+        // Q Deceive blinks forward and enters Stealth
+        assert!(world.order_cast_spell(jester, SpellSlot::Q, Vec2::new(1.0, 0.0), None));
+        assert!(world.units[jester].status.contains(StatusFlags::STEALTHED));
+        assert!(world.units[jester].pos.x > 0.0);
+
+        // W Wind-Up Toy chases enemy and explodes with magic damage + 45% Slow!
+        let hp_before_w = world.units[enemy].hp;
+        assert!(world.order_cast_spell(jester, SpellSlot::W, world.units[enemy].pos - Vec2::new(2.2, 0.0), None));
+        for _ in 0..55 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[enemy].status.contains(StatusFlags::SLOWED));
+        assert!(world.units[enemy].hp < hp_before_w - 60.0);
+
+        // E Two-Shiv slows and deals +50% bonus execute damage on low HP target
+        world.units[enemy].hp = world.units[enemy].max_hp() * 0.25;
+        let hp_before_e = world.units[enemy].hp;
+        assert!(world.order_cast_spell(jester, SpellSlot::E, world.units[enemy].pos, Some(enemy)));
+        for _ in 0..25 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[enemy].status.contains(StatusFlags::SLOWED));
+        assert!(world.units[enemy].hp < hp_before_e - 80.0);
+
+        // R Hallucinate leaves an explosive decoy at Jester's position and blinks Jester away in Stealth
+        world.units[enemy].hp = 500.0;
+        world.units[jester].pos = world.units[enemy].pos + Vec2::new(0.5, 0.0);
+        let hp_before_r = world.units[enemy].hp;
+        assert!(world.order_cast_spell(jester, SpellSlot::R, Vec2::new(-4.0, 0.0), None));
+        assert!(world.units[jester].status.contains(StatusFlags::STEALTHED));
+        for _ in 0..95 {
+            world.step(FIXED_DT);
+        }
+        assert!(world.units[enemy].hp < hp_before_r - 100.0);
+    }

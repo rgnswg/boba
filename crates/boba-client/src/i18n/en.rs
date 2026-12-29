@@ -423,12 +423,28 @@ pub static EN: Locale = Locale {
         ChampionLocale {
             title: "Bridge Harlequin",
             passive_name: "Backstab",
-            passive_desc: "Preview champion - full Q/W/E/R kit coming in Stage 5.",
+            passive_desc: "Permanently Ghosted through units. Basic attacks from behind deal +25% bonus Critical damage.",
             spells: [
-                SpellLocale { name: "Shadow Knife", short_desc: "Preview energy bolt.", detail_desc: "70 + 50% AD magic damage (preview)." },
-                SpellLocale { name: "Smoke Veil", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
-                SpellLocale { name: "Blink Strike", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
-                SpellLocale { name: "Death Mark", short_desc: "Stage 5 kit preview.", detail_desc: "Full kit scheduled for Stage 5." },
+                SpellLocale {
+                    name: "Deceive",
+                    short_desc: "Blink up to 6.2m, enter Stealth (2.2s, +20% MS), and empower your next ambush attack.",
+                    detail_desc: "6.2m blink + 2.2s Stealth. Next auto deals +55 + 45% AD bonus physical damage.",
+                },
+                SpellLocale {
+                    name: "Wind-Up Toy",
+                    short_desc: "Toss a hopping wind-up harlequin toy that chases the nearest enemy, explodes, and Slows.",
+                    detail_desc: "Chases enemies within 5.8m, exploding in 2.6m for 105 + 65% AP + 45% AD magic damage + 45% Slow.",
+                },
+                SpellLocale {
+                    name: "Two-Shiv",
+                    short_desc: "Throw a poisoned dagger at any enemy (minions or champions) that Slows and executes low-HP foes.",
+                    detail_desc: "7.5m targeted. 75 + 70% AD + 50% AP magic damage (+50% below 35% HP) + 35% Slow.",
+                },
+                SpellLocale {
+                    name: "Double Act",
+                    short_desc: "Blink away into Stealth while leaving an explosive decoy that detonates and Stuns nearby foes.",
+                    detail_desc: "3.6m blast after 1.4s: 185 + 85% AD + 80% AP magic damage + 1.1s Stun.",
+                },
             ],
         },
         // 8: Sorora

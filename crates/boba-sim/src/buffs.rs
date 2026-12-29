@@ -170,6 +170,10 @@ pub enum BuffKind {
 
     // Pyra
     PyraBurn,            // Passive: Living Ember (stacks 1..3; at 3 stacks detonates AoE burst!)
+
+    // Jester
+    JesterStealth,       // Q/R: Short stealth + bonus move speed (breaks on attack/spell)
+    JesterAmbush,        // Q/R: Next basic attack deals bonus physical ambush damage
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -381,6 +385,11 @@ impl BuffContainer {
                     mods.flat_mr += (b.value * 0.67) * s;
                 }
                 BuffKind::PyraBurn => {}
+                BuffKind::JesterStealth => {
+                    flags.insert(StatusFlags::STEALTHED);
+                    mods.pct_move_speed += b.value;
+                }
+                BuffKind::JesterAmbush => {}
             }
         }
 

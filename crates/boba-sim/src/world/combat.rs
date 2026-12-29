@@ -316,6 +316,25 @@ impl World {
                     crate::champions::catcho::try_trigger_scrap_shield(self, attacker, target);
                 }
             }
+            UnitKind::Champion(ChampionId::Jester) => {
+                // Passive: Backstab (+25% damage when attacking from behind!) + Q/R Ambush bonus + break stealth
+                let (t_pos, t_facing) = (self.units[target].pos, self.units[target].facing);
+                let to_attacker = (origin - t_pos).normalize_or_zero();
+                let target_fwd = Vec2::from_angle(t_facing);
+                if target_fwd.dot(to_attacker) < -0.25 {
+                    damage *= 1.25;
+                    is_crit = true;
+                }
+                if self.units[attacker].buffs.has(BuffKind::JesterAmbush) {
+                    let bonus = self.units[attacker].buffs.value(BuffKind::JesterAmbush)
+                        + self.units[attacker].stats.ad * 0.45;
+                    damage += bonus;
+                    self.units[attacker].buffs.remove_kind(BuffKind::JesterAmbush);
+                }
+                if self.units[attacker].buffs.remove_kind(BuffKind::JesterStealth) {
+                    self.units[attacker].recompute_stats();
+                }
+            }
             UnitKind::Turret { is_nexus_turret } => {
                 let target_kind = self.units[target].kind;
                 if target_kind.is_champion() {
@@ -927,6 +946,22 @@ impl World {
                     crate::champions::rick::grant_half_ap_stacks(self, owner, 2);
                 }
             }
+            ProjectileEffect::JesterShiv { base_damage, slow } => {
+                let low_hp = self
+                    .units
+                    .get(target)
+                    .is_some_and(|t| t.hp <= t.max_hp() * 0.35);
+                let final_dmg = if low_hp { base_damage * 1.50 } else { base_damage };
+                self.queue_damage(DamageRequest {
+                    source: owner,
+                    target,
+                    raw_amount: final_dmg,
+                    dmg_type: DamageType::Magic,
+                    is_basic_attack: false,
+                    is_crit: low_hp,
+                });
+                self.apply_cc_or_buff(target, BuffKind::Slow, Some(owner), 2.2, 1, 1, slow);
+            }
             ProjectileEffect::GenericSpell { damage, dmg_type } => {
                 self.queue_damage(DamageRequest {
                     source: owner,
@@ -943,12 +978,28 @@ impl World {
     pub(super) fn step_zones(&mut self, dt: f32) {
         let mut finished: Vec<(Vec2, f32, ZoneEffect)> = Vec::new();
         let mut active_portals: Vec<(Vec2, f32, UnitId, Team, f32)> = Vec::new();
-        self.zones.retain(|_, z| {
+        let mut armed_toys: Vec<(crate::world::ZoneId, Vec2, f32, UnitId, Team, f32, f32, f32)> = Vec::new();
+        self.zones.retain(|zid, z| {
             z.elapsed += dt;
-            if let ZoneEffect::RickHypnoPortal { owner, team, slow } = z.effect {
-                if z.elapsed < z.duration {
-                    active_portals.push((z.pos, z.radius, owner, team, slow));
+            match z.effect {
+                ZoneEffect::RickHypnoPortal { owner, team, slow } => {
+                    if z.elapsed < z.duration {
+                        active_portals.push((z.pos, z.radius, owner, team, slow));
+                    }
                 }
+                ZoneEffect::JesterWindupToy {
+                    owner,
+                    team,
+                    arm_time,
+                    damage,
+                    slow,
+                    chase_radius,
+                } => {
+                    if z.elapsed >= arm_time && z.elapsed < z.duration {
+                        armed_toys.push((zid, z.pos, z.radius, owner, team, damage, slow, chase_radius));
+                    }
+                }
+                _ => {}
             }
             if z.elapsed >= z.duration {
                 finished.push((z.pos, z.radius, z.effect));
@@ -957,6 +1008,60 @@ impl World {
                 true
             }
         });
+
+        // Jester W Wind-Up Toy: actively chases nearest enemy within chase_radius and explodes with Slow!
+        for (zid, pos, blast_radius, owner, team, damage, slow, chase_radius) in armed_toys {
+            let candidates = self.query_enemies_in_radius(pos, chase_radius, team);
+            let nearest = candidates
+                .iter()
+                .copied()
+                .filter(|&vid| self.units.get(vid).is_some_and(|e| e.alive && !e.kind.is_structure()))
+                .min_by(|&a, &b| {
+                    let ac = self.units[a].kind.is_champion();
+                    let bc = self.units[b].kind.is_champion();
+                    bc.cmp(&ac).then_with(|| {
+                        self.units[a]
+                            .pos
+                            .distance_squared(pos)
+                            .total_cmp(&self.units[b].pos.distance_squared(pos))
+                    })
+                });
+            if let Some(tid) = nearest {
+                let tpos = self.units[tid].pos;
+                let dist = pos.distance(tpos);
+                let mut cur_pos = pos;
+                if dist > 1.25 {
+                    let dir = (tpos - pos) / dist;
+                    let step_pos = self.map.resolve_wall_collision(pos + dir * (7.8 * dt), 0.35);
+                    if let Some(z) = self.zones.get_mut(zid) {
+                        z.pos = step_pos;
+                    }
+                    cur_pos = step_pos;
+                }
+                if cur_pos.distance(tpos) <= 1.35 {
+                    self.zones.remove(zid);
+                    let victims = self.query_enemies_in_radius(cur_pos, blast_radius, team);
+                    for vid in victims {
+                        if self.units.get(vid).is_some_and(|e| e.alive && !e.kind.is_structure()) {
+                            self.queue_damage(DamageRequest {
+                                source: owner,
+                                target: vid,
+                                raw_amount: damage,
+                                dmg_type: DamageType::Magic,
+                                is_basic_attack: false,
+                                is_crit: false,
+                            });
+                            self.apply_cc_or_buff(vid, BuffKind::Slow, Some(owner), 2.2, 1, 1, slow);
+                        }
+                    }
+                    self.events.push(SimEvent::ImpactBurst {
+                        pos: cur_pos,
+                        radius: blast_radius,
+                        visual: ZoneVisual::JesterSmoke,
+                    });
+                }
+            }
+        }
 
         for (pos, radius, owner, team, slow) in active_portals {
             let victims = self.query_enemies_in_radius(pos, radius, team);
@@ -1111,6 +1216,67 @@ impl World {
                         pos,
                         radius,
                         visual: ZoneVisual::ArcaneDrop,
+                    });
+                }
+                ZoneEffect::JesterDecoyBlast {
+                    owner,
+                    team,
+                    damage,
+                    stun_duration,
+                } => {
+                    let victims = self.query_enemies_in_radius(pos, radius, team);
+                    for vid in victims {
+                        if self.units.get(vid).is_some_and(|e| e.alive && !e.kind.is_structure()) {
+                            self.queue_damage(DamageRequest {
+                                source: owner,
+                                target: vid,
+                                raw_amount: damage,
+                                dmg_type: DamageType::Magic,
+                                is_basic_attack: false,
+                                is_crit: false,
+                            });
+                            self.apply_cc_or_buff(
+                                vid,
+                                BuffKind::Stun,
+                                Some(owner),
+                                stun_duration,
+                                1,
+                                1,
+                                0.0,
+                            );
+                        }
+                    }
+                    self.events.push(SimEvent::ImpactBurst {
+                        pos,
+                        radius,
+                        visual: ZoneVisual::JesterSmoke,
+                    });
+                }
+                ZoneEffect::JesterWindupToy {
+                    owner,
+                    team,
+                    damage,
+                    slow,
+                    ..
+                } => {
+                    let victims = self.query_enemies_in_radius(pos, radius, team);
+                    for vid in victims {
+                        if self.units.get(vid).is_some_and(|e| e.alive && !e.kind.is_structure()) {
+                            self.queue_damage(DamageRequest {
+                                source: owner,
+                                target: vid,
+                                raw_amount: damage,
+                                dmg_type: DamageType::Magic,
+                                is_basic_attack: false,
+                                is_crit: false,
+                            });
+                            self.apply_cc_or_buff(vid, BuffKind::Slow, Some(owner), 2.2, 1, 1, slow);
+                        }
+                    }
+                    self.events.push(SimEvent::ImpactBurst {
+                        pos,
+                        radius,
+                        visual: ZoneVisual::JesterSmoke,
                     });
                 }
                 ZoneEffect::RickHypnoPortal { .. } | ZoneEffect::VisualOnly => {}

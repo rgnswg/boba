@@ -45,6 +45,8 @@ pub enum SpellTargetRule {
     AllyChampionOrSelf,
     /// Must explicitly target a living enemy champion (or Practice Dummy in Sandbox) within range.
     EnemyChampion,
+    /// Must explicitly target any living non-structure enemy unit (champion, minion, or dummy) within range.
+    EnemyUnit,
 }
 
 /// Static metadata for a champion spell slot (used by both simulation and client UI/indicators).
@@ -198,5 +200,19 @@ pub enum ZoneEffect {
         owner: UnitId,
         team: Team,
         slow: f32,
+    },
+    JesterWindupToy {
+        owner: UnitId,
+        team: Team,
+        arm_time: f32,
+        damage: f32,
+        slow: f32,
+        chase_radius: f32,
+    },
+    JesterDecoyBlast {
+        owner: UnitId,
+        team: Team,
+        damage: f32,
+        stun_duration: f32,
     },
 }

@@ -1,5 +1,6 @@
 pub mod berso;
 pub mod catcho;
+pub mod jester;
 pub mod kitena;
 pub mod mongo;
 pub mod pyra;
@@ -59,6 +60,7 @@ impl ChampionId {
             ChampionId::Berso => &berso::SPELLS,
             ChampionId::Pyra => &pyra::SPELLS,
             ChampionId::Rick => &rick::SPELLS,
+            ChampionId::Jester => &jester::SPELLS,
             _ => &PLACEHOLDER_SPELLS,
         }
     }
@@ -72,6 +74,7 @@ impl ChampionId {
             ChampionId::Berso => "Tambor de Seis",
             ChampionId::Pyra => "Brasa Viva",
             ChampionId::Rick => "Sabiduría Sin Límites",
+            ChampionId::Jester => "Puñalada Trapera",
             _ => "Pasiva (Etapa 5)",
         }
     }
@@ -86,6 +89,7 @@ impl ChampionId {
                 | ChampionId::Berso
                 | ChampionId::Pyra
                 | ChampionId::Rick
+                | ChampionId::Jester
         )
     }
 }
@@ -179,6 +183,7 @@ pub fn execute_spell(
         ChampionId::Berso => berso::cast(world, caster, slot, target_pos, target_unit),
         ChampionId::Pyra => pyra::cast(world, caster, slot, target_pos, target_unit),
         ChampionId::Rick => rick::cast(world, caster, slot, target_pos, target_unit),
+        ChampionId::Jester => jester::cast(world, caster, slot, target_pos, target_unit),
         _ => {
             // Simple energy bolt fallback for Stage 5 champions so every key feels responsive
             if slot == SpellSlot::Q {
@@ -433,7 +438,7 @@ pub const CHAMPION_ROSTER: [ChampionMeta; 10] = [
         },
         attack_projectile: None,
         radius: 0.56,
-        ghosted_passive: false,
+        ghosted_passive: true,
         height_scale: 0.97,
         body_width: 0.88,
         primary_rgb: [112, 34, 72],

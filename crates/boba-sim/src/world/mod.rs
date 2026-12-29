@@ -1448,6 +1448,19 @@ impl World {
                         && u.pos.distance(t.pos) <= spec.range + u.radius + t.radius
                 })
             }
+            SpellTargetRule::EnemyUnit => {
+                let Some(tid) = target_unit else {
+                    return false;
+                };
+                self.units.get(tid).is_some_and(|t| {
+                    t.alive
+                        && t.team != u.team
+                        && t.team != Team::Neutral
+                        && !t.kind.is_structure()
+                        && !t.status.contains(StatusFlags::UNTARGETABLE)
+                        && u.pos.distance(t.pos) <= spec.range + u.radius + t.radius
+                })
+            }
         }
     }
 

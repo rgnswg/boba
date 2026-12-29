@@ -560,6 +560,8 @@ impl ChampionMeshLibrary {
             [0.84, 1.04, 1.28, 1.0]
         } else if has_shield {
             [1.22, 1.18, 1.02, 1.0]
+        } else if status.contains(StatusFlags::STEALTHED) {
+            [0.52, 0.40, 0.74, 1.0]
         } else if in_bush {
             [0.82, 0.96, 0.84, 1.0]
         } else {
@@ -1001,20 +1003,20 @@ fn style_for(champ: ChampionId) -> HeroStyle {
         ChampionId::Jester => HeroStyle {
             hs: 0.97,
             bw: 0.88,
-            // Classic OSRS Rogue / Assassin Dark Leather
-            body: Color::rgb(58, 42, 56),
-            body_dark: Color::rgb(38, 28, 38),
-            trim: Color::rgb(176, 46, 68),
-            sleeve: Color::rgb(52, 38, 50),
-            cuff: Color::rgb(164, 44, 62),
-            leg: Color::rgb(46, 36, 46),
-            knee: None,
-            boot: Color::rgb(42, 32, 38),
-            boot_cuff: Color::rgb(138, 40, 56),
-            skin: Color::rgb(208, 174, 148),
+            // Iconic Harlequin Assassin: deep royal purple + bright crimson + gold diamond motley!
+            body: Color::rgb(78, 34, 92),        // Deep harlequin purple doublet
+            body_dark: Color::rgb(42, 20, 52),   // Shadow-plum trim
+            trim: Color::rgb(238, 204, 92),      // Golden bells & harlequin diamond patches
+            sleeve: Color::rgb(192, 42, 72),     // Vibrant crimson harlequin sleeves
+            cuff: Color::rgb(238, 204, 92),      // Golden ruffled cuffs
+            leg: Color::rgb(52, 26, 62),         // Dark harlequin hose
+            knee: Some(Color::rgb(192, 42, 72)), // Crimson diamond kneecaps
+            boot: Color::rgb(42, 22, 48),        // Pointed jester boots
+            boot_cuff: Color::rgb(238, 204, 92), // Golden boot collars
+            skin: Color::rgb(236, 232, 238),     // Theatrical white harlequin mask/face
             pauldron: None,
             skirt: SkirtStyle::None,
-            chest_detail: ChestDetail::CrossStraps,
+            chest_detail: ChestDetail::DragonScales,
             idle_r_arm: 0.24,
             idle_l_arm: 0.20,
         },
@@ -1528,7 +1530,7 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
     );
 
     // Sculpted OSRS head: pointed chin -> cheeks -> temples -> rounded cranium
-    let show_face = !matches!(champ, ChampionId::Pathovic | ChampionId::Catcho);
+    let show_face = !matches!(champ, ChampionId::Pathovic | ChampionId::Catcho | ChampionId::Jester);
     hb.push_loft_solid(
         &[
             LoftRing { center: Vec3::new(0.04 * bw, 0.09 * hs, 0.0), rx: 0.085 * bw, rz: 0.075 * bw, color: st.skin },
@@ -1831,28 +1833,60 @@ fn build_osrs_rig(champ: ChampionId, team: Team) -> ChampionRigMeshes {
             );
         }
         ChampionId::Jester => {
-            // Sleek Rogue hood + fitted lower-face ninja/rogue cowl leaving eyes cleanly visible
+            // Iconic Two-Pronged Harlequin Jester Hat (raised cleanly above skull, zero z-fighting!) + happy "n n" eyes!
+            let purple = st.body;
+            let crimson = st.sleeve;
+            let bell_gold = st.trim;
+            // Fitted solid purple harlequin cap crown cleanly outside skull
             hb.push_loft_solid(
                 &[
-                    LoftRing { center: Vec3::new(-0.02, 0.28 * hs, 0.0), rx: 0.15 * bw, rz: 0.145 * bw, color: st.body },
-                    LoftRing { center: Vec3::new(-0.02, 0.41 * hs, 0.0), rx: 0.14 * bw, rz: 0.138 * bw, color: st.body },
-                    LoftRing { center: Vec3::new(-0.14, 0.42 * hs, 0.0), rx: 0.04, rz: 0.05, color: st.body },
+                    LoftRing { center: Vec3::new(-0.008 * bw, 0.31 * hs, 0.0), rx: 0.156 * bw, rz: 0.152 * bw, color: purple },
+                    LoftRing { center: Vec3::new(-0.008 * bw, 0.445 * hs, 0.0), rx: 0.130 * bw, rz: 0.128 * bw, color: purple },
                 ],
-                6,
+                7,
                 0.0,
                 false,
                 true,
             );
-            hb.push_loft_solid(
-                &[
-                    LoftRing { center: Vec3::new(0.035 * bw, 0.09 * hs, 0.0), rx: 0.096 * bw, rz: 0.092 * bw, color: st.body_dark },
-                    LoftRing { center: Vec3::new(0.025 * bw, 0.19 * hs, 0.0), rx: 0.130 * bw, rz: 0.124 * bw, color: st.body_dark },
-                ],
-                7,
-                0.0,
-                true,
-                true,
-            );
+            // Twin curving harlequin jester prongs sweeping cleanly OUTWARD (never crossing!) with golden bells at tips!
+            for sign in [-1.0_f32, 1.0] {
+                let prong_col = if sign < 0.0 { purple } else { crimson };
+                let pm = Mat4::from_translation(Vec3::new(-0.015 * bw, 0.425 * hs, sign * 0.095 * bw))
+                    * Mat4::from_rotation_x(sign * 0.88)
+                    * Mat4::from_rotation_z(0.18);
+                hb.push_loft_solid_transformed(
+                    pm,
+                    &[
+                        LoftRing { center: Vec3::ZERO, rx: 0.058 * bw, rz: 0.058 * bw, color: prong_col },
+                        LoftRing { center: Vec3::new(-0.02, 0.16 * hs, 0.0), rx: 0.048 * bw, rz: 0.048 * bw, color: prong_col },
+                        LoftRing { center: Vec3::new(-0.07, 0.29 * hs, 0.0), rx: 0.024 * bw, rz: 0.024 * bw, color: prong_col },
+                        LoftRing { center: Vec3::new(-0.10, 0.34 * hs, 0.0), rx: 0.044 * bw, rz: 0.044 * bw, color: bell_gold },
+                        LoftRing { center: Vec3::new(-0.11, 0.38 * hs, 0.0), rx: 0.014 * bw, rz: 0.014 * bw, color: bell_gold },
+                    ],
+                    6,
+                    0.0,
+                    false,
+                    true,
+                );
+            }
+            // Cheerful playful "n n" happy-closed arched eyes (pointing UP like ^ ^ / n n!)
+            let eye_col = Color::rgb(24, 14, 28);
+            for sign in [-1.0_f32, 1.0] {
+                let cx = 0.132 * bw;
+                let cy = 0.248 * hs;
+                let cz = sign * 0.046 * bw;
+                for side_s in [-1.0_f32, 1.0] {
+                    let am = Mat4::from_translation(Vec3::new(cx, cy, cz + side_s * 0.011 * bw))
+                        * Mat4::from_rotation_y(sign * -0.24)
+                        * Mat4::from_rotation_x(side_s * -0.62);
+                    hb.push_oriented_box_solid(
+                        am,
+                        Vec3::new(0.008, 0.018 * hs, 0.007 * bw),
+                        Vec3::new(0.008, 0.018 * hs, 0.007 * bw),
+                        eye_col,
+                    );
+                }
+            }
         }
         ChampionId::Sorora => {
             // Blonde OSRS hair + golden Saradomin circlet

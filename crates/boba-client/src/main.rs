@@ -2099,6 +2099,43 @@ fn main() {
                     }
                 }
 
+                // 4b. Jester W Wind-Up Chasing Toys & R 3D Standing Decoy Clones!
+                for z in &scene.zones {
+                    let gy = active_map.height_at_world(z.pos);
+                    match z.visual {
+                        boba_sim::ZoneVisual::JesterToy => {
+                            proj_meshes.draw_jester_toy(
+                                z.pos,
+                                gy,
+                                now,
+                                &world_shader,
+                                world_material,
+                            );
+                        }
+                        boba_sim::ZoneVisual::JesterDecoy => {
+                            champ_meshes.draw_champion_body(
+                                ChampionId::Jester,
+                                my_team_val,
+                                z.pos,
+                                gy,
+                                0.0,
+                                (now * 0.4).sin() * 0.15,
+                                now,
+                                AnimState::Idle,
+                                1.0,
+                                false,
+                                false,
+                                StatusFlags::default(),
+                                false,
+                                None,
+                                &world_shader,
+                                world_material,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+
                 // 5. Unified Projectile Pass (+ Catch-o Q Hook chain & retract animation!)
                 let mut active_hooks = [(0u32, Vec2::ZERO, 0.0f32); 8];
                 let mut active_hook_count = 0usize;

@@ -671,6 +671,9 @@ impl AudioEngine {
                         ZoneVisual::ArcaneDrop => SfxId::SpellSeismicSlam,
                         ZoneVisual::RuneCage => SfxId::SpellWhoosh,
                         ZoneVisual::ConfettiExplosion => SfxId::ConfettiPop,
+                        ZoneVisual::JesterToy => SfxId::SpellTempest,
+                        ZoneVisual::JesterSmoke => SfxId::SpellTempest,
+                        ZoneVisual::JesterDecoy => SfxId::SpellTempest,
                     };
                     self.play_world(id, pos, cam_center, 0.66, 1.0);
                 }
@@ -780,6 +783,9 @@ impl AudioEngine {
                 }
                 ProjectileVisual::WhiteBolt => {
                     self.play_world(SfxId::SpellWhoosh, pos, cam_center, 0.34, 1.28);
+                }
+                ProjectileVisual::JesterDagger => {
+                    self.play_world(SfxId::HitMeleeWood, pos, cam_center, 0.56, 1.42);
                 }
                 ProjectileVisual::Pyroclasm => {
                     self.play_world(SfxId::SpellFlameBurst, pos, cam_center, 0.80, 1.14);

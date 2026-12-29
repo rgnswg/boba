@@ -88,6 +88,7 @@ pub enum ProjectileVisual {
     Pyroclasm = 14,
     RickUlt = 15,
     WhiteBolt = 16,
+    JesterDagger = 17,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +105,9 @@ pub enum ZoneVisual {
     ArcaneDrop = 8,
     RuneCage = 9,
     ConfettiExplosion = 10,
+    JesterToy = 11,
+    JesterSmoke = 12,
+    JesterDecoy = 13,
 }
 
 /// Simulation events emitted during a tick for VFX, floating combat text, hit-flashes & network.

@@ -77,6 +77,9 @@ impl ProjectileMeshes {
             ProjectileVisual::WhiteBolt => {
                 (self.orb, [0.95, 0.97, 1.0, 1.0], true, 0.0, 0.0, Vec3::new(0.82, 0.62, 0.62))
             }
+            ProjectileVisual::JesterDagger => {
+                (self.arrow, [0.95, 0.26, 0.44, 1.0], true, 0.0, time * 18.0, Vec3::new(0.95, 1.25, 1.25))
+            }
         };
 
         shader.set_pass_mode(if emissive { PASS_FLAME } else { PASS_NORMAL });
@@ -114,6 +117,38 @@ impl ProjectileMeshes {
             * Mat4::from_scale(Vec3::new(0.55, 0.72, 0.72));
         unsafe {
             DrawMesh(self.orb, mat, Matrix::from_glam(m));
+        }
+        shader.set_tint([1.0, 1.0, 1.0, 1.0]);
+    }
+
+    /// Draws Jester's bobbing 3D wind-up chasing harlequin toy (W)!
+    pub fn draw_jester_toy(
+        &self,
+        pos: Vec2,
+        ground_y: f32,
+        time: f32,
+        shader: &WorldShader,
+        mat: Material,
+    ) {
+        let hop = (time * 13.0).sin().abs() * 0.34;
+        let tilt = (time * 13.0).cos() * 0.24;
+        shader.set_pass_mode(PASS_NORMAL);
+        // Bright crimson/purple toy body
+        shader.set_tint([0.85, 0.22, 0.46, 1.0]);
+        let body_m = Mat4::from_translation(Vec3::new(pos.x, ground_y + 0.36 + hop, pos.y))
+            * Mat4::from_rotation_y(time * 5.0)
+            * Mat4::from_rotation_z(tilt)
+            * Mat4::from_scale(Vec3::new(1.15, 1.25, 1.15));
+        unsafe {
+            DrawMesh(self.orb, mat, Matrix::from_glam(body_m));
+        }
+        // Golden wind-up key spinning on top!
+        shader.set_tint([1.0, 0.86, 0.32, 1.0]);
+        let key_m = Mat4::from_translation(Vec3::new(pos.x, ground_y + 0.72 + hop, pos.y))
+            * Mat4::from_rotation_y(time * 16.0)
+            * Mat4::from_scale(Vec3::new(0.45, 0.55, 0.22));
+        unsafe {
+            DrawMesh(self.bullet, mat, Matrix::from_glam(key_m));
         }
         shader.set_tint([1.0, 1.0, 1.0, 1.0]);
     }
@@ -966,6 +1001,9 @@ impl CombatVfx {
                 ZoneVisual::ArcaneDrop => Color::rgba(92, 146, 255, alpha),
                 ZoneVisual::RuneCage => Color::rgba(128, 96, 255, alpha),
                 ZoneVisual::ConfettiExplosion => Color::rgba(255, 224, 82, alpha),
+                ZoneVisual::JesterToy => Color::rgba(216, 58, 128, alpha),
+                ZoneVisual::JesterSmoke => Color::rgba(196, 52, 118, alpha),
+                ZoneVisual::JesterDecoy => Color::rgba(196, 52, 118, alpha),
             };
             draw_ground_ring(b.pos, 0.08, (r - 0.35).max(0.05), r, col);
             draw_ground_disc(b.pos, 0.07, r, Color::rgba(col.r, col.g, col.b, alpha / 4));
@@ -1096,6 +1134,9 @@ pub fn draw_ground_zone(pos: Vec2, radius: f32, progress: f32, visual: ZoneVisua
         ZoneVisual::ArcaneDrop => Color::rgba(92, 148, 255, 185),
         ZoneVisual::RuneCage => Color::rgba(138, 92, 255, 205),
         ZoneVisual::ConfettiExplosion => Color::rgba(255, 220, 72, 200),
+        ZoneVisual::JesterToy => Color::rgba(216, 62, 132, 135),
+        ZoneVisual::JesterSmoke => Color::rgba(192, 48, 112, 195),
+        ZoneVisual::JesterDecoy => Color::rgba(192, 48, 112, 125),
     };
     if visual == ZoneVisual::RuneCage {
         // Swirling hypnotic violet portal: deep portal disc + 4 inward-pulsing concentric rings!

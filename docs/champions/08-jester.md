@@ -1,6 +1,6 @@
 # Jester (ex-Nyx) -- The Bridge Harlequin / El Arlequin del Puente
 
-- **ID / Estado**: `ChampionId::Nyx` -> renombrar a `Jester` (`7`) | `En Diseno (Rig 3D + Stats Base implementados)`
+- **ID / Estado**: `ChampionId::Jester` (`7`) | `Implementado (Kit Completo + Rig 3D Arlequin + Juguete a Cuerda + Clon R)`
 - **Rol Principal / Secundario**: `Assassin` / `Trickster`
 - **Recurso**: `Energia` (`200` max, `10.0/s`)
 - **Estilo de Ataque**: `Melee` (`1.00m`) -- Arma: `TwinDaggers`
@@ -30,7 +30,7 @@
 
 ---
 
-## 3. Kit de Habilidades (En Diseno -- Arquetipo Shaco sin Cajas)
+## 3. Kit de Habilidades (Implementado -- Reliquia Truchada)
 
 ### [P] Pasiva -- Puñalada Trapera / Backstab
 - **Idea / Mecanica**: Los ataques basicos y habilidades por la espalda del objetivo infligen dano critico reducido bonus (`+20% - 30%` dano).

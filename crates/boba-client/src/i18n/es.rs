@@ -423,12 +423,28 @@ pub static ES: Locale = Locale {
         ChampionLocale {
             title: "El Arlequín del Puente",
             passive_name: "Puñalada Trapera",
-            passive_desc: "Campeón en vista previa - kit completo Q/W/E/R en Etapa 5.",
+            passive_desc: "Atraviesa unidades sin bloqueo. Atacar por la espalda inflige +25% daño Crítico extra.",
             spells: [
-                SpellLocale { name: "Daga Sombría", short_desc: "Proyectil de vista previa.", detail_desc: "70 + 50% AD daño mágico (vista previa)." },
-                SpellLocale { name: "Velo de Humo", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
-                SpellLocale { name: "Salto Letal", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
-                SpellLocale { name: "Marca Mortal", short_desc: "Kit en Etapa 5.", detail_desc: "Kit completo planificado para Etapa 5." },
+                SpellLocale {
+                    name: "Engaño",
+                    short_desc: "Teletransporte corto (6.2m) con Sigilo (2.2s, +20% MS) y emboscada en el próximo básico.",
+                    detail_desc: "Blink 6.2m + 2.2s Sigilo. Próximo básico inflige +55 + 45% AD físico adicional.",
+                },
+                SpellLocale {
+                    name: "Juguete a Cuerda",
+                    short_desc: "Lanza un juguete saltarín que persigue al enemigo más cercano, explota y ralentiza.",
+                    detail_desc: "Persigue en 5.8m y explota en 2.6m: 105 + 65% AP + 45% AD daño mágico + 45% Slow.",
+                },
+                SpellLocale {
+                    name: "Daga Venenosa",
+                    short_desc: "Lanza una daga dirigida a cualquier enemigo (minions o campeones) que ralentiza y ejecuta.",
+                    detail_desc: "7.5m dirigido. 75 + 70% AD + 50% AP daño mágico (+50% bajo 35% HP) + 35% Slow.",
+                },
+                SpellLocale {
+                    name: "Doble Acto",
+                    short_desc: "Desaparece en Sigilo dejando un señuelo explosivo que detona en área y Aturde.",
+                    detail_desc: "Explosión de 3.6m en 1.4s: 185 + 85% AD + 80% AP daño mágico + 1.1s Aturdimiento.",
+                },
             ],
         },
         // 8: Sorora

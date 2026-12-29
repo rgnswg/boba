@@ -77,6 +77,10 @@ pub enum ProjectileEffect {
     RickConfettiUlt {
         base_damage: f32,
     },
+    JesterShiv {
+        base_damage: f32,
+        slow: f32,
+    },
     GenericSpell {
         damage: f32,
         dmg_type: DamageType,
